@@ -150,11 +150,12 @@ def generate_ctr_compile_command(config):
     """生成 9n-predictor 容器内编译命令。
 
     对齐 9n-predictor 开发机启动流程，在服务启动前执行：
-    1. 复制 SSH 凭据到 /root/.ssh（bazel git fetch 需要，解决
-       "Host key verification failed"）
+    1. 复制 SSH 凭据到 /root/.ssh（bazel git fetch 需要）
     2. 复制 gitconfig 到 /root/.gitconfig（git 用户身份配置）
-    3. git config --global --add safe.directory（解决容器内 git ownership 检查）
-    4. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
+    3. export GIT_SSH_COMMAND 绕过主机密钥验证（CI 环境标准做法，
+       解决 "Host key verification failed"）
+    4. git config --global --add safe.directory（解决容器内 git ownership 检查）
+    5. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
 
     SSH 凭据由 scheduler 挂载到 /mnt/host-ssh:ro（对齐 9n-predictor
     run.sh 的中转目录方案），不能直接挂到 /root/.ssh——宿主文件属主
@@ -214,13 +215,23 @@ def generate_ctr_compile_command(config):
         "fi"
     )
 
+    # 绕过 SSH 主机密钥验证（CI 环境标准做法）：
+    # "Host key verification failed" 发生在 git 服务器的 host key 不在
+    # known_hosts 中。即使复制了宿主机 ~/.ssh，测试机的 known_hosts 可能
+    # 没有内部 git 服务器的条目。StrictHostKeyChecking=no 让 SSH 接受
+    # 任意主机密钥，UserKnownHostsFile=/dev/null 避免写入 known_hosts。
+    git_ssh_setup = (
+        "export GIT_SSH_COMMAND="
+        "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
+    )
+
     # 注意：exec_in_container 会用 sh -c "..." 双引号包裹整条命令，
     # 因此内部一律使用单引号，避免 $(pwd) 等被宿主机 shell 提前展开。
     # safe.directory 直接使用 ctr_home 绝对路径，等价于 cd 后的 $(pwd)。
-    # ssh_setup / gitconfig_setup 用 ; 分隔（各自有 if 守卫，互不依赖），
-    # cd/git config/compile.sh 用 && 链接（编译依赖前置步骤成功）。
+    # ssh_setup / gitconfig_setup / git_ssh_setup 用 ; 分隔（各自独立，
+    # 互不依赖），cd/git config/compile.sh 用 && 链接（编译依赖前置步骤成功）。
     compile_cmd = (
-        f"{ssh_setup}; {gitconfig_setup}; "
+        f"{ssh_setup}; {gitconfig_setup}; {git_ssh_setup}; "
         f"cd {ctr_home} && "
         f"git config --global --add safe.directory {ctr_home} && "
         f"./compile.sh -v {compile_version} -g {gpu_flag} -n 0 -m {compile_mode}"

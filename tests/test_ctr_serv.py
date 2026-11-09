@@ -483,6 +483,28 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
         compile_pos = cmd.index("./compile.sh")
         self.assertLess(ssh_pos, compile_pos)
 
+    def test_git_ssh_command_bypasses_host_key_verification(self):
+        """GIT_SSH_COMMAND 设置 StrictHostKeyChecking=no 绕过主机密钥验证。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertIn("export GIT_SSH_COMMAND=", cmd)
+        self.assertIn("StrictHostKeyChecking=no", cmd)
+        self.assertIn("UserKnownHostsFile=/dev/null", cmd)
+
+    def test_git_ssh_command_before_compile(self):
+        """GIT_SSH_COMMAND 在 compile.sh 之前 export（同一 shell 会话生效）。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        git_ssh_pos = cmd.index("export GIT_SSH_COMMAND=")
+        compile_pos = cmd.index("./compile.sh")
+        self.assertLess(git_ssh_pos, compile_pos)
+
+    def test_git_ssh_command_uses_single_quotes(self):
+        """GIT_SSH_COMMAND 值用单引号包裹（避免与外层双引号冲突）。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertIn(
+            "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'",
+            cmd,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

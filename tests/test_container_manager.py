@@ -293,6 +293,24 @@ class ContainerManagerTests(unittest.TestCase):
 
         self.assertNotIn("TERM", engine_config["environment"])
 
+    def test_ctr_engine_config_includes_git_ssh_command(self):
+        """CTR 引擎环境变量包含 GIT_SSH_COMMAND（绕过主机密钥验证）。"""
+        config_data = {"CTR_CONFIG": {}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "ctr")
+
+        git_ssh = engine_config["environment"]["GIT_SSH_COMMAND"]
+        self.assertIn("StrictHostKeyChecking=no", git_ssh)
+        self.assertIn("UserKnownHostsFile=/dev/null", git_ssh)
+
+    def test_non_ctr_engine_has_no_git_ssh_command(self):
+        """非 CTR 引擎不注入 GIT_SSH_COMMAND。"""
+        config_data = {"XLLM_CONFIG": {}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "xllm")
+
+        self.assertNotIn("GIT_SSH_COMMAND", engine_config["environment"])
+
     def test_ctr_engine_mounts_ssh_and_gitconfig(self):
         """CTR 引擎挂载宿主机 ~/.ssh 和 ~/.gitconfig 供 bazel git fetch。"""
         with tempfile.TemporaryDirectory() as fake_home:

@@ -167,8 +167,13 @@ class Json_Reader:
         # CTR 引擎：透传 bazel 编译缓存路径（对齐 9n-predictor run.sh 的
         # PREDICTOR_BAZEL_OUTPUT_BASE），避免容器内每次全量重编。
         # TERM=xterm 消除容器内 gcc "TERM environment variable not set" 警告。
+        # GIT_SSH_COMMAND 绕过 SSH 主机密钥验证（CI 环境标准做法），
+        # 解决 bazel git fetch "Host key verification failed"。
         if engine.lower() == "ctr":
             container_config["environment"]["TERM"] = "xterm"
+            container_config["environment"][
+                "GIT_SSH_COMMAND"
+            ] = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
             bazel_output_base = cfg_data.get("predictor_bazel_output_base", "")
             if bazel_output_base:
                 container_config["environment"][
