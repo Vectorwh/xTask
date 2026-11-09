@@ -2295,6 +2295,185 @@ deployment:
             self.assertRegex(benchmark_output.name, r"^\d{8}_\d{6}$")
 
 
+class CtrEngineSchedulerTests(unittest.TestCase):
+    """Tests for CTR engine handling in scheduler stages."""
+
+    def _make_context(self, engine_type="ctr", **state_overrides):
+        from xtask.core.task_scheduler import TaskExecutionContext
+
+        context = TaskExecutionContext("task.yaml", "output")
+        task_config = {
+            "case_name": "ctr_test",
+            "engine_type": engine_type,
+            "served_model_name": "twin-cross",
+            "model_path": "/models/ctr",
+            "port": 9010,
+            "benchmark": {"benchmark_type": "ctr_bench"},
+            "serving_wait_time": 0,
+        }
+        engine_config = {"engine_type": engine_type, "serving_container_name": ""}
+        state = {
+            "task_config": task_config,
+            "engine_config": engine_config,
+            "engine": engine_type,
+            "container_config": SimpleNamespace(container_name="ctr-container"),
+            "container_manager": mock.Mock(),
+            "startup_cmd": "bash start.sh",
+            "benchmark_cmd": "bash bench.sh",
+            "config_data": {"CTR_CONFIG": {"serving_wait_time": 0}},
+            "init_entries": [],
+        }
+        state.update(state_overrides)
+        context.state.update(state)
+        return context
+
+    def test_prepare_runtime_dependencies_skips_xllm_download_for_ctr(self):
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"):
+            scheduler._prepare_runtime_dependencies(context)
+
+        # No download_xllm.sh, no pip install, no model config check
+        for call in manager.exec_in_container.call_args_list:
+            cmd = call.args[1] if len(call.args) > 1 else call.kwargs.get("cmd", "")
+            self.assertNotIn("download_xllm", cmd)
+            self.assertNotIn("pip install", cmd)
+        self.assertFalse(context.complete)
+
+    def test_prepare_runtime_dependencies_runs_xllm_download_for_xllm(self):
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            engine_type="xllm",
+            task_config={
+                "case_name": "xllm_test",
+                "served_model_name": "qwen-llm",
+                "model_path": "/models/qwen",
+                "benchmark": {"benchmark_type": "evalscope"},
+            },
+            config_data={"XLLM_CONFIG": {"serving_wait_time": 0}},
+        )
+        # model config.json must exist for xllm path
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
+             mock.patch("os.path.exists", return_value=True), \
+             mock.patch("builtins.open", mock.mock_open(read_data='{"transformers_version": null}')):
+            scheduler._prepare_runtime_dependencies(context)
+
+        # xllm path must call download_xllm.sh
+        cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+        ]
+        self.assertTrue(any("download_xllm" in c for c in cmds))
+
+    def test_start_and_wait_service_uses_brpc_metrics_for_ctr(self):
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="HTTP/1.1 200 OK", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "wait_serv_start", return_value=False), \
+             mock.patch("time.sleep"):
+            scheduler._start_and_wait_service(context)
+
+        # Health check must use brpc_metrics endpoint, not /health
+        health_cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+            if "curl" in (call.args[1] if len(call.args) > 1 else "")
+        ]
+        self.assertTrue(any("brpc_metrics" in c for c in health_cmds))
+        self.assertFalse(any("/health" in c for c in health_cmds))
+        self.assertTrue(context.state["service_healthy"])
+
+    def test_start_and_wait_service_uses_health_for_xllm(self):
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            engine_type="xllm",
+            task_config={
+                "case_name": "xllm_test",
+                "served_model_name": "qwen-llm",
+                "port": 8000,
+                "benchmark": {"benchmark_type": "evalscope"},
+                "serving_wait_time": 0,
+            },
+            config_data={"XLLM_CONFIG": {"serving_wait_time": 0}},
+        )
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="ok", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "wait_serv_start", return_value=False), \
+             mock.patch("time.sleep"):
+            scheduler._start_and_wait_service(context)
+
+        health_cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+            if "curl" in (call.args[1] if len(call.args) > 1 else "")
+        ]
+        self.assertTrue(any("/health" in c for c in health_cmds))
+
+    def test_cleanup_scheduler_skips_xllm_shm_for_ctr(self):
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+
+        with mock.patch.object(
+            scheduler, "get_xtask_config_data",
+            return_value={"ENV_CONFIG": {"CLEAN_RESULTS": True}},
+        ), mock.patch.object(scheduler, "_cleanup_xllm_shm_in_container") as shm_mock, \
+           mock.patch.object(scheduler, "_wait_npu_hbm_released") as hbm_mock, \
+           mock.patch.object(scheduler, "_ensure_benchmark_date_dir"):
+            scheduler._cleanup_scheduler(context)
+
+        shm_mock.assert_not_called()
+        hbm_mock.assert_not_called()
+        manager.cleanup.assert_called_once()
+
+    def test_cleanup_scheduler_runs_xllm_shm_for_xllm(self):
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            engine_type="xllm",
+            task_config={
+                "case_name": "xllm_test",
+                "served_model_name": "qwen-llm",
+                "benchmark": {"benchmark_type": "evalscope"},
+            },
+            config_data={"XLLM_CONFIG": {}},
+        )
+        manager = context.state["container_manager"]
+
+        with mock.patch.object(
+            scheduler, "get_xtask_config_data",
+            return_value={"ENV_CONFIG": {"CLEAN_RESULTS": True}},
+        ), mock.patch.object(scheduler, "_cleanup_xllm_shm_in_container") as shm_mock, \
+           mock.patch.object(scheduler, "_wait_npu_hbm_released"), \
+           mock.patch.object(scheduler, "_cleanup_xllm_shm"), \
+           mock.patch.object(scheduler, "_ensure_benchmark_date_dir"):
+            scheduler._cleanup_scheduler(context)
+
+        shm_mock.assert_called_once_with(manager)
+
+
 class ExtractFrameworkTests(unittest.TestCase):
     """Tests for TaskConfig.extract_framework engine detection."""
 

@@ -2666,17 +2666,22 @@ def _prepare_runtime_dependencies(context):
     container_manager = state["container_manager"]
     timeout = engine_config.get("startup_timeout", 300)
 
-    compilation_cmd = _download_xllm_command(
-        _uses_xllm_control_service(task_config), task_config
-    )
-    logging.info(f"Starting the compilation task: {compilation_cmd}")
-    download_result = container_manager.exec_in_container(
-        container_config.container_name, compilation_cmd, timeout=timeout
-    )
-    if not download_result.success:
-        detail = download_result.stderr or download_result.stdout or "unknown error"
-        _fail_stage(context, f"download_xllm failed: {detail}")
-        return
+    # CTR 引擎自带完整运行时（9n-predictor 二进制 + gflags），无需 xLLM
+    # 依赖下载、transformers 安装或 model config.json 校验。
+    is_ctr_engine = engine_config.get("engine_type") == "ctr"
+
+    if not is_ctr_engine:
+        compilation_cmd = _download_xllm_command(
+            _uses_xllm_control_service(task_config), task_config
+        )
+        logging.info(f"Starting the compilation task: {compilation_cmd}")
+        download_result = container_manager.exec_in_container(
+            container_config.container_name, compilation_cmd, timeout=timeout
+        )
+        if not download_result.success:
+            detail = download_result.stderr or download_result.stdout or "unknown error"
+            _fail_stage(context, f"download_xllm failed: {detail}")
+            return
 
     benchmark_type = task_config.get("benchmark").get("benchmark_type")
     down_benchmark_cmd = ""
@@ -2697,37 +2702,38 @@ def _prepare_runtime_dependencies(context):
             _fail_stage(context, f"benchmark dependency preparation failed: {detail}")
             return
 
-    dependency_config = _runtime_transformers_config(context)
-    if dependency_config is None:
-        return
-    model_config_path, transformers_version = dependency_config
-    # Transformers is a text-LLM dependency; DiT-style multimodal models
-    # (Wan2.2 etc.) do not use it and pin no version in config.json.
-    # Skip the install instead of forcing an upgrade of the container env.
-    if transformers_version:
-        install_result = container_manager.exec_in_container(
-            container_config.container_name,
-            f"pip install transformers=={transformers_version} --upgrade",
-            timeout=timeout,
-        )
-        if not install_result.success:
-            logging.error(
-                "transformer upgrade to %s failed,stdout:%s,stderr:%s.",
-                transformers_version,
-                install_result.stdout,
-                install_result.stderr,
-            )
+    if not is_ctr_engine:
+        dependency_config = _runtime_transformers_config(context)
+        if dependency_config is None:
+            return
+        model_config_path, transformers_version = dependency_config
+        # Transformers is a text-LLM dependency; DiT-style multimodal models
+        # (Wan2.2 etc.) do not use it and pin no version in config.json.
+        # Skip the install instead of forcing an upgrade of the container env.
+        if transformers_version:
             install_result = container_manager.exec_in_container(
                 container_config.container_name,
-                "pip install --upgrade transformers;",
+                f"pip install transformers=={transformers_version} --upgrade",
                 timeout=timeout,
             )
             if not install_result.success:
                 logging.error(
-                    "transformer upgrade failed,stdout:%s,stderr:%s.",
+                    "transformer upgrade to %s failed,stdout:%s,stderr:%s.",
+                    transformers_version,
                     install_result.stdout,
                     install_result.stderr,
                 )
+                install_result = container_manager.exec_in_container(
+                    container_config.container_name,
+                    "pip install --upgrade transformers;",
+                    timeout=timeout,
+                )
+                if not install_result.success:
+                    logging.error(
+                        "transformer upgrade failed,stdout:%s,stderr:%s.",
+                        install_result.stdout,
+                        install_result.stderr,
+                    )
 
     _clear_pre_benchmark_rst(
         container_manager,
@@ -3235,10 +3241,11 @@ def _start_and_wait_service(context):
         logging.debug("service startup message is: %s", {startup_result.stderr})
 
     logging.info("Waiting for service to start...")
+    engine_config_key = f"{state['engine'].upper()}_CONFIG"
     serving_wait_time = (
         task_config.get("serving_wait_time")
         if task_config.get("serving_wait_time")
-        else state["config_data"].get("XLLM_CONFIG").get("serving_wait_time")
+        else state["config_data"].get(engine_config_key, {}).get("serving_wait_time", 30)
     )
     time.sleep(serving_wait_time)
     if wait_serv_start(
@@ -3246,9 +3253,17 @@ def _start_and_wait_service(context):
     ):
         logging.error(f"{state['engine']} serv startup failed.")
 
+    # CTR 服务通过 /brpc_metrics 端点暴露健康状态（对齐
+    # ctr-regression-test），而非 xLLM 的 /health。
+    if state["engine"] == "ctr":
+        health_endpoint = task_config.get(
+            "brpc_metrics_endpoint", "brpc_metrics"
+        )
+    else:
+        health_endpoint = "health"
     check_cmd = (
         f"curl -i http://{task_config.get('host_addr', '0.0.0.0')}:"
-        f"{task_config.get('port', 14830)}/health"
+        f"{task_config.get('port', 14830)}/{health_endpoint}"
     )
     health_result = container_manager.exec_in_container(
         container_config.container_name, check_cmd, timeout=30
@@ -5551,7 +5566,14 @@ def _cleanup_scheduler(context):
         return
 
     container_manager = context.state.get("container_manager")
+    is_ctr_engine = bool(
+        (engine_config or {}).get("engine_type") == "ctr"
+    )
     if should_clean and container_manager is not None:
+        if is_ctr_engine:
+            # CTR 引擎无 xLLM SHM 对象，也不使用 NPU HBM；直接清理容器即可。
+            container_manager.cleanup()
+            return
         # Single-host path: xLLM runs --ipc=host, so its POSIX SHM objects
         # live in the host /dev/shm and are created by root (the container
         # user).  The host user cannot unlink them, so stop xllm and remove
