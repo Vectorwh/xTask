@@ -6,12 +6,15 @@
 #   CUDA 12.8       -> /usr/local/cuda-12.8 (symlink: /usr/local/cuda)
 #   TensorRT 11.2.1.2 -> /usr/local/TensorRT-11.2.1.2 (symlink: /usr/local/TensorRT)
 #   镜像 ENV LD_LIBRARY_PATH 已含 gcc/torch/cudnn 库路径，此处追加保障
+#
+# conf 配置内容抄自 ctr-regression-test 9n_predictor_bins/gpu_bin/conf，
+# 启动时在 {BIN_PATH}/conf/ 下生成（运行时需写 dict.conf，不能只读挂载）
 
 set -e
 
 # 二进制目录：9n-predictor 仓库编译产物（bazel build 输出），
 # 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）。
-# 结构: {CTR_HOME}/{PREDICTOR_BINS_PATH}/bin/9n_predictor_server + conf/
+# 结构: {CTR_HOME}/{PREDICTOR_BINS_PATH}/bin/9n_predictor_server
 # 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
 BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}"
 
@@ -42,13 +45,125 @@ if [ -f $core ]; then
     rm -f core.*
 fi
 
-# 2. 更新 gflags 配置（端口、GPU 模式等）
-# gpu_model 值对齐 ctr-regression-test 格式: True/False（大写首字母）
-sed -i "s/^-port=.*/-port={PORT}/" "${GFLAG_FILE}" || true
-sed -i "s/^--gpu_model=.*/--gpu_model={GPU_MODEL_GFLAG}/" "${GFLAG_FILE}" || true
+# 2. 生成 conf 配置文件（内容抄自 ctr-regression-test conf 目录）
+mkdir -p ./conf
+
+# 2.1 9n_predictor_server.gflags
+cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
+-port={PORT}
+-dict_conf=./conf/dict.conf
+-processor_conf=./conf/processor_set.conf
+-num_threads=32
+-log_dir=./logs
+-logbufsecs=0
+-use_multi_inference=false
+-jsf_consumer_file=./conf/jsf-consumer.xml
+-jsf_support=true
+-jsf_iface=com.jd.NineNService.Predictor
+-compass_log_ratio=1000
+-compass_writer=true
+-compass_null_sid=true
+-compass_writer_fix=true
+-platform=predictor-shipin-test
+-tf_warmup_data_nums=10
+-batch_size=100
+-async_threads=4
+-max_slice_num=10
+-extend_common_feature_support=false
+-tf_inter_op_parallelism_threads=20
+-tf_intra_op_parallelism_threads=20
+# jsf service
+-support_jsf_telnet=true
+-jsf_protocol_server_iface=com.jd.NineNService.Predictor
+-jsf_protocol_server_alias=predictor-shipin-test
+-jsf_protocol_server_port=8010
+# ducc config
+--enable_ucc=false
+--ducc_application=_DUCC_JDOS_APP_
+--conf_ucc_readtoken=_DUCC_TOKEN_
+--ducc_name_space=_DUCC_NAMESPACE_
+--conf_ucc_config=_DUCC_CONFIG_
+--ducc_profile=_DUCC_ENV_
+--ducc_protocol=http
+--ducc_refresh_ms=50000
+--conf_ucc_model_key=predictor_model_list
+
+# rate limiter config
+--max_concurrency=16
+--conf_ucc_limiter_key=predictor_rate_limit_qps
+--default_ratelimit_qps=5000
+--default_max_qps=1000
+--default_permits_percentage=0.8
+
+-jdbg_enable_flag=false
+
+--jsf_appid=1452321
+--jsf_appname=jdos_predictor-gp-pay-page
+
+--ducc_application=jdos_predictor-gp-pay-page
+--conf_ucc_readtoken=0783d2a5ba324e33a4da5aa732b7d40c
+--ducc_name_space=gp_pay_page_9n_ctr
+--conf_ucc_config=predictor_pay_page
+--ducc_profile=prod
+--batch_size=128
+--batch_bucket=128
+--num_threads=20
+--async_threads=8
+--tf_inter_op_parallelism_threads=20
+--tf_intra_op_parallelism_threads=20
+--max_concurrency=32
+--tf_warmup_batchsize=20
+--tf_warmup_data_nums=20
+--extend_common_ragged_tensor=false
+--model_memory_cost_ratio=1.5
+--conf_ucc_ratelimit_key=predictor_rate_limit
+
+-enable_multi_context=false
+-enable_cuda_graph=true
+-per_device_context_count=2
+--per_device_stream_count=6
+--trt_instance_num=16
+
+--gpu_model={GPU_MODEL_GFLAG}
+GFLAGS_EOF
+
+# 2.2 processor_set.conf
+cat > ./conf/processor_set.conf << 'PSET_EOF'
+{
+  "inference_class_name": "GeneralInference",
+  "conf": {
+    "general_inference": "./conf/processor.conf",
+  }
+}
+PSET_EOF
+
+# 2.3 processor.conf
+cat > ./conf/processor.conf << 'PROC_EOF'
+{
+  "inference_class_name": "GeneralInference",
+  "model_processor": {
+    "class_name": "TFModelProcessor",
+  }
+}
+PROC_EOF
+
+# 2.4 jsf-consumer.xml
+cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!-- level: 0-5对应trace,debug,info,warning,fatal -->
+    <!-- type: console or file  file: 路径+日志文件前缀-->
+    <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
+    <!-- timeout: 方法超时 bak: 本地备份路径 -->
+    <!-- 配置注册中心直连连 address="192.168.150.119:40660,192.168.150.121:40660" -->
+    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+</configuration>
+JSF_EOF
+
+# 3. 扩展参数（serving_extensiable_param 透传追加到 gflags 文件）
 $CTR_EXTENSIABLE_GFLAGS
 
-# 3. 更新模型注册 dict.conf
+# 4. 更新模型注册 dict.conf
 # 模型数据目录自动探测：优先 {MODEL_PATH}/{MODEL_ID}（模型在子目录），
 # 不存在则回退 {MODEL_PATH}（模型数据直接在 model_path 下）
 MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
@@ -65,10 +180,10 @@ cat > "${DICT_CONF_FILE}" << EOF
 ]
 EOF
 
-# 4. 生成 dict.conf 的 md5 校验文件
+# 5. 生成 dict.conf 的 md5 校验文件
 md5sum ./conf/dict.conf > "${DICT_CONF_STATUS_FILE}"
 
-# 5. 设置运行环境（GPU 模式）
+# 6. 设置运行环境（GPU 模式）
 # LD_LIBRARY_PATH 对齐 cuda12.8 镜像:
 #   /usr/local/cuda/lib64      -> CUDA 12.8 运行时库
 #   /usr/local/TensorRT/lib    -> TensorRT 11.2.1.2 运行时库
@@ -78,6 +193,6 @@ if [ "{GPU_MODE}" = "true" ]; then
     export CUDA_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
 fi
 
-# 6. 启动 9n_predictor_server
+# 7. 启动 9n_predictor_server
 echo "Starting 9n_predictor_server on port {PORT}..."
 ./bin/9n_predictor_server --flagfile=./conf/9n_predictor_server.gflags

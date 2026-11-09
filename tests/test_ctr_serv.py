@@ -274,6 +274,65 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn('if [ ! -d "${MODEL_DATA_PATH}" ]', content)
             self.assertIn('MODEL_DATA_PATH="/mnt/models/ctr"', content)
 
+    def test_gflags_generated_inline_with_heredoc(self):
+        """gflags 文件由 heredoc 内置生成，含正确 port 和 gpu_model。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # heredoc 生成 gflags，端口和 GPU 模式直接写入
+            self.assertIn("cat > \"${GFLAG_FILE}\" << 'GFLAGS_EOF'", content)
+            self.assertIn("-port=9010", content)
+            self.assertIn("--gpu_model=True", content)
+            # 不再有 sed 修改 gflags 的逻辑
+            self.assertNotIn("sed -i", content)
+
+    def test_conf_files_generated_inline(self):
+        """processor_set.conf、processor.conf、jsf-consumer.xml 内置生成。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("mkdir -p ./conf", content)
+            self.assertIn(
+                "cat > ./conf/processor_set.conf << 'PSET_EOF'", content
+            )
+            self.assertIn(
+                "cat > ./conf/processor.conf << 'PROC_EOF'", content
+            )
+            self.assertIn(
+                "cat > ./conf/jsf-consumer.xml << 'JSF_EOF'", content
+            )
+            self.assertIn("GeneralInference", content)
+            self.assertIn("TFModelProcessor", content)
+
+    def test_no_external_conf_mount_dependency(self):
+        """不依赖 /mnt/ctr-conf 外部挂载，conf 全部内置生成。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("/mnt/ctr-conf", content)
+            self.assertNotIn("cp -a /mnt/ctr-conf", content)
+
 
 class GenerateCtrServCommandsTests(unittest.TestCase):
     def test_returns_command_string(self):
