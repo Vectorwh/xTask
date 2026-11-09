@@ -391,5 +391,70 @@ class WaitCtrServStartTests(unittest.TestCase):
         mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
 
 
+class GenerateCtrCompileCommandTests(unittest.TestCase):
+    """generate_ctr_compile_command 单元测试。"""
+
+    def test_gpu_mode_compile_command(self):
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        # GPU 构建: -g 1
+        self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
+        # safe.directory 使用 ctr_home 绝对路径
+        self.assertIn(
+            "git config --global --add safe.directory /workspace/9n-predictor",
+            cmd,
+        )
+        # GPU 产物目录
+        self.assertIn("gpu_bin", cmd)
+
+    def test_cpu_mode_compile_command(self):
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": False})
+        # CPU 构建: -g 0
+        self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
+        # CPU 产物目录
+        self.assertIn("cpu_bin", cmd)
+
+    def test_skip_check_when_binary_exists(self):
+        """编译产物已存在且 force_compile=False 时包含跳过分支。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertIn("if [ -d '", cmd)
+        self.assertIn("skipping compilation", cmd)
+        # force_compile=False 时条件为 'false' != 'true'
+        self.assertIn("'false' != 'true'", cmd)
+
+    def test_force_compile_overrides_skip(self):
+        """force_compile=True 时条件不满足跳过分支。"""
+        cmd = ctr.generate_ctr_compile_command(
+            {"gpu_mode": True, "force_compile": True}
+        )
+        self.assertIn("'true' != 'true'", cmd)
+
+    def test_custom_compile_version_and_mode(self):
+        cmd = ctr.generate_ctr_compile_command(
+            {"gpu_mode": True, "compile_version": "2.20", "compile_mode": "debug"}
+        )
+        self.assertIn("./compile.sh -v 2.20 -g 1 -n 0 -m debug", cmd)
+
+    def test_ctr_home_from_task_config(self):
+        cmd = ctr.generate_ctr_compile_command(
+            {"gpu_mode": True, "ctr_home": "/opt/9n-predictor"}
+        )
+        self.assertIn("cd /opt/9n-predictor", cmd)
+        self.assertIn(
+            "git config --global --add safe.directory /opt/9n-predictor",
+            cmd,
+        )
+
+    def test_no_dollar_pwd_in_command(self):
+        """命令中不应出现 $(pwd)，避免被宿主机 shell 提前展开。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertNotIn("$(pwd)", cmd)
+
+    def test_command_uses_single_quotes_inside(self):
+        """内部条件判断使用单引号，避免与 exec_in_container 的外层双引号冲突。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        # 路径用单引号包裹
+        self.assertIn("'/workspace/9n-predictor/9n_predictor_bins/gpu_bin'", cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -146,6 +146,62 @@ def _build_script_params(config):
     }
 
 
+def generate_ctr_compile_command(config):
+    """生成 9n-predictor 容器内编译命令。
+
+    对齐 9n-predictor 开发机启动流程，在服务启动前执行：
+    1. git config --global --add safe.directory（解决容器内 git ownership 检查）
+    2. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
+
+    编译产物已存在且 force_compile 未开启时自动跳过编译。
+
+    Args:
+        config: 任务配置（task_config），未声明的键回退 ctr_config.json
+
+    Returns:
+        编译命令字符串（可直接传入 exec_in_container）
+    """
+    defaults = _load_ctr_config_defaults()
+
+    gpu_mode = bool(config.get("gpu_mode", defaults.get("gpu_mode", True)))
+    ctr_home = config.get(
+        "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
+    )
+    predictor_bins_path = config.get(
+        "predictor_bins_path",
+        defaults.get("predictor_bins_path", "9n_predictor_bins"),
+    )
+    compile_version = str(
+        config.get("compile_version", defaults.get("compile_version", "2.18"))
+    )
+    compile_mode = str(
+        config.get("compile_mode", defaults.get("compile_mode", "release"))
+    )
+    force_compile = bool(
+        config.get("force_compile", defaults.get("force_compile", False))
+    )
+
+    bin_subdir = "gpu_bin" if gpu_mode else "cpu_bin"
+    bin_path = f"{ctr_home}/{predictor_bins_path}/{bin_subdir}"
+    gpu_flag = 1 if gpu_mode else 0
+
+    # 注意：exec_in_container 会用 sh -c "..." 双引号包裹整条命令，
+    # 因此内部一律使用单引号，避免 $(pwd) 等被宿主机 shell 提前展开。
+    # safe.directory 直接使用 ctr_home 绝对路径，等价于 cd 后的 $(pwd)。
+    compile_cmd = (
+        f"cd {ctr_home} && "
+        f"git config --global --add safe.directory {ctr_home} && "
+        f"./compile.sh -v {compile_version} -g {gpu_flag} -n 0 -m {compile_mode}"
+    )
+
+    force_str = "true" if force_compile else "false"
+    return (
+        f"if [ -d '{bin_path}' ] && [ '{force_str}' != 'true' ]; then "
+        f"echo 'Predictor bins already exist at {bin_path}, skipping compilation.'; "
+        f"else {compile_cmd}; fi"
+    )
+
+
 def generate_ctr_script(
     config, output_file_path, output_file="start_ctr_serv.sh"
 ):

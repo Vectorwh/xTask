@@ -20,6 +20,10 @@
         "ready_check_interval": 10,
         "gpus": "all",
         "shm_size": "8g",
-        "security_opt": ["seccomp=unconfined"]
+        "security_opt": ["seccomp=unconfined"],
+        "compile_version": "2.18",
+        "compile_mode": "release",
+        "compile_timeout": 3600,
+        "force_compile": false
     }
 }

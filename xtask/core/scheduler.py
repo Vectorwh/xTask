@@ -2666,11 +2666,38 @@ def _prepare_runtime_dependencies(context):
     container_manager = state["container_manager"]
     timeout = engine_config.get("startup_timeout", 300)
 
-    # CTR 引擎自带完整运行时（9n-predictor 二进制 + gflags），无需 xLLM
-    # 依赖下载、transformers 安装或 model config.json 校验。
+    # CTR 引擎：在容器内编译 9n-predictor 二进制（替代 xLLM 依赖下载）。
+    # 编译产物 9n_predictor_bins 由 compile.sh 生成，gflags/dict.conf 由
+    # 启动脚本配置，无需 transformers 安装或 model config.json 校验。
     is_ctr_engine = engine_config.get("engine_type") == "ctr"
 
-    if not is_ctr_engine:
+    if is_ctr_engine:
+        from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+            generate_ctr_compile_command,
+        )
+
+        compile_cmd = generate_ctr_compile_command(task_config)
+        compile_timeout = (
+            task_config.get("compile_timeout")
+            or state["config_data"].get("CTR_CONFIG", {}).get(
+                "compile_timeout", 3600
+            )
+        )
+        logging.info("Starting 9n-predictor compilation: %s", compile_cmd)
+        compile_result = container_manager.exec_in_container(
+            container_config.container_name,
+            compile_cmd,
+            timeout=int(compile_timeout),
+        )
+        if not compile_result.success:
+            detail = (
+                compile_result.stderr
+                or compile_result.stdout
+                or "unknown error"
+            )
+            _fail_stage(context, f"9n-predictor compile failed: {detail}")
+            return
+    else:
         compilation_cmd = _download_xllm_command(
             _uses_xllm_control_service(task_config), task_config
         )

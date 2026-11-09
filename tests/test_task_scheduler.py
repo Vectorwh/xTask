@@ -2377,6 +2377,75 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         ]
         self.assertTrue(any("download_xllm" in c for c in cmds))
 
+    def test_prepare_runtime_dependencies_runs_compile_for_ctr(self):
+        """CTR 引擎在依赖准备阶段执行 9n-predictor 编译命令。"""
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="compile ok", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"):
+            scheduler._prepare_runtime_dependencies(context)
+
+        cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+        ]
+        # 必须执行 compile.sh
+        self.assertTrue(any("compile.sh" in c for c in cmds))
+        # 必须包含 git safe.directory
+        self.assertTrue(
+            any("git config --global --add safe.directory" in c for c in cmds)
+        )
+        # 不应执行 download_xllm
+        self.assertFalse(any("download_xllm" in c for c in cmds))
+
+    def test_prepare_runtime_dependencies_compile_uses_timeout_from_config(self):
+        """编译超时从 CTR_CONFIG.compile_timeout 读取。"""
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            config_data={"CTR_CONFIG": {"serving_wait_time": 0, "compile_timeout": 7200}}
+        )
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"):
+            scheduler._prepare_runtime_dependencies(context)
+
+        # 找到 compile.sh 调用的 timeout 参数
+        compile_calls = [
+            call for call in manager.exec_in_container.call_args_list
+            if "compile.sh" in (call.args[1] if len(call.args) > 1 else "")
+        ]
+        self.assertTrue(len(compile_calls) > 0)
+        timeout = compile_calls[0].kwargs.get("timeout")
+        self.assertEqual(timeout, 7200)
+
+    def test_prepare_runtime_dependencies_compile_failure_fails_stage(self):
+        """编译失败时 _fail_stage 被调用。"""
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=False, stdout="", stderr="bazel build error"
+        )
+
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
+             mock.patch.object(scheduler, "_fail_stage") as fail_mock:
+            scheduler._prepare_runtime_dependencies(context)
+
+        fail_mock.assert_called_once()
+        call_args = fail_mock.call_args[0]
+        self.assertIn("compile failed", call_args[1])
+        self.assertIn("bazel build error", call_args[1])
+
     def test_start_and_wait_service_uses_brpc_metrics_for_ctr(self):
         from xtask.core import scheduler
 
