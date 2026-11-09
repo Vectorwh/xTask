@@ -1,9 +1,9 @@
 {
     "CTR_CONFIG": {
         "ctr_version": "master",
-        "image_home": "quay.io/jd_9n_infer/ctr-predictor",
-        "default_image_name": "ctr-predictor-gpu-cuda12.8",
-        "cpu_image_name": "ctr-predictor-cpu",
+        "image_home": "9n-predictor",
+        "default_image_name": "openeuler-cuda12.8-torch2.10-dev-20261008",
+        "cpu_image_name": "openeuler24.03-cpu-dev",
         "enable_proxy": true,
         "https_proxy_url": "http://bamboo-proxy.jd.com:80",
         "http_proxy_url": "http://bamboo-proxy.jd.com:80",
