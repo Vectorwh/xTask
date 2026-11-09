@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -274,6 +276,98 @@ class ContainerManagerTests(unittest.TestCase):
         engine_config = Json_Reader.get_container_config(config_data, "xllm")
 
         self.assertNotIn("PREDICTOR_BAZEL_OUTPUT_BASE", engine_config["environment"])
+
+    def test_ctr_engine_config_includes_term(self):
+        """CTR 引擎环境变量包含 TERM=xterm（消除 gcc 警告）。"""
+        config_data = {"CTR_CONFIG": {}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "ctr")
+
+        self.assertEqual(engine_config["environment"]["TERM"], "xterm")
+
+    def test_non_ctr_engine_has_no_term(self):
+        """非 CTR 引擎不注入 TERM。"""
+        config_data = {"XLLM_CONFIG": {}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "xllm")
+
+        self.assertNotIn("TERM", engine_config["environment"])
+
+    def test_ctr_engine_mounts_ssh_and_gitconfig(self):
+        """CTR 引擎挂载宿主机 ~/.ssh 和 ~/.gitconfig 供 bazel git fetch。"""
+        with tempfile.TemporaryDirectory() as fake_home:
+            ssh_dir = os.path.join(fake_home, ".ssh")
+            os.makedirs(ssh_dir)
+            gitconfig = os.path.join(fake_home, ".gitconfig")
+            with open(gitconfig, "w") as f:
+                f.write("[user]\n")
+
+            with mock.patch(
+                "xtask.core.scheduler.get_xtask_config_data",
+                return_value={"DOCKER_CONFIG": {"volumes": {}}},
+            ), mock.patch(
+                "xtask.utils.container_manager.os.path.exists",
+                return_value=True,
+            ), mock.patch(
+                "os.path.expanduser", return_value=fake_home,
+            ):
+                config = ContainerConfigBuilder.create_container_config(
+                    {"engine_type": "ctr", "gpus": "all", "network_mode": "host"},
+                    {"case_name": "ctr-ssh", "model_path": "/mnt/models"},
+                    "task.yaml",
+                )
+
+        self.assertIn(ssh_dir, config.volumes)
+        self.assertEqual(config.volumes[ssh_dir], "/mnt/host-ssh:ro")
+        self.assertIn(gitconfig, config.volumes)
+        self.assertEqual(config.volumes[gitconfig], "/mnt/host-gitconfig:ro")
+
+    def test_ctr_engine_skips_ssh_mount_when_absent(self):
+        """宿主机无 ~/.ssh 时不挂载（不创建空目录）。"""
+        with tempfile.TemporaryDirectory() as fake_home:
+            # fake_home 下无 .ssh 和 .gitconfig
+            with mock.patch(
+                "xtask.core.scheduler.get_xtask_config_data",
+                return_value={"DOCKER_CONFIG": {"volumes": {}}},
+            ), mock.patch(
+                "xtask.utils.container_manager.os.path.exists",
+                return_value=True,
+            ), mock.patch(
+                "os.path.expanduser", return_value=fake_home,
+            ):
+                config = ContainerConfigBuilder.create_container_config(
+                    {"engine_type": "ctr", "gpus": "all", "network_mode": "host"},
+                    {"case_name": "ctr-no-ssh", "model_path": "/mnt/models"},
+                    "task.yaml",
+                )
+
+        ssh_path = os.path.join(fake_home, ".ssh")
+        self.assertNotIn(ssh_path, config.volumes)
+        gitconfig_path = os.path.join(fake_home, ".gitconfig")
+        self.assertNotIn(gitconfig_path, config.volumes)
+
+    def test_non_ctr_engine_does_not_mount_ssh(self):
+        """非 CTR 引擎不挂载 SSH 凭据。"""
+        with tempfile.TemporaryDirectory() as fake_home:
+            ssh_dir = os.path.join(fake_home, ".ssh")
+            os.makedirs(ssh_dir)
+
+            with mock.patch(
+                "xtask.core.scheduler.get_xtask_config_data",
+                return_value={"DOCKER_CONFIG": {"volumes": {}}},
+            ), mock.patch(
+                "xtask.utils.container_manager.os.path.exists",
+                return_value=True,
+            ), mock.patch(
+                "os.path.expanduser", return_value=fake_home,
+            ):
+                config = ContainerConfigBuilder.create_container_config(
+                    {"engine_type": "xllm", "network_mode": "host"},
+                    {"case_name": "xllm-task", "model_path": "/mnt/models"},
+                    "task.yaml",
+                )
+
+        self.assertNotIn(ssh_dir, config.volumes)
 
     def test_create_container_config_bind_mounts_unmapped_model_path(self):
         model_path = "/mnt/cfs/9n-das-admin/llm_models/DeepSeek-V4-Flash-0731-w8a8"

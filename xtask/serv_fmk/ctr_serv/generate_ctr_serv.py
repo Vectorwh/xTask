@@ -150,8 +150,15 @@ def generate_ctr_compile_command(config):
     """生成 9n-predictor 容器内编译命令。
 
     对齐 9n-predictor 开发机启动流程，在服务启动前执行：
-    1. git config --global --add safe.directory（解决容器内 git ownership 检查）
-    2. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
+    1. 复制 SSH 凭据到 /root/.ssh（bazel git fetch 需要，解决
+       "Host key verification failed"）
+    2. 复制 gitconfig 到 /root/.gitconfig（git 用户身份配置）
+    3. git config --global --add safe.directory（解决容器内 git ownership 检查）
+    4. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
+
+    SSH 凭据由 scheduler 挂载到 /mnt/host-ssh:ro（对齐 9n-predictor
+    run.sh 的中转目录方案），不能直接挂到 /root/.ssh——宿主文件属主
+    不是 root，OpenSSH 会报 "Bad owner or permissions"。
 
     编译产物已存在且 force_compile 未开启时自动跳过编译。
 
@@ -185,10 +192,35 @@ def generate_ctr_compile_command(config):
     bin_path = f"{ctr_home}/{predictor_bins_path}/{bin_subdir}"
     gpu_flag = 1 if gpu_mode else 0
 
+    # SSH 凭据复制（对齐 9n-predictor run.sh 启动脚本）：
+    # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
+    # 复制到 /root/.ssh 并 chown/chmod 修正权限。
+    ssh_setup = (
+        "if [ -d /mnt/host-ssh ]; then "
+        "mkdir -p /root/.ssh && "
+        "cp -a /mnt/host-ssh/. /root/.ssh/ && "
+        "chown -R root:root /root/.ssh && "
+        "chmod 700 /root/.ssh && "
+        "find /root/.ssh -type d -exec chmod 700 {} + && "
+        "find /root/.ssh -type f -exec chmod 600 {} +; "
+        "fi"
+    )
+
+    # gitconfig 复制：/mnt/host-gitconfig 由 scheduler 从宿主机 ~/.gitconfig
+    # 挂载（:ro），复制到 /root/.gitconfig 后 safe.directory 可追加写入。
+    gitconfig_setup = (
+        "if [ -f /mnt/host-gitconfig ]; then "
+        "cp /mnt/host-gitconfig /root/.gitconfig; "
+        "fi"
+    )
+
     # 注意：exec_in_container 会用 sh -c "..." 双引号包裹整条命令，
     # 因此内部一律使用单引号，避免 $(pwd) 等被宿主机 shell 提前展开。
     # safe.directory 直接使用 ctr_home 绝对路径，等价于 cd 后的 $(pwd)。
+    # ssh_setup / gitconfig_setup 用 ; 分隔（各自有 if 守卫，互不依赖），
+    # cd/git config/compile.sh 用 && 链接（编译依赖前置步骤成功）。
     compile_cmd = (
+        f"{ssh_setup}; {gitconfig_setup}; "
         f"cd {ctr_home} && "
         f"git config --global --add safe.directory {ctr_home} && "
         f"./compile.sh -v {compile_version} -g {gpu_flag} -n 0 -m {compile_mode}"

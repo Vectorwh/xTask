@@ -166,11 +166,14 @@ class Json_Reader:
         
         # CTR 引擎：透传 bazel 编译缓存路径（对齐 9n-predictor run.sh 的
         # PREDICTOR_BAZEL_OUTPUT_BASE），避免容器内每次全量重编。
-        bazel_output_base = cfg_data.get("predictor_bazel_output_base", "")
-        if engine.lower() == "ctr" and bazel_output_base:
-            container_config["environment"][
-                "PREDICTOR_BAZEL_OUTPUT_BASE"
-            ] = bazel_output_base
+        # TERM=xterm 消除容器内 gcc "TERM environment variable not set" 警告。
+        if engine.lower() == "ctr":
+            container_config["environment"]["TERM"] = "xterm"
+            bazel_output_base = cfg_data.get("predictor_bazel_output_base", "")
+            if bazel_output_base:
+                container_config["environment"][
+                    "PREDICTOR_BAZEL_OUTPUT_BASE"
+                ] = bazel_output_base
 
         logging.info(f"Generated container config for framework: {engine}")
         return container_config
@@ -316,6 +319,31 @@ class ContainerConfigBuilder:
             volumes = {
                 k: v for k, v in volumes.items() if k not in _NPU_VOLUME_KEYS
             }
+
+        # CTR 引擎：挂载宿主机 SSH 凭据和 gitconfig，供 bazel git fetch 使用
+        # （对齐 9n-predictor run.sh：~/.ssh -> /mnt/host-ssh:ro）。
+        # 不能直接挂到 /root/.ssh：宿主文件属主不是 root，OpenSSH 会报
+        # "Bad owner or permissions"。先挂到中转目录，编译前复制到 /root/.ssh。
+        # gitconfig 挂到 /mnt/host-gitconfig:ro（不能直接挂 /root/.gitconfig:ro，
+        # 否则 git config --global --add safe.directory 写入会失败）。
+        if engine_config.get("engine_type") == "ctr":
+            _home = os.path.expanduser("~")
+            _ssh_dir = os.path.join(_home, ".ssh")
+            if os.path.isdir(_ssh_dir):
+                volumes[_ssh_dir] = "/mnt/host-ssh:ro"
+                logging.info(
+                    "CTR engine: mount SSH credentials %s -> /mnt/host-ssh",
+                    _ssh_dir,
+                )
+            else:
+                logging.warning(
+                    "CTR engine: ~/.ssh not found (%s), "
+                    "bazel git fetch may fail with host key verification",
+                    _ssh_dir,
+                )
+            _gitconfig = os.path.join(_home, ".gitconfig")
+            if os.path.isfile(_gitconfig):
+                volumes[_gitconfig] = "/mnt/host-gitconfig:ro"
 
         host_paths = [task_config.get("model_path", "")]
         ext_params = task_config.get("serving_extensiable_param") or {}

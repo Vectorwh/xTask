@@ -455,6 +455,34 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
         # 路径用单引号包裹
         self.assertIn("'/workspace/9n-predictor/9n_predictor_bins/gpu_bin'", cmd)
 
+    def test_ssh_copy_step_present(self):
+        """编译命令包含 SSH 凭据复制步骤（解决 bazel git fetch 失败）。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
+        self.assertIn("cp -a /mnt/host-ssh/. /root/.ssh/", cmd)
+        self.assertIn("chown -R root:root /root/.ssh", cmd)
+        self.assertIn("chmod 700 /root/.ssh", cmd)
+
+    def test_ssh_copy_uses_if_guard(self):
+        """/mnt/host-ssh 不存在时跳过复制（if 守卫，不中断编译链）。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        # if ... fi 结构完整
+        self.assertIn("if [ -d /mnt/host-ssh ]; then", cmd)
+        self.assertIn("find /root/.ssh -type f -exec chmod 600 {} +; fi", cmd)
+
+    def test_gitconfig_copy_step_present(self):
+        """编译命令包含 gitconfig 复制步骤。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        self.assertIn("if [ -f /mnt/host-gitconfig ]", cmd)
+        self.assertIn("cp /mnt/host-gitconfig /root/.gitconfig", cmd)
+
+    def test_ssh_setup_before_compile(self):
+        """SSH 复制在 compile.sh 之前执行（; 分隔不阻断，&& 保证编译依赖）。"""
+        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        ssh_pos = cmd.index("if [ -d /mnt/host-ssh ]")
+        compile_pos = cmd.index("./compile.sh")
+        self.assertLess(ssh_pos, compile_pos)
+
 
 if __name__ == "__main__":
     unittest.main()
