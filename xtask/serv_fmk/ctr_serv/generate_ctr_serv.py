@@ -85,10 +85,34 @@ def update_dict_conf(dict_conf_path, dict_conf_status_path, model_config):
         f.write(f"{md5sum}  ./conf/dict.conf\n")
 
 
+def _load_ctr_config_defaults():
+    """加载 config/ctr_config.json 中 CTR_CONFIG 的默认值。
+
+    task YAML 可覆盖同名键；未声明时使用 ctr_config.json 的值。
+    """
+    defaults = {}
+    config_path = os.path.join(
+        os.getcwd(), "config", "ctr_config.json"
+    )
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        defaults = data.get("CTR_CONFIG", {}) or {}
+    except (OSError, json.JSONDecodeError):
+        logging.debug("ctr_config.json not found or invalid, using built-in defaults")
+    return defaults
+
+
 def _build_script_params(config):
     """构建模板替换参数。"""
-    gpu_mode = bool(config.get("gpu_mode", True))
-    port = int(config.get("port", 9010) or 9010)
+    defaults = _load_ctr_config_defaults()
+
+    gpu_mode = bool(config.get("gpu_mode", defaults.get("gpu_mode", True)))
+    port = int(
+        config.get("port")
+        or defaults.get("default_port", 9010)
+        or 9010
+    )
     model_path = config.get("model_path", "")
     served_model_name = config.get("served_model_name", "")
 
@@ -97,10 +121,17 @@ def _build_script_params(config):
         device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
     visible_devices = ",".join(str(d) for d in device_ids)
 
+    # ctr_home: 9n-predictor 仓库根目录（容器内路径），编译产物
+    # 9n_predictor_bins 在其下。默认从 ctr_config.json 读取。
+    ctr_home = config.get(
+        "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
+    )
+
     return {
         "PORT": port,
         "MODEL_PATH": model_path,
         "MODEL_ID": served_model_name,
+        "CTR_HOME": ctr_home,
         # GPU_MODE: shell if 条件判断用（小写 true/false）
         "GPU_MODE": "true" if gpu_mode else "false",
         # GPU_MODEL_GFLAG: gflags 文件值，对齐 ctr-regression-test 格式
@@ -109,7 +140,8 @@ def _build_script_params(config):
         "VISIBLE_DEVICES": visible_devices,
         "BIN_SUBDIR": "gpu_bin" if gpu_mode else "cpu_bin",
         "PREDICTOR_BINS_PATH": config.get(
-            "predictor_bins_path", "9n_predictor_bins"
+            "predictor_bins_path",
+            defaults.get("predictor_bins_path", "9n_predictor_bins"),
         ),
     }
 

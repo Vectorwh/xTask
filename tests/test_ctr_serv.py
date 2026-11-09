@@ -167,25 +167,57 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
 
-    def test_bin_path_is_absolute_based_on_model_path(self):
-        """BIN_PATH 必须基于 model_path 的绝对路径，不能是 ./ 相对路径。"""
+    def test_bin_path_based_on_ctr_home(self):
+        """BIN_PATH 基于 ctr_home（9n-predictor 仓库根目录），非 model_path。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
+                ctr, "_load_ctr_config_defaults", return_value={}
             ):
                 ctr.generate_ctr_script(self._task_config(), tmp)
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # BIN_PATH 基于 model_path + predictor_bins_path + bin_subdir
+            # BIN_PATH 基于 ctr_home + predictor_bins_path + bin_subdir
             self.assertIn(
-                'BIN_PATH="/mnt/models/ctr/9n_predictor_bins/gpu_bin"',
+                'BIN_PATH="/workspace/9n-predictor/9n_predictor_bins/gpu_bin"',
                 content,
             )
-            # 不应再有 cd 前的 ./9n_predictor_bins 相对路径
+            # 不应基于 model_path
+            self.assertNotIn("/mnt/models/ctr/9n_predictor_bins", content)
             self.assertNotIn('BIN_PATH="./', content)
+
+    def test_bin_path_uses_ctr_home_from_task_config(self):
+        """task_config 中的 ctr_home 可覆盖默认值。"""
+        config = self._task_config(ctr_home="/opt/9n-predictor")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value={}
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                'BIN_PATH="/opt/9n-predictor/9n_predictor_bins/gpu_bin"',
+                content,
+            )
+
+    def test_bin_path_uses_ctr_home_from_ctr_config_defaults(self):
+        """ctr_config.json 中的 ctr_home 作为默认值。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr,
+                "_load_ctr_config_defaults",
+                return_value={"ctr_home": "/data/9n-predictor"},
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                'BIN_PATH="/data/9n-predictor/9n_predictor_bins/gpu_bin"',
+                content,
+            )
 
     def test_gflag_file_defined_after_cd_with_relative_path(self):
         """cd 后 GFLAG_FILE 等路径必须相对于 BIN_PATH（./conf/...）。"""

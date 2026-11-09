@@ -9,8 +9,9 @@
 
 set -e
 
-# 二进制目录：基于 model_path 的绝对路径（9n_predictor_bins 在模型目录下）
-BIN_PATH="{MODEL_PATH}/{PREDICTOR_BINS_PATH}/{BIN_SUBDIR}"
+# 二进制目录：9n-predictor 仓库编译产物（bazel build 输出），
+# 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）
+BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}/{BIN_SUBDIR}"
 
 if [ ! -d "${BIN_PATH}" ]; then
     echo "ERROR: predictor bins directory not found: ${BIN_PATH}"
