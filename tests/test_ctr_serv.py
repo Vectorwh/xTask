@@ -167,6 +167,81 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
 
+    def test_bin_path_is_absolute_based_on_model_path(self):
+        """BIN_PATH 必须基于 model_path 的绝对路径，不能是 ./ 相对路径。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # BIN_PATH 基于 model_path + predictor_bins_path + bin_subdir
+            self.assertIn(
+                'BIN_PATH="/mnt/models/ctr/9n_predictor_bins/gpu_bin"',
+                content,
+            )
+            # 不应再有 cd 前的 ./9n_predictor_bins 相对路径
+            self.assertNotIn('BIN_PATH="./', content)
+
+    def test_gflag_file_defined_after_cd_with_relative_path(self):
+        """cd 后 GFLAG_FILE 等路径必须相对于 BIN_PATH（./conf/...）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # GFLAG_FILE 在 cd 之后定义，使用 ./conf/ 相对路径
+            self.assertIn('GFLAG_FILE="./conf/9n_predictor_server.gflags"', content)
+            self.assertIn('DICT_CONF_FILE="./conf/dict.conf"', content)
+            # cd 必须在 GFLAG_FILE 定义之前
+            cd_pos = content.index('cd "${BIN_PATH}"')
+            gflag_pos = content.index('GFLAG_FILE=')
+            self.assertLess(cd_pos, gflag_pos)
+
+    def test_bin_path_existence_check(self):
+        """BIN_PATH 不存在时应提前报错退出。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("if [ ! -d \"${BIN_PATH}\" ]", content)
+            self.assertIn("exit 1", content)
+
+    def test_dict_conf_model_path_auto_detection(self):
+        """dict.conf 模型路径自动探测：优先 {MODEL_PATH}/{MODEL_ID}。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # 自动探测逻辑：先检查 {MODEL_PATH}/{MODEL_ID}，不存在回退 {MODEL_PATH}
+            self.assertIn(
+                'MODEL_DATA_PATH="/mnt/models/ctr/ctr-model"',
+                content,
+            )
+            self.assertIn('if [ ! -d "${MODEL_DATA_PATH}" ]', content)
+            self.assertIn('MODEL_DATA_PATH="/mnt/models/ctr"', content)
+
 
 class GenerateCtrServCommandsTests(unittest.TestCase):
     def test_returns_command_string(self):

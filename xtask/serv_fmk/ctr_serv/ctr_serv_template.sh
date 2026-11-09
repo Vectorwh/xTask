@@ -9,13 +9,22 @@
 
 set -e
 
-BIN_PATH="./{PREDICTOR_BINS_PATH}/{BIN_SUBDIR}"
-GFLAG_FILE="${BIN_PATH}/conf/9n_predictor_server.gflags"
-DICT_CONF_FILE="${BIN_PATH}/conf/dict.conf"
-DICT_CONF_STATUS_FILE="${BIN_PATH}/conf/dict.conf.status"
+# 二进制目录：基于 model_path 的绝对路径（9n_predictor_bins 在模型目录下）
+BIN_PATH="{MODEL_PATH}/{PREDICTOR_BINS_PATH}/{BIN_SUBDIR}"
+
+if [ ! -d "${BIN_PATH}" ]; then
+    echo "ERROR: predictor bins directory not found: ${BIN_PATH}"
+    exit 1
+fi
+
+cd "${BIN_PATH}"
+
+# cd 后所有路径相对于 BIN_PATH（对齐 ctr-regression-test start_server.sh）
+GFLAG_FILE="./conf/9n_predictor_server.gflags"
+DICT_CONF_FILE="./conf/dict.conf"
+DICT_CONF_STATUS_FILE="./conf/dict.conf.status"
 
 # 1. 清理旧日志和运行时目录（对齐 ctr-regression-test start_server.sh）
-cd "${BIN_PATH}"
 elements=("./logs" "./jsf" "./ducc_data")
 for element in "${elements[@]}"; do
   if [ -d "$element" ]; then
@@ -37,11 +46,18 @@ sed -i "s/^--gpu_model=.*/--gpu_model={GPU_MODEL_GFLAG}/" "${GFLAG_FILE}" || tru
 $CTR_EXTENSIABLE_GFLAGS
 
 # 3. 更新模型注册 dict.conf
-cat > "${DICT_CONF_FILE}" << 'EOF'
+# 模型数据目录自动探测：优先 {MODEL_PATH}/{MODEL_ID}（模型在子目录），
+# 不存在则回退 {MODEL_PATH}（模型数据直接在 model_path 下）
+MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+if [ ! -d "${MODEL_DATA_PATH}" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}"
+fi
+
+cat > "${DICT_CONF_FILE}" << EOF
 [
   {
     "id": "{MODEL_ID}",
-    "path": "{MODEL_PATH}"
+    "path": "${MODEL_DATA_PATH}"
   }
 ]
 EOF
