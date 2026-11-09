@@ -38,6 +38,11 @@ class ContainerConfig:
     ipc_mode: Optional[str] = None
     # Size for the container-local /dev/shm tmpfs.
     shm_size: Optional[str] = None
+    # NVIDIA GPU spec for `docker run --gpus`, e.g. "all" or "device=0,1".
+    # When set, the container gets --gpus and skips Ascend NPU --device mounts.
+    gpus: Optional[str] = None
+    # Extra docker security options, e.g. ["seccomp=unconfined"].
+    security_opt: Optional[List[str]] = None
     privileged: bool = True
     auto_remove: bool = True
     detach: bool = True
@@ -53,6 +58,8 @@ class ContainerConfig:
             self.volumes = {}
         if self.environment is None:
             self.environment = {}
+        if self.security_opt is None:
+            self.security_opt = []
 
 
 @dataclass
@@ -405,6 +412,10 @@ class ContainerManager:
             cmd_parts.extend([f"--ipc={ipc_mode}"])
         if config.shm_size:
             cmd_parts.extend([f"--shm-size={config.shm_size}"])
+
+        # Add security options (e.g. seccomp=unconfined for GPU dev images)
+        for opt in (config.security_opt or []):
+            cmd_parts.extend(["--security-opt", opt])
         
         # Add environment variables.
         # Proxy vars keep the historical special-case handling (no_proxy
@@ -431,9 +442,15 @@ class ContainerManager:
         # for host_port, container_port in config.ports.items():
         #     cmd_parts.extend(["-p", f"{host_port}:{container_port}"])
         
-        cmd_parts.extend(["--device ", "/dev/davinci_manager"])
-        cmd_parts.extend(["--device ", "/dev/devmm_svm"])
-        cmd_parts.extend(["--device ", "/dev/hisi_hdc"])
+        # GPU device passthrough:
+        # - NVIDIA GPU containers (gpus set, e.g. CTR/cuda12.8): --gpus all
+        # - Ascend NPU containers (default): bind NPU management devices
+        if config.gpus:
+            cmd_parts.extend(["--gpus", config.gpus])
+        else:
+            cmd_parts.extend(["--device ", "/dev/davinci_manager"])
+            cmd_parts.extend(["--device ", "/dev/devmm_svm"])
+            cmd_parts.extend(["--device ", "/dev/hisi_hdc"])
 
         # Add volume mounts
         for host_path, container_path in config.volumes.items():

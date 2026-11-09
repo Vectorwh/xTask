@@ -144,6 +144,13 @@ class Json_Reader:
             "benchmark_timeout": cfg_data.get("benchmark_timeout", 7200),
             "network_mode": "host",
             "privileged": True,
+            # NVIDIA GPU / 共享内存 / 安全选项透传（对齐 9n-predictor run.sh）:
+            # gpus="all" -> docker run --gpus all（NVIDIA 容器，跳过 NPU 设备挂载）
+            # shm_size="8g" -> docker run --shm-size=8g
+            # security_opt=["seccomp=unconfined"] -> docker run --security-opt
+            "shm_size": cfg_data.get("shm_size", ""),
+            "gpus": cfg_data.get("gpus", ""),
+            "security_opt": cfg_data.get("security_opt", []),
             "auto_remove": False,  # 默认不自动删除，便于调试
             "detach": True,
             "stdin_open": True,
@@ -338,6 +345,8 @@ class ContainerConfigBuilder:
             network_mode=engine_config.get("network_mode", "host"),
             ipc_mode=task_config.get("ipc_mode", engine_config.get("ipc_mode")),
             shm_size=task_config.get("shm_size", engine_config.get("shm_size")),
+            gpus=task_config.get("gpus", engine_config.get("gpus")) or None,
+            security_opt=engine_config.get("security_opt"),
             privileged=engine_config.get("privileged", True),
             auto_remove=engine_config.get("auto_remove", False),
             detach=True,

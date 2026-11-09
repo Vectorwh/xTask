@@ -101,7 +101,11 @@ def _build_script_params(config):
         "PORT": port,
         "MODEL_PATH": model_path,
         "MODEL_ID": served_model_name,
+        # GPU_MODE: shell if 条件判断用（小写 true/false）
         "GPU_MODE": "true" if gpu_mode else "false",
+        # GPU_MODEL_GFLAG: gflags 文件值，对齐 ctr-regression-test 格式
+        # （大写首字母 True/False，见 gpu_bin gflags: --gpu_model=True）
+        "GPU_MODEL_GFLAG": "True" if gpu_mode else "False",
         "VISIBLE_DEVICES": visible_devices,
         "BIN_SUBDIR": "gpu_bin" if gpu_mode else "cpu_bin",
         "PREDICTOR_BINS_PATH": config.get(

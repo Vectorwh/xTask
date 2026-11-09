@@ -128,6 +128,47 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("'ctr-model'", content)
             self.assertIn("9010", content)
 
+    def test_correct_api_usage(self):
+        """验证生成的脚本使用正确的 ctr-regression-test API 调用方式。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("acc", "perf"))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            # SequenceExampleClient 构造函数使用正确的参数名
+            self.assertIn("tfr_file=tfr_path", content)
+            self.assertIn("tensor_stream_file_path=tensor_stream_path", content)
+            self.assertIn("feature_spec_file_path=feature_spec_path", content)
+            self.assertIn("is_single_common=True", content)
+            # do_request 方法调用
+            self.assertIn("client.do_request(", content)
+            self.assertIn("batch_size=batch", content)
+            self.assertIn("total_count=count", content)
+            self.assertIn("model_name=model_id", content)
+            self.assertIn("out_file=out_file", content)
+            # 不应包含错误的 API 调用
+            self.assertNotIn("ip_address=", content)
+            self.assertNotIn("use_common_single_mode=", content)
+            self.assertNotIn("client.send_request_by_ip", content)
+            # Status 对象处理
+            self.assertIn("status.ok()", content)
+            self.assertIn("status.value", content)
+            # ctr_output_dir 用于 ctr-regression-test 的固定输出目录
+            self.assertIn("ctr_output_dir", content)
+            self.assertIn("CTR_REGRESSION_ROOT", content)
+
+    def test_acc_status_check_present(self):
+        """验证 acc 测试中包含 Status.ok() 错误检查。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("acc",))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("if not status.ok():", content)
+            self.assertIn("parse_pbtxt error", content)
+            self.assertIn("read_list_form_json error", content)
+            self.assertIn("check_score error", content)
+
 
 class CheckScoreTests(unittest.TestCase):
     def test_all_diffs_below_1e_6(self):

@@ -2,7 +2,7 @@
     "CTR_CONFIG": {
         "ctr_version": "master",
         "image_home": "quay.io/jd_9n_infer/ctr-predictor",
-        "default_image_name": "ctr-predictor-gpu-cuda11.4",
+        "default_image_name": "ctr-predictor-gpu-cuda12.8",
         "cpu_image_name": "ctr-predictor-cpu",
         "enable_proxy": true,
         "https_proxy_url": "http://bamboo-proxy.jd.com:80",
@@ -16,6 +16,9 @@
         "predictor_bins_path": "9n_predictor_bins",
         "gpu_mode": true,
         "brpc_metrics_endpoint": "brpc_metrics",
-        "ready_check_interval": 10
+        "ready_check_interval": 10,
+        "gpus": "all",
+        "shm_size": "8g",
+        "security_opt": ["seccomp=unconfined"]
     }
 }

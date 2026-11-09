@@ -2,12 +2,13 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from xtask.core.scheduler import ContainerConfigBuilder
+from xtask.core.scheduler import ContainerConfigBuilder, Json_Reader
 from xtask.utils.container_manager import ContainerConfig, ContainerManager
 
 
 class ContainerManagerTests(unittest.TestCase):
-    def _create_command(self, ipc_mode=None, shm_size=None):
+    def _create_command(self, ipc_mode=None, shm_size=None, gpus=None,
+                        security_opt=None):
         config = ContainerConfig(
             image_home="example/xllm",
             image_name="latest",
@@ -17,6 +18,8 @@ class ContainerManagerTests(unittest.TestCase):
             network_mode="host",
             ipc_mode=ipc_mode,
             shm_size=shm_size,
+            gpus=gpus,
+            security_opt=security_opt,
         )
         manager = ContainerManager(config)
         manager.image_exists = mock.Mock(return_value=True)
@@ -43,6 +46,35 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertIn("--ipc=private", command)
         self.assertIn("--shm-size=128g", command)
 
+    def test_npu_devices_mounted_by_default(self):
+        """无 gpus 配置时保持 NPU 设备挂载（Ascend 默认行为）。"""
+        command = self._create_command()
+
+        self.assertIn("--device ", command)
+        self.assertIn("/dev/davinci_manager", command)
+        self.assertIn("/dev/devmm_svm", command)
+        self.assertIn("/dev/hisi_hdc", command)
+        self.assertNotIn("--gpus", command)
+
+    def test_gpus_all_replaces_npu_devices(self):
+        """gpus=all 时渲染 --gpus all 并跳过 NPU 设备挂载（对齐 9n-predictor run.sh）。"""
+        command = self._create_command(gpus="all", shm_size="8g",
+                                       security_opt=["seccomp=unconfined"])
+
+        self.assertIn("--gpus all", command)
+        self.assertIn("--shm-size=8g", command)
+        self.assertIn("--security-opt seccomp=unconfined", command)
+        self.assertNotIn("/dev/davinci_manager", command)
+        self.assertNotIn("/dev/devmm_svm", command)
+        self.assertNotIn("/dev/hisi_hdc", command)
+
+    def test_gpus_device_spec_is_rendered(self):
+        """gpus 支持指定设备列表，如 device=0,1。"""
+        command = self._create_command(gpus="device=0,1")
+
+        self.assertIn("--gpus device=0,1", command)
+        self.assertNotIn("/dev/davinci_manager", command)
+
     def test_task_ipc_configuration_overrides_engine_defaults(self):
         with mock.patch(
             "xtask.core.scheduler.get_xtask_config_data",
@@ -64,6 +96,73 @@ class ContainerManagerTests(unittest.TestCase):
 
         self.assertEqual(config.ipc_mode, "private")
         self.assertEqual(config.shm_size, "64g")
+
+    def test_engine_gpus_and_security_opt_flow_to_container_config(self):
+        """engine_config 的 gpus/security_opt 透传到 ContainerConfig。"""
+        with mock.patch(
+            "xtask.core.scheduler.get_xtask_config_data",
+            return_value={"DOCKER_CONFIG": {"volumes": {}}},
+        ):
+            config = ContainerConfigBuilder.create_container_config(
+                {
+                    "network_mode": "host",
+                    "gpus": "all",
+                    "shm_size": "8g",
+                    "security_opt": ["seccomp=unconfined"],
+                },
+                {"case_name": "ctr-gpu"},
+                "task.yaml",
+            )
+
+        self.assertEqual(config.gpus, "all")
+        self.assertEqual(config.shm_size, "8g")
+        self.assertEqual(config.security_opt, ["seccomp=unconfined"])
+
+    def test_task_config_can_disable_gpus_for_cpu_mode(self):
+        """task_config 可将 gpus 置空以支持 CPU 模式（覆盖引擎默认）。"""
+        with mock.patch(
+            "xtask.core.scheduler.get_xtask_config_data",
+            return_value={"DOCKER_CONFIG": {"volumes": {}}},
+        ):
+            config = ContainerConfigBuilder.create_container_config(
+                {
+                    "network_mode": "host",
+                    "gpus": "all",
+                },
+                {"case_name": "ctr-cpu", "gpus": ""},
+                "task.yaml",
+            )
+
+        self.assertIsNone(config.gpus)
+
+    def test_ctr_engine_config_passthrough_gpus_shm_security(self):
+        """CTR_CONFIG 的 gpus/shm_size/security_opt 经 get_container_config 透传。"""
+        config_data = {
+            "CTR_CONFIG": {
+                "image_home": "quay.io/jd_9n_infer/ctr-predictor",
+                "default_image_name": "ctr-predictor-gpu-cuda12.8",
+                "gpus": "all",
+                "shm_size": "8g",
+                "security_opt": ["seccomp=unconfined"],
+            }
+        }
+
+        engine_config = Json_Reader.get_container_config(config_data, "ctr")
+
+        self.assertEqual(engine_config["engine_type"], "ctr")
+        self.assertEqual(engine_config["gpus"], "all")
+        self.assertEqual(engine_config["shm_size"], "8g")
+        self.assertEqual(engine_config["security_opt"], ["seccomp=unconfined"])
+
+    def test_non_gpu_engine_config_defaults_keep_npu_behavior(self):
+        """非 GPU 引擎（如 xllm）缺省 gpus/shm_size/security_opt，保持 NPU 行为。"""
+        config_data = {"XLLM_CONFIG": {"image_home": "xllm/xllm-ai"}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "xllm")
+
+        self.assertEqual(engine_config["gpus"], "")
+        self.assertEqual(engine_config["shm_size"], "")
+        self.assertEqual(engine_config["security_opt"], [])
 
     def test_create_container_config_bind_mounts_unmapped_model_path(self):
         model_path = "/mnt/cfs/9n-das-admin/llm_models/DeepSeek-V4-Flash-0731-w8a8"

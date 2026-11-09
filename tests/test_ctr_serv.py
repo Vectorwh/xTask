@@ -74,6 +74,7 @@ class BuildScriptParamsTests(unittest.TestCase):
         params = ctr._build_script_params(config)
         self.assertEqual(params["PORT"], 9010)
         self.assertEqual(params["GPU_MODE"], "true")
+        self.assertEqual(params["GPU_MODEL_GFLAG"], "True")
         self.assertEqual(params["BIN_SUBDIR"], "gpu_bin")
         self.assertEqual(params["VISIBLE_DEVICES"], "0")
 
@@ -81,6 +82,7 @@ class BuildScriptParamsTests(unittest.TestCase):
         config = {"gpu_mode": False}
         params = ctr._build_script_params(config)
         self.assertEqual(params["GPU_MODE"], "false")
+        self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
         self.assertEqual(params["BIN_SUBDIR"], "cpu_bin")
 
     def test_device_ids_from_string(self):
@@ -123,9 +125,15 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = script.read_text(encoding="utf-8")
             self.assertNotIn("{PORT}", content)
             self.assertNotIn("{GPU_MODE}", content)
+            self.assertNotIn("{GPU_MODEL_GFLAG}", content)
             self.assertIn("9010", content)
             self.assertIn("ctr-model", content)
             self.assertIn("/mnt/models/ctr", content)
+            # gflags 值对齐 ctr-regression-test 格式（大写首字母）
+            self.assertIn("--gpu_model=True", content)
+            # LD_LIBRARY_PATH 对齐 cuda12.8 镜像 symlink 路径
+            self.assertIn("/usr/local/cuda/lib64", content)
+            self.assertIn("/usr/local/TensorRT/lib", content)
             self.assertTrue(os.access(script, os.X_OK))
 
     def test_extensiable_param_inserted(self):

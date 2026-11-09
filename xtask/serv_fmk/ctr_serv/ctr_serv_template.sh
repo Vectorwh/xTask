@@ -1,6 +1,11 @@
 #!/bin/bash
 # CTR (9n_predictor_server) 服务启动脚本
 # 由 xtask/serv_fmk/ctr_serv/generate_ctr_serv.py 自动生成
+#
+# 环境对齐 9n-predictor docker/openeuler24.03-cuda12.8-torch2.10 镜像构建结果:
+#   CUDA 12.8       -> /usr/local/cuda-12.8 (symlink: /usr/local/cuda)
+#   TensorRT 11.2.1.2 -> /usr/local/TensorRT-11.2.1.2 (symlink: /usr/local/TensorRT)
+#   镜像 ENV LD_LIBRARY_PATH 已含 gcc/torch/cudnn 库路径，此处追加保障
 
 set -e
 
@@ -9,7 +14,7 @@ GFLAG_FILE="${BIN_PATH}/conf/9n_predictor_server.gflags"
 DICT_CONF_FILE="${BIN_PATH}/conf/dict.conf"
 DICT_CONF_STATUS_FILE="${BIN_PATH}/conf/dict.conf.status"
 
-# 1. 清理旧日志和运行时目录
+# 1. 清理旧日志和运行时目录（对齐 ctr-regression-test start_server.sh）
 cd "${BIN_PATH}"
 elements=("./logs" "./jsf" "./ducc_data")
 for element in "${elements[@]}"; do
@@ -26,8 +31,9 @@ if [ -f $core ]; then
 fi
 
 # 2. 更新 gflags 配置（端口、GPU 模式等）
+# gpu_model 值对齐 ctr-regression-test 格式: True/False（大写首字母）
 sed -i "s/^-port=.*/-port={PORT}/" "${GFLAG_FILE}" || true
-sed -i "s/^--gpu_model=.*/--gpu_model={GPU_MODE}/" "${GFLAG_FILE}" || true
+sed -i "s/^--gpu_model=.*/--gpu_model={GPU_MODEL_GFLAG}/" "${GFLAG_FILE}" || true
 $CTR_EXTENSIABLE_GFLAGS
 
 # 3. 更新模型注册 dict.conf
@@ -44,8 +50,12 @@ EOF
 md5sum ./conf/dict.conf > "${DICT_CONF_STATUS_FILE}"
 
 # 5. 设置运行环境（GPU 模式）
+# LD_LIBRARY_PATH 对齐 cuda12.8 镜像:
+#   /usr/local/cuda/lib64      -> CUDA 12.8 运行时库
+#   /usr/local/TensorRT/lib    -> TensorRT 11.2.1.2 运行时库
+#   ${LD_LIBRARY_PATH}         -> 保留镜像 ENV 已设置的 gcc/torch/cudnn 路径
 if [ "{GPU_MODE}" = "true" ]; then
-    export LD_LIBRARY_PATH="/usr/local/cuda-11.4/lib64:/usr/lib64:/usr/local/TensorRT-8.5.1.7/lib:${LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/local/TensorRT/lib:/usr/lib64:${LD_LIBRARY_PATH}"
     export CUDA_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
 fi
 
