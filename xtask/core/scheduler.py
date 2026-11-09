@@ -222,6 +222,11 @@ class TaskConfig:
         Returns:
             框架名称
         """
+        # 优先读取任务配置中显式声明的 engine_type
+        explicit_engine = task_config.get("engine_type", "").strip().lower()
+        if explicit_engine:
+            return explicit_engine
+
         # 从served_model_name中推断框架
         served_model_name = task_config.get("served_model_name", "").lower()
         

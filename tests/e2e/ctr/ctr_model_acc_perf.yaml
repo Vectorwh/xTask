@@ -1,0 +1,23 @@
+# tests/e2e/ctr/ctr_model_acc_perf.yaml
+case_name: ctr_model_acc_perf
+engine_type: ctr                    # 必须为 ctr
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models  # 模型目录（含 conf/、9n_predictor_bins/）
+served_model_name: twin-cross-120g-model-v3-ol        # 模型标识
+port: 9010                          # gRPC 服务端口，默认 9010
+gpu_mode: true                      # true=GPU(gpu_bin)，false=CPU(cpu_bin)
+device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
+metrics: [acc, perf]                # 选择跑精度、性能或两者
+serving_wait_time: 60               # 启动后等待秒数
+serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
+benchmark:
+  benchmark_type: ctr_bench         # 必须为 ctr_bench
+  acc:                              # 精度：TFRecord 分数 diff 分桶校验
+    request_count: 100              # 取多少条样本，默认 100
+    batch_size: 1                   # 默认 1
+  perf:                             # 性能：计时 QPS / 延迟
+    request_count: 1000             # 默认 1000
+    batch_size: 1
+    concurrency: 1                  # 并发数，默认 1
+serving_extensiable_param:          # 可选：透传追加到 gflags 文件
+  thread_num: 4
+  enable_compress: true

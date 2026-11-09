@@ -2295,5 +2295,39 @@ deployment:
             self.assertRegex(benchmark_output.name, r"^\d{8}_\d{6}$")
 
 
+class ExtractFrameworkTests(unittest.TestCase):
+    """Tests for TaskConfig.extract_framework engine detection."""
+
+    def _extract(self, task_config):
+        from xtask.core.scheduler import TaskConfig
+
+        return TaskConfig.extract_framework(task_config)
+
+    def test_explicit_engine_type_ctr_takes_priority(self):
+        self.assertEqual(
+            self._extract({"engine_type": "ctr", "served_model_name": "twin-cross-120g-model-v3-ol"}),
+            "ctr",
+        )
+
+    def test_explicit_engine_type_normalizes_case_and_whitespace(self):
+        self.assertEqual(self._extract({"engine_type": " CTR "}), "ctr")
+        self.assertEqual(self._extract({"engine_type": "XLLM"}), "xllm")
+
+    def test_explicit_engine_type_beats_served_model_name_inference(self):
+        # engine_type is authoritative even if served_model_name hints otherwise
+        self.assertEqual(
+            self._extract({"engine_type": "ctr", "served_model_name": "some-llm-model"}),
+            "ctr",
+        )
+
+    def test_falls_back_to_served_model_name_when_no_engine_type(self):
+        self.assertEqual(self._extract({"served_model_name": "qwen-llm"}), "xllm")
+        self.assertEqual(self._extract({"served_model_name": "my-trt-engine"}), "tensorrt")
+
+    def test_defaults_to_xllm_when_nothing_matches(self):
+        self.assertEqual(self._extract({"served_model_name": "twin-cross-120g-model-v3-ol"}), "xllm")
+        self.assertEqual(self._extract({}), "xllm")
+
+
 if __name__ == "__main__":
     unittest.main()
