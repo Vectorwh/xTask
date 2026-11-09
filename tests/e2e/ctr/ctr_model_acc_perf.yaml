@@ -4,7 +4,7 @@ engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models  # 模型目录（含版本子目录/tf_models/feature_spec.json）
 served_model_name: twin-cross-120g-model-v3-ol        # 模型标识
 port: 9010                          # gRPC 服务端口，默认 9010
-gpu_mode: true                      # true=GPU(gpu_bin)，false=CPU(cpu_bin)
+gpu_mode: true                      # true=GPU(-g 1)，false=CPU(-g 0)；产物路径相同 output/bin/
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [acc, perf]                # 选择跑精度、性能或两者
 serving_wait_time: 60               # 启动后等待秒数

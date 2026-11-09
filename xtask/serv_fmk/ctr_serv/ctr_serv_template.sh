@@ -10,8 +10,10 @@
 set -e
 
 # 二进制目录：9n-predictor 仓库编译产物（bazel build 输出），
-# 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）
-BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}/{BIN_SUBDIR}"
+# 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）。
+# 结构: {CTR_HOME}/{PREDICTOR_BINS_PATH}/bin/9n_predictor_server + conf/
+# 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
+BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}"
 
 if [ ! -d "${BIN_PATH}" ]; then
     echo "ERROR: predictor bins directory not found: ${BIN_PATH}"

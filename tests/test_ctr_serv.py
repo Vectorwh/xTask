@@ -75,7 +75,7 @@ class BuildScriptParamsTests(unittest.TestCase):
         self.assertEqual(params["PORT"], 9010)
         self.assertEqual(params["GPU_MODE"], "true")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "True")
-        self.assertEqual(params["BIN_SUBDIR"], "gpu_bin")
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
         self.assertEqual(params["VISIBLE_DEVICES"], "0")
 
     def test_cpu_mode(self):
@@ -83,7 +83,7 @@ class BuildScriptParamsTests(unittest.TestCase):
         params = ctr._build_script_params(config)
         self.assertEqual(params["GPU_MODE"], "false")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
-        self.assertEqual(params["BIN_SUBDIR"], "cpu_bin")
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
 
     def test_device_ids_from_string(self):
         config = {"gpu_mode": True, "device_ids": "0,1,2"}
@@ -177,13 +177,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # BIN_PATH 基于 ctr_home + predictor_bins_path + bin_subdir
+            # BIN_PATH 基于 ctr_home + predictor_bins_path（无 gpu_bin 子目录）
             self.assertIn(
-                'BIN_PATH="/workspace/9n-predictor/output/bin/gpu_bin"',
+                'BIN_PATH="/workspace/9n-predictor/output"',
                 content,
             )
             # 不应基于 model_path
-            self.assertNotIn("/mnt/models/ctr/output/bin", content)
+            self.assertNotIn("/mnt/models/ctr/output", content)
             self.assertNotIn('BIN_PATH="./', content)
 
     def test_bin_path_uses_ctr_home_from_task_config(self):
@@ -198,7 +198,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/opt/9n-predictor/output/bin/gpu_bin"',
+                'BIN_PATH="/opt/9n-predictor/output"',
                 content,
             )
 
@@ -215,7 +215,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/data/9n-predictor/output/bin/gpu_bin"',
+                'BIN_PATH="/data/9n-predictor/output"',
                 content,
             )
 
@@ -403,20 +403,24 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
             "git config --global --add safe.directory /workspace/9n-predictor",
             cmd,
         )
-        # GPU 产物目录
-        self.assertIn("gpu_bin", cmd)
+        # 编译产物二进制路径（无 gpu_bin 子目录）
+        self.assertIn(
+            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
+        )
 
     def test_cpu_mode_compile_command(self):
         cmd = ctr.generate_ctr_compile_command({"gpu_mode": False})
         # CPU 构建: -g 0
         self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
-        # CPU 产物目录
-        self.assertIn("cpu_bin", cmd)
+        # CPU 与 GPU 产物路径相同（-g 只影响编译参数，不影响输出路径）
+        self.assertIn(
+            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
+        )
 
     def test_skip_check_when_binary_exists(self):
         """编译产物已存在且 force_compile=False 时包含跳过分支。"""
         cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
-        self.assertIn("if [ -d '", cmd)
+        self.assertIn("if [ -f '", cmd)
         self.assertIn("skipping compilation", cmd)
         # force_compile=False 时条件为 'false' != 'true'
         self.assertIn("'false' != 'true'", cmd)
@@ -453,7 +457,9 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
         """内部条件判断使用单引号，避免与 exec_in_container 的外层双引号冲突。"""
         cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
         # 路径用单引号包裹
-        self.assertIn("'/workspace/9n-predictor/output/bin/gpu_bin'", cmd)
+        self.assertIn(
+            "'/workspace/9n-predictor/output/bin/9n_predictor_server'", cmd
+        )
 
     def test_ssh_copy_step_present(self):
         """编译命令包含 SSH 凭据复制步骤（解决 bazel git fetch 失败）。"""

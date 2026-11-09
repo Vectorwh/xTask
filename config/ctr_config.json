@@ -14,7 +14,7 @@
         "benchmark_timeout": 3600,
         "default_port": 9010,
         "ctr_home": "/workspace/9n-predictor",
-        "predictor_bins_path": "output/bin",
+        "predictor_bins_path": "output",
         "gpu_mode": true,
         "brpc_metrics_endpoint": "brpc_metrics",
         "ready_check_interval": 10,

@@ -126,7 +126,7 @@ def _build_script_params(config):
     visible_devices = ",".join(str(d) for d in device_ids)
 
     # ctr_home: 9n-predictor 仓库根目录（容器内路径），编译产物
-    # output/bin 在其下。默认从 ctr_config.json 读取。
+    # output/bin/9n_predictor_server 在其下。默认从 ctr_config.json 读取。
     ctr_home = config.get(
         "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
     )
@@ -139,13 +139,14 @@ def _build_script_params(config):
         # GPU_MODE: shell if 条件判断用（小写 true/false）
         "GPU_MODE": "true" if gpu_mode else "false",
         # GPU_MODEL_GFLAG: gflags 文件值，对齐 ctr-regression-test 格式
-        # （大写首字母 True/False，见 gpu_bin gflags: --gpu_model=True）
+        # （大写首字母 True/False，见 gflags: --gpu_model=True）
         "GPU_MODEL_GFLAG": "True" if gpu_mode else "False",
         "VISIBLE_DEVICES": visible_devices,
-        "BIN_SUBDIR": "gpu_bin" if gpu_mode else "cpu_bin",
+        # 编译产物目录：{ctr_home}/output/ 下含 bin/9n_predictor_server
+        # 和 conf/（无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定）
         "PREDICTOR_BINS_PATH": config.get(
             "predictor_bins_path",
-            defaults.get("predictor_bins_path", "output/bin"),
+            defaults.get("predictor_bins_path", "output"),
         ),
     }
 
@@ -181,7 +182,7 @@ def generate_ctr_compile_command(config):
     )
     predictor_bins_path = config.get(
         "predictor_bins_path",
-        defaults.get("predictor_bins_path", "output/bin"),
+        defaults.get("predictor_bins_path", "output"),
     )
     compile_version = str(
         config.get("compile_version", defaults.get("compile_version", "2.18"))
@@ -193,8 +194,9 @@ def generate_ctr_compile_command(config):
         config.get("force_compile", defaults.get("force_compile", False))
     )
 
-    bin_subdir = "gpu_bin" if gpu_mode else "cpu_bin"
-    bin_path = f"{ctr_home}/{predictor_bins_path}/{bin_subdir}"
+    # 编译产物：{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server
+    # 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
+    bin_file = f"{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server"
     gpu_flag = 1 if gpu_mode else 0
 
     # SSH 凭据复制（对齐 9n-predictor run.sh 启动脚本）：
@@ -243,8 +245,8 @@ def generate_ctr_compile_command(config):
 
     force_str = "true" if force_compile else "false"
     return (
-        f"if [ -d '{bin_path}' ] && [ '{force_str}' != 'true' ]; then "
-        f"echo 'Predictor bins already exist at {bin_path}, skipping compilation.'; "
+        f"if [ -f '{bin_file}' ] && [ '{force_str}' != 'true' ]; then "
+        f"echo 'Predictor binary already exists at {bin_file}, skipping compilation.'; "
         f"else {compile_cmd}; fi"
     )
 
