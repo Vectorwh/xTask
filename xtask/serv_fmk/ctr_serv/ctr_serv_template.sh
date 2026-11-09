@@ -8,24 +8,29 @@
 #   镜像 ENV LD_LIBRARY_PATH 已含 gcc/torch/cudnn 库路径，此处追加保障
 #
 # conf 配置内容抄自 ctr-regression-test 9n_predictor_bins/gpu_bin/conf，
-# 启动时在 {BIN_PATH}/conf/ 下生成（运行时需写 dict.conf，不能只读挂载）
+# 启动时在运行时目录 conf/ 下生成（运行时需写 dict.conf，不能只读挂载）
 
 set -e
 
-# 二进制目录：9n-predictor 仓库编译产物（bazel build 输出），
+# 二进制路径：9n-predictor 仓库编译产物（bazel build 输出），
 # 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）。
 # 结构: {CTR_HOME}/{PREDICTOR_BINS_PATH}/bin/9n_predictor_server
 # 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
 BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}"
+PREDICTOR_BIN="${BIN_PATH}/bin/9n_predictor_server"
 
-if [ ! -d "${BIN_PATH}" ]; then
-    echo "ERROR: predictor bins directory not found: ${BIN_PATH}"
+if [ ! -f "${PREDICTOR_BIN}" ]; then
+    echo "ERROR: predictor binary not found: ${PREDICTOR_BIN}"
     exit 1
 fi
 
-cd "${BIN_PATH}"
+# 运行时目录：独立于编译产物目录（output/），conf/logs 等运行时文件
+# 在此生成，避免污染 bazel 编译产物
+SERVING_DIR="{CTR_HOME}/serving"
+mkdir -p "${SERVING_DIR}"
+cd "${SERVING_DIR}"
 
-# cd 后所有路径相对于 BIN_PATH（对齐 ctr-regression-test start_server.sh）
+# cd 后所有路径相对于 SERVING_DIR（对齐 ctr-regression-test start_server.sh）
 GFLAG_FILE="./conf/9n_predictor_server.gflags"
 DICT_CONF_FILE="./conf/dict.conf"
 DICT_CONF_STATUS_FILE="./conf/dict.conf.status"
@@ -193,6 +198,6 @@ if [ "{GPU_MODE}" = "true" ]; then
     export CUDA_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
 fi
 
-# 7. 启动 9n_predictor_server
+# 7. 启动 9n_predictor_server（二进制用绝对路径，运行时目录为 SERVING_DIR）
 echo "Starting 9n_predictor_server on port {PORT}..."
-./bin/9n_predictor_server --flagfile=./conf/9n_predictor_server.gflags
+"${PREDICTOR_BIN}" --flagfile=./conf/9n_predictor_server.gflags
