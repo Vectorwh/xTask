@@ -182,11 +182,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'BIN_PATH="/workspace/9n-predictor/output"',
                 content,
             )
-            # 运行时目录独立于编译产物目录
-            self.assertIn(
-                'SERVING_DIR="/workspace/9n-predictor/serving"',
-                content,
-            )
+            # 运行时文件在当前目录（outputs 任务目录）生成，无独立 serving 目录
+            self.assertNotIn("SERVING_DIR", content)
             # 不应基于 model_path
             self.assertNotIn("/mnt/models/ctr/output", content)
             self.assertNotIn('BIN_PATH="./', content)
@@ -224,8 +221,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 content,
             )
 
-    def test_gflag_file_defined_after_cd_with_relative_path(self):
-        """cd 后 GFLAG_FILE 等路径必须相对于 SERVING_DIR（./conf/...）。"""
+    def test_gflag_file_uses_relative_path(self):
+        """GFLAG_FILE 等路径相对于当前目录（outputs 任务目录，./conf/...）。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -236,13 +233,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # GFLAG_FILE 在 cd 之后定义，使用 ./conf/ 相对路径
+            # GFLAG_FILE 使用 ./conf/ 相对路径（相对于 outputs 任务目录）
             self.assertIn('GFLAG_FILE="./conf/9n_predictor_server.gflags"', content)
             self.assertIn('DICT_CONF_FILE="./conf/dict.conf"', content)
-            # cd 到 SERVING_DIR 必须在 GFLAG_FILE 定义之前
-            cd_pos = content.index('cd "${SERVING_DIR}"')
-            gflag_pos = content.index('GFLAG_FILE=')
-            self.assertLess(cd_pos, gflag_pos)
+            # 不应 cd 到其他目录，运行时文件就在当前 outputs 目录
+            self.assertNotIn("SERVING_DIR", content)
 
     def test_predictor_bin_existence_check(self):
         """二进制文件不存在时应提前报错退出。"""
@@ -259,8 +254,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn('if [ ! -f "${PREDICTOR_BIN}" ]', content)
             self.assertIn("exit 1", content)
 
-    def test_serving_dir_separate_from_output(self):
-        """运行时目录（serving）独立于编译产物目录（output）。"""
+    def test_runtime_files_in_current_dir_not_output(self):
+        """运行时文件在当前目录（outputs 任务目录）生成，不写入编译产物目录。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -271,9 +266,10 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # serving 目录由 mkdir -p 创建
-            self.assertIn('mkdir -p "${SERVING_DIR}"', content)
-            # 二进制用绝对路径执行，不在 serving 目录下找 ./bin/
+            # 无独立 serving 目录，运行时文件在当前 outputs 目录
+            self.assertNotIn("SERVING_DIR", content)
+            self.assertNotIn("9n-predictor/serving", content)
+            # 二进制用绝对路径执行
             self.assertIn('"${PREDICTOR_BIN}" --flagfile=', content)
             self.assertNotIn("./bin/9n_predictor_server", content)
 
