@@ -2724,26 +2724,45 @@ def _prepare_runtime_dependencies(context):
     timeout = engine_config.get("startup_timeout", 300)
 
     # CTR 引擎：在容器内编译 9n-predictor 二进制（替代 xLLM 依赖下载）。
-    # 编译产物 9n_predictor_bins 由 compile.sh 生成，gflags/dict.conf 由
+    # 编译产物 output/bin 由 compile.sh 生成，gflags/dict.conf 由
     # 启动脚本配置，无需 transformers 安装或 model config.json 校验。
     is_ctr_engine = engine_config.get("engine_type") == "ctr"
 
     if is_ctr_engine:
         from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
-            generate_ctr_compile_command,
+            generate_ctr_compile_background_command,
+            wait_ctr_compile,
         )
 
-        compile_cmd = generate_ctr_compile_command(task_config)
+        compile_cmd = generate_ctr_compile_background_command(task_config)
         compile_timeout = (
             task_config.get("compile_timeout")
             or state["config_data"].get("CTR_CONFIG", {}).get(
                 "compile_timeout", 3600
             )
         )
-        logging.info("Starting 9n-predictor compilation: %s", compile_cmd)
-        compile_result = container_manager.exec_in_container(
+        logging.info(
+            "Starting 9n-predictor compilation (background): %s", compile_cmd
+        )
+        # detach=True: docker exec -d 后台执行，输出写入容器内日志文件。
+        # bazel 编译 30+ 分钟，同步 exec 会因 PIPE 缓冲长时间无输出。
+        start_result = container_manager.exec_in_container(
             container_config.container_name,
             compile_cmd,
+            timeout=60,
+            detach=True,
+        )
+        if not start_result.success:
+            detail = (
+                start_result.stderr
+                or start_result.stdout
+                or "unknown error"
+            )
+            _fail_stage(context, f"9n-predictor compile start failed: {detail}")
+            return
+        compile_result = wait_ctr_compile(
+            container_manager,
+            container_config.container_name,
             timeout=int(compile_timeout),
         )
         if not compile_result.success:

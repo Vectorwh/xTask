@@ -674,7 +674,8 @@ class ContainerManager:
                          capture_output: bool = True, timeout: int = 300,
                          workdir: str = None, user: str = None,
                          environment: Dict[str, str] = None,
-                         abort_event=None, abort_poll_interval: float = 300.0) -> CommandResult:
+                         abort_event=None, abort_poll_interval: float = 300.0,
+                         detach: bool = False) -> CommandResult:
         """
         Execute command in container
         
@@ -688,6 +689,9 @@ class ContainerManager:
             environment: Environment variables to set
             abort_event: 可选中断信号，置位后立即终止容器命令执行，主流程继续
             abort_poll_interval: 中断轮询间隔（秒）
+            detach: 后台执行（docker exec -d），立即返回；容器内进程脱离
+                    exec 会话，不受 SIGHUP 影响。输出必须由命令自身重定向
+                    到容器内文件。适用于 bazel 等长时间编译任务。
             
         Returns:
             CommandResult object
@@ -746,8 +750,12 @@ class ContainerManager:
         # Build exec command
         exec_parts = [runtime, "exec"]
         
-        # Add interactive flag if we want to capture output
-        if capture_output:
+        if detach:
+            # -d: 后台执行，立即返回。容器内进程脱离 exec 会话，
+            # 不受 SIGHUP 影响；输出必须由命令自身重定向到容器内文件。
+            exec_parts.append("-d")
+        elif capture_output:
+            # Add interactive flag if we want to capture output
             exec_parts.append("-i")
         
         # Add working directory

@@ -16,6 +16,10 @@ import time
 
 import requests
 
+# 容器内编译状态文件路径（后台编译 + 轮询模式使用）
+CTR_COMPILE_LOG = "/tmp/ctr_compile.log"
+CTR_COMPILE_EXIT_CODE = "/tmp/ctr_compile.exit_code"
+
 
 def _read_gflag_file(file_path):
     """读取 gflags 文件，返回 (params dict, lines list)。
@@ -122,7 +126,7 @@ def _build_script_params(config):
     visible_devices = ",".join(str(d) for d in device_ids)
 
     # ctr_home: 9n-predictor 仓库根目录（容器内路径），编译产物
-    # 9n_predictor_bins 在其下。默认从 ctr_config.json 读取。
+    # output/bin 在其下。默认从 ctr_config.json 读取。
     ctr_home = config.get(
         "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
     )
@@ -141,7 +145,7 @@ def _build_script_params(config):
         "BIN_SUBDIR": "gpu_bin" if gpu_mode else "cpu_bin",
         "PREDICTOR_BINS_PATH": config.get(
             "predictor_bins_path",
-            defaults.get("predictor_bins_path", "9n_predictor_bins"),
+            defaults.get("predictor_bins_path", "output/bin"),
         ),
     }
 
@@ -177,7 +181,7 @@ def generate_ctr_compile_command(config):
     )
     predictor_bins_path = config.get(
         "predictor_bins_path",
-        defaults.get("predictor_bins_path", "9n_predictor_bins"),
+        defaults.get("predictor_bins_path", "output/bin"),
     )
     compile_version = str(
         config.get("compile_version", defaults.get("compile_version", "2.18"))
@@ -243,6 +247,155 @@ def generate_ctr_compile_command(config):
         f"echo 'Predictor bins already exist at {bin_path}, skipping compilation.'; "
         f"else {compile_cmd}; fi"
     )
+
+
+def generate_ctr_compile_background_command(config):
+    """生成后台编译启动命令（配合 exec_in_container(detach=True) 使用）。
+
+    bazel 编译是长时间任务（30+ 分钟），同步 exec_in_container 会因
+    PIPE 缓冲导致长时间无输出（看起来 hang 住）。本命令将编译输出
+    重定向到容器内日志文件，由 docker exec -d 后台执行，调用方通过
+    wait_ctr_compile 轮询退出码文件获取进度和结果。
+
+    状态文件（容器内固定路径）：
+    - /tmp/ctr_compile.log       编译全量输出
+    - /tmp/ctr_compile.exit_code 编译退出码（完成后写入）
+
+    注意：\$? 需转义——exec_in_container 外层 sh -c "..." 双引号中，
+    宿主机 shell 不展开 \$，原样传递给容器内 sh。
+    """
+    compile_cmd = generate_ctr_compile_command(config)
+    return (
+        f"rm -f {CTR_COMPILE_EXIT_CODE}; "
+        f"{compile_cmd} > {CTR_COMPILE_LOG} 2>&1; "
+        f"echo \\$? > {CTR_COMPILE_EXIT_CODE}"
+    )
+
+
+def check_ctr_compile_status_command():
+    """生成编译状态检查命令。
+
+    Returns:
+        命令字符串；执行后 stdout 为退出码数字（已完成）或 "RUNNING"。
+    """
+    return f"cat {CTR_COMPILE_EXIT_CODE} 2>/dev/null || echo RUNNING"
+
+
+def get_ctr_compile_log_tail_command(lines=10):
+    """生成编译日志尾部读取命令。"""
+    return f"tail -n {int(lines)} {CTR_COMPILE_LOG} 2>/dev/null"
+
+
+def get_ctr_compile_kill_command():
+    """生成编译进程终止命令（超时时使用）。"""
+    return (
+        "pkill -TERM -f compile.sh 2>/dev/null; "
+        "pkill -TERM -f bazel 2>/dev/null; "
+        "echo killed"
+    )
+
+
+def wait_ctr_compile(container_manager, container_name, timeout=3600,
+                     poll_interval=30, log_tail_lines=10):
+    """轮询等待容器内后台编译完成，实时打印日志尾部。
+
+    解决 bazel 长时间编译无输出问题：编译通过 docker exec -d 后台执行，
+    本函数每隔 poll_interval 秒检查退出码文件并打印日志尾部，让用户
+    实时看到编译进度（bazel 的 "X actions running" 等）。
+
+    Args:
+        container_manager: ContainerManager 实例
+        container_name: 容器名
+        timeout: 总超时秒数（超时后终止编译进程）
+        poll_interval: 轮询间隔秒数
+        log_tail_lines: 每次打印的日志尾部行数
+
+    Returns:
+        CommandResult: success=True 表示编译成功；stdout 为日志尾部
+    """
+    from xtask.utils.container_manager import CommandResult
+
+    start_time = time.time()
+    check_cmd = check_ctr_compile_status_command()
+    log_cmd = get_ctr_compile_log_tail_command(log_tail_lines)
+
+    while True:
+        result = container_manager.exec_in_container(
+            container_name, check_cmd, timeout=30
+        )
+        if not result.success:
+            return CommandResult(
+                success=False, exit_code=-1, stdout="",
+                stderr=f"compile status check failed: "
+                       f"{result.stderr or result.stdout or 'unknown'}",
+                execution_time=time.time() - start_time,
+            )
+
+        status = (result.stdout or "").strip()
+        if status and status != "RUNNING":
+            # 编译已完成，解析退出码
+            try:
+                exit_code = int(status)
+            except ValueError:
+                exit_code = -1
+
+            log_result = container_manager.exec_in_container(
+                container_name, log_cmd, timeout=30
+            )
+            log_tail = (
+                (log_result.stdout or "").strip() if log_result.success else ""
+            )
+
+            elapsed = int(time.time() - start_time)
+            if exit_code == 0:
+                logging.info(
+                    "9n-predictor compilation succeeded in %ds.\n%s",
+                    elapsed, log_tail,
+                )
+            else:
+                logging.error(
+                    "9n-predictor compilation failed (exit code %s) "
+                    "after %ds.\n%s",
+                    exit_code, elapsed, log_tail,
+                )
+            return CommandResult(
+                success=(exit_code == 0),
+                exit_code=exit_code,
+                stdout=log_tail,
+                stderr="" if exit_code == 0
+                else f"compile exit code {exit_code}",
+                execution_time=time.time() - start_time,
+            )
+
+        # 仍在编译，打印进度日志
+        elapsed = int(time.time() - start_time)
+        log_result = container_manager.exec_in_container(
+            container_name, log_cmd, timeout=30
+        )
+        if log_result.success and (log_result.stdout or "").strip():
+            for line in log_result.stdout.strip().splitlines():
+                logging.info("[compile %ds/%ds] %s", elapsed, timeout, line)
+        else:
+            logging.info(
+                "[compile %ds/%ds] (waiting for output...)", elapsed, timeout
+            )
+
+        # 超时检查
+        if elapsed >= timeout:
+            logging.warning(
+                "Compilation timeout after %ds, terminating...", timeout
+            )
+            kill_result = container_manager.exec_in_container(
+                container_name, get_ctr_compile_kill_command(), timeout=30
+            )
+            logging.info("Kill result: %s", kill_result.stdout or "")
+            return CommandResult(
+                success=False, exit_code=-1, stdout="",
+                stderr=f"compile timeout after {timeout}s",
+                execution_time=time.time() - start_time,
+            )
+
+        time.sleep(poll_interval)
 
 
 def generate_ctr_script(

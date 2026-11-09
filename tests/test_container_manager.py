@@ -511,5 +511,57 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertNotIn("/remote/dst", config.volumes)
 
 
+class ExecInContainerDetachTests(unittest.TestCase):
+    """exec_in_container detach 参数单元测试。"""
+
+    def _make_manager(self):
+        config = ContainerConfig(
+            image_home="example/ctr",
+            image_name="latest",
+            container_name="ctr-container",
+        )
+        manager = ContainerManager(config)
+        manager.container_exists = mock.Mock(return_value=True)
+        manager.container_is_running = mock.Mock(return_value=True)
+        manager.run_command = mock.Mock(
+            return_value=SimpleNamespace(
+                success=True, exit_code=0, stdout="", stderr="",
+                execution_time=0.1,
+            )
+        )
+        return manager
+
+    def test_detach_adds_d_flag(self):
+        """detach=True 时命令包含 docker exec -d。"""
+        manager = self._make_manager()
+        manager.exec_in_container("ctr-container", "echo hi", detach=True)
+        cmd = manager.run_command.call_args.args[0]
+        self.assertIn("docker exec -d", cmd)
+
+    def test_detach_skips_interactive_flag(self):
+        """detach=True 时不加 -i（输出由命令自身重定向）。"""
+        manager = self._make_manager()
+        manager.exec_in_container("ctr-container", "echo hi", detach=True)
+        cmd = manager.run_command.call_args.args[0]
+        self.assertNotIn(" -i", cmd)
+
+    def test_default_keeps_interactive_flag(self):
+        """默认（非 detach）capture_output=True 时保留 -i。"""
+        manager = self._make_manager()
+        manager.exec_in_container("ctr-container", "echo hi")
+        cmd = manager.run_command.call_args.args[0]
+        self.assertIn(" -i", cmd)
+        self.assertNotIn(" -d", cmd)
+
+    def test_detach_command_still_wrapped_in_sh_c(self):
+        """detach 模式下命令仍用 sh -c 包裹。"""
+        manager = self._make_manager()
+        manager.exec_in_container(
+            "ctr-container", "echo test > /tmp/log", detach=True
+        )
+        cmd = manager.run_command.call_args.args[0]
+        self.assertIn('sh -c "echo test > /tmp/log"', cmd)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -179,11 +179,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             # BIN_PATH 基于 ctr_home + predictor_bins_path + bin_subdir
             self.assertIn(
-                'BIN_PATH="/workspace/9n-predictor/9n_predictor_bins/gpu_bin"',
+                'BIN_PATH="/workspace/9n-predictor/output/bin/gpu_bin"',
                 content,
             )
             # 不应基于 model_path
-            self.assertNotIn("/mnt/models/ctr/9n_predictor_bins", content)
+            self.assertNotIn("/mnt/models/ctr/output/bin", content)
             self.assertNotIn('BIN_PATH="./', content)
 
     def test_bin_path_uses_ctr_home_from_task_config(self):
@@ -198,7 +198,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/opt/9n-predictor/9n_predictor_bins/gpu_bin"',
+                'BIN_PATH="/opt/9n-predictor/output/bin/gpu_bin"',
                 content,
             )
 
@@ -215,7 +215,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/data/9n-predictor/9n_predictor_bins/gpu_bin"',
+                'BIN_PATH="/data/9n-predictor/output/bin/gpu_bin"',
                 content,
             )
 
@@ -453,7 +453,7 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
         """内部条件判断使用单引号，避免与 exec_in_container 的外层双引号冲突。"""
         cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
         # 路径用单引号包裹
-        self.assertIn("'/workspace/9n-predictor/9n_predictor_bins/gpu_bin'", cmd)
+        self.assertIn("'/workspace/9n-predictor/output/bin/gpu_bin'", cmd)
 
     def test_ssh_copy_step_present(self):
         """编译命令包含 SSH 凭据复制步骤（解决 bazel git fetch 失败）。"""
@@ -504,6 +504,168 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
             "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'",
             cmd,
         )
+
+
+class GenerateCtrCompileBackgroundCommandTests(unittest.TestCase):
+    """generate_ctr_compile_background_command 单元测试。"""
+
+    def test_command_writes_exit_code_file(self):
+        """后台命令完成后写退出码到 /tmp/ctr_compile.exit_code。"""
+        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        self.assertIn("rm -f /tmp/ctr_compile.exit_code", cmd)
+        self.assertIn("echo \\$? > /tmp/ctr_compile.exit_code", cmd)
+
+    def test_command_redirects_output_to_log(self):
+        """编译输出重定向到 /tmp/ctr_compile.log。"""
+        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        self.assertIn("> /tmp/ctr_compile.log 2>&1", cmd)
+
+    def test_command_contains_inner_compile_logic(self):
+        """后台命令包含完整的编译逻辑（SSH 复制/compile.sh 等）。"""
+        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
+        self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
+        self.assertIn("export GIT_SSH_COMMAND=", cmd)
+
+    def test_dollar_question_mark_escaped(self):
+        """$? 转义为 \\$?，避免被宿主机 shell 提前展开。"""
+        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        self.assertIn("\\$?", cmd)
+        self.assertNotIn("echo $?", cmd)
+
+    def test_skip_check_preserved_in_background(self):
+        """产物已存在时的跳过逻辑保留在后台命令中。"""
+        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        self.assertIn("skipping compilation", cmd)
+
+    def test_force_compile_preserved_in_background(self):
+        cmd = ctr.generate_ctr_compile_background_command(
+            {"gpu_mode": True, "force_compile": True}
+        )
+        self.assertIn("'true' != 'true'", cmd)
+
+
+class CheckCtrCompileStatusCommandTests(unittest.TestCase):
+    """编译状态检查命令单元测试。"""
+
+    def test_returns_running_when_no_exit_code(self):
+        cmd = ctr.check_ctr_compile_status_command()
+        self.assertIn("cat /tmp/ctr_compile.exit_code", cmd)
+        self.assertIn("echo RUNNING", cmd)
+
+    def test_uses_2_dev_null_to_suppress_missing_file_error(self):
+        cmd = ctr.check_ctr_compile_status_command()
+        self.assertIn("2>/dev/null", cmd)
+
+
+class GetCtrCompileLogTailCommandTests(unittest.TestCase):
+    """编译日志尾部命令单元测试。"""
+
+    def test_default_10_lines(self):
+        cmd = ctr.get_ctr_compile_log_tail_command()
+        self.assertIn("tail -n 10 /tmp/ctr_compile.log", cmd)
+
+    def test_custom_lines(self):
+        cmd = ctr.get_ctr_compile_log_tail_command(5)
+        self.assertIn("tail -n 5", cmd)
+
+
+class GetCtrCompileKillCommandTests(unittest.TestCase):
+    """编译终止命令单元测试。"""
+
+    def test_kills_compile_and_bazel(self):
+        cmd = ctr.get_ctr_compile_kill_command()
+        self.assertIn("pkill -TERM -f compile.sh", cmd)
+        self.assertIn("pkill -TERM -f bazel", cmd)
+
+
+class WaitCtrCompileTests(unittest.TestCase):
+    """wait_ctr_compile 轮询逻辑单元测试。"""
+
+    def _make_manager(self, responses):
+        """构造 mock ContainerManager，exec_in_container 按顺序返回 responses。
+
+        responses: list of CommandResult（每次 exec_in_container 调用返回一个）
+        """
+        manager = mock.MagicMock()
+        manager.exec_in_container.side_effect = responses
+        return manager
+
+    def _result(self, success=True, stdout="", stderr="", exit_code=0):
+        return container_manager.CommandResult(
+            success=success, exit_code=exit_code,
+            stdout=stdout, stderr=stderr, execution_time=0.1,
+        )
+
+    def test_compile_success(self):
+        """退出码 0 → success=True。"""
+        manager = self._make_manager([
+            self._result(stdout="0\n"),       # 状态检查：已完成
+            self._result(stdout="bazel done"),  # 日志尾部
+        ])
+        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
+        self.assertTrue(result.success)
+        self.assertEqual(result.exit_code, 0)
+
+    def test_compile_failure(self):
+        """退出码非 0 → success=False。"""
+        manager = self._make_manager([
+            self._result(stdout="1\n"),       # 状态检查：失败
+            self._result(stdout="error log"),  # 日志尾部
+        ])
+        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
+        self.assertFalse(result.success)
+        self.assertIn("1", result.stderr)
+
+    def test_running_then_success(self):
+        """先 RUNNING 再完成 → 轮询两次后成功。"""
+        manager = self._make_manager([
+            self._result(stdout="RUNNING"),    # 第一次：运行中
+            self._result(stdout="building..."),  # 进度日志
+            self._result(stdout="0\n"),        # 第二次：完成
+            self._result(stdout="done"),       # 日志尾部
+        ])
+        result = ctr.wait_ctr_compile(
+            manager, "ctr-container", timeout=60, poll_interval=0
+        )
+        self.assertTrue(result.success)
+
+    def test_status_check_failure(self):
+        """状态检查命令失败 → 返回失败。"""
+        manager = self._make_manager([
+            self._result(success=False, stderr="container gone"),
+        ])
+        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
+        self.assertFalse(result.success)
+        self.assertIn("compile status check failed", result.stderr)
+
+    def test_timeout_terminates_compile(self):
+        """超时后终止编译进程并返回失败。"""
+        # 持续返回 RUNNING，直到超时
+        running = self._result(stdout="RUNNING")
+        progress = self._result(stdout="still building")
+        kill = self._result(stdout="killed")
+        manager = self._make_manager(
+            [running, progress] * 10 + [kill]
+        )
+        result = ctr.wait_ctr_compile(
+            manager, "ctr-container", timeout=0, poll_interval=0
+        )
+        self.assertFalse(result.success)
+        self.assertIn("timeout", result.stderr)
+        # 验证 kill 命令被执行
+        last_call_args = manager.exec_in_container.call_args_list[-1]
+        self.assertIn("pkill", last_call_args[0][1])
+
+    def test_invalid_exit_code_treated_as_failure(self):
+        """退出码文件内容非数字 → 按失败处理。"""
+        manager = self._make_manager([
+            self._result(stdout="garbage\n"),  # 非数字
+            self._result(stdout="log"),        # 日志尾部
+        ])
+        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
+        self.assertFalse(result.success)
+        self.assertEqual(result.exit_code, -1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 # tests/e2e/ctr/ctr_model_acc_perf.yaml
 case_name: ctr_model_acc_perf
 engine_type: ctr                    # 必须为 ctr
-model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models  # 模型目录（含 conf/、9n_predictor_bins/）
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models  # 模型目录（含版本子目录/tf_models/feature_spec.json）
 served_model_name: twin-cross-120g-model-v3-ol        # 模型标识
 port: 9010                          # gRPC 服务端口，默认 9010
 gpu_mode: true                      # true=GPU(gpu_bin)，false=CPU(cpu_bin)
