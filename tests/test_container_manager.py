@@ -70,6 +70,66 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertIn("--ipc=host", command)
         self.assertIn("--shm-size=8g", command)
 
+    def test_env_value_with_spaces_is_quoted(self):
+        """含空格的环境变量值必须 shell 引号包裹。
+
+        GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=no ..." 若不加引号，
+        docker CLI 会把 -o 解析为自己的 flag，报 "unknown shorthand flag: 'o'"。
+        """
+        config = ContainerConfig(
+            image_home="example/xllm",
+            image_name="latest",
+            container_name="runtime-env",
+            volumes={},
+            environment={
+                "GIT_SSH_COMMAND": (
+                    "ssh -o StrictHostKeyChecking=no"
+                    " -o UserKnownHostsFile=/dev/null"
+                )
+            },
+            network_mode="host",
+        )
+        manager = ContainerManager(config)
+        manager.image_exists = mock.Mock(return_value=True)
+        manager.run_command = mock.Mock(
+            return_value=SimpleNamespace(success=True, stdout="id", stderr="")
+        )
+
+        success, _ = manager.create_container()
+        self.assertTrue(success)
+        command = manager.run_command.call_args.args[0]
+
+        # 整个 KEY=VALUE 必须被单引号包裹
+        self.assertIn(
+            "-e 'GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=no"
+            " -o UserKnownHostsFile=/dev/null'",
+            command,
+        )
+
+    def test_env_value_without_spaces_not_quoted(self):
+        """不含空格的环境变量值保持原样（不加引号）。"""
+        config = ContainerConfig(
+            image_home="example/xllm",
+            image_name="latest",
+            container_name="runtime-env2",
+            volumes={},
+            environment={"TERM": "xterm", "WORKING_DIR": "/workspace"},
+            network_mode="host",
+        )
+        manager = ContainerManager(config)
+        manager.image_exists = mock.Mock(return_value=True)
+        manager.run_command = mock.Mock(
+            return_value=SimpleNamespace(success=True, stdout="id", stderr="")
+        )
+
+        success, _ = manager.create_container()
+        self.assertTrue(success)
+        command = manager.run_command.call_args.args[0]
+
+        self.assertIn("-e TERM=xterm", command)
+        self.assertIn("-e WORKING_DIR=/workspace", command)
+        self.assertNotIn("'TERM=xterm'", command)
+
     def test_private_ipc_and_shm_size_are_rendered_independently(self):
         command = self._create_command(ipc_mode="private", shm_size="128g")
 

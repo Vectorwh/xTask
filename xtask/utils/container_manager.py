@@ -430,10 +430,16 @@ class ContainerManager:
         # derivation below); every other configured env var is passed through
         # as-is so benchmark runners receive their injected paths
         # (VBENCH2_DATASETS / AIS_THIRD_PARTY / TORCH_HOME / ...).
+        # Values containing spaces must be shell-quoted, otherwise docker
+        # CLI splits them into separate flags (e.g. GIT_SSH_COMMAND with
+        # "-o StrictHostKeyChecking=no" triggers "unknown shorthand flag").
         for key, value in config.environment.items():
             if key in ("http_proxy", "https_proxy", "no_proxy", "NO_PROXY"):
                 continue
-            cmd_parts.extend(["-e", f"{key}={value}"])
+            env_str = f"{key}={value}"
+            if " " in str(value):
+                env_str = shlex.quote(env_str)
+            cmd_parts.extend(["-e", env_str])
 
         # Add environment proxy
         for key, value in config.environment.items():
