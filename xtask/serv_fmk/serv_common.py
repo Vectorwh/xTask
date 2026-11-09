@@ -20,6 +20,11 @@ def wait_serv_start(engine, task_config, serving_wait_time, output_file_path: st
 
         ret = wait_mindie_serv_start(task_config)
 
+    elif engine == "ctr":
+        from xtask.serv_fmk.ctr_serv.generate_ctr_serv import wait_ctr_serv_start
+
+        ret = wait_ctr_serv_start(task_config, serving_wait_time, output_file_path)
+
     else:
         logging.error("engine: %s is invalid."% engine)
     return ret

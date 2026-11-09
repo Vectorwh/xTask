@@ -73,6 +73,12 @@ def result_postprocess(benchmark_stdout, task_config, output_file_path, init_ent
         post_processed_result, benchmark_outputdir = vbench_result_post_process(
             task_config, output_file_path, init_entries
         )
+    elif benchmark_type == "ctr_bench":
+        from xtask.benchmarks.ctr_bench.ctr_bench_postprocess import ctr_bench_post_process
+
+        post_processed_result, benchmark_outputdir = ctr_bench_post_process(
+            task_config, output_file_path, init_entries
+        )
     else:
         logging.error("benchmark_type: %s is invalid."% benchmark_type)
 
@@ -98,6 +104,12 @@ def acc_result_postprocess(task_config, output_file_path, init_entries):
         from xtask.benchmarks.vbench.vbench_postprocess import vbench_result_post_process
 
         post_processed_result, benchmark_outputdir = vbench_result_post_process(
+            task_config, output_file_path, init_entries
+        )
+    elif benchmark_type == "ctr_bench":
+        from xtask.benchmarks.ctr_bench.ctr_bench_postprocess import ctr_bench_acc_post_process
+
+        post_processed_result, benchmark_outputdir = ctr_bench_acc_post_process(
             task_config, output_file_path, init_entries
         )
 

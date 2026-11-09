@@ -1,0 +1,21 @@
+{
+    "CTR_CONFIG": {
+        "ctr_version": "master",
+        "image_home": "quay.io/jd_9n_infer/ctr-predictor",
+        "default_image_name": "ctr-predictor-gpu-cuda11.4",
+        "cpu_image_name": "ctr-predictor-cpu",
+        "enable_proxy": true,
+        "https_proxy_url": "http://bamboo-proxy.jd.com:80",
+        "http_proxy_url": "http://bamboo-proxy.jd.com:80",
+        "sering_container_name": "",
+        "serving_script_path": "",
+        "serving_wait_time": 60,
+        "serving_ready_timeout": 601,
+        "benchmark_timeout": 3600,
+        "default_port": 9010,
+        "predictor_bins_path": "9n_predictor_bins",
+        "gpu_mode": true,
+        "brpc_metrics_endpoint": "brpc_metrics",
+        "ready_check_interval": 10
+    }
+}

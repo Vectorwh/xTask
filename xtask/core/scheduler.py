@@ -443,6 +443,15 @@ def generate_benchmark_command(
             output_shell_file="run_vbench_test.sh",
             python_exec="python3",
         )
+    if benchmark_type == "ctr_bench":
+        from xtask.benchmarks.ctr_bench.generate_ctr_bench_script import generate_ctr_bench_script
+
+        return generate_ctr_bench_script(
+            task_config=_bench_task_config_with_endpoint(),
+            output_file_path=output_file_path,
+            output_shell_file="run_ctr_test.sh",
+            python_exec="python3",
+        )
 
     logging.error("benchmark_type: %s is not supported yet.", benchmark_type)
     return ""
@@ -549,6 +558,14 @@ def generate_commands(
             import generate_mindie_serv_commands
 
         startup_cmd = generate_mindie_serv_commands(task_config, engine_config)
+
+    elif engine_config.get("engine_type") == "ctr":
+        from xtask.serv_fmk.ctr_serv.generate_ctr_serv \
+            import generate_ctr_serv_commands
+
+        startup_cmd = generate_ctr_serv_commands(
+            task_config, engine_config, output_file_path
+        )
 
     else:
         logging.error("engine_type: %s is invalid."% engine_config.get("engine_type"))

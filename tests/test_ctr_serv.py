@@ -1,0 +1,280 @@
+"""CTR 服务模块 (xtask.serv_fmk.ctr_serv) 单元测试。"""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from xtask.serv_fmk.ctr_serv import generate_ctr_serv as ctr
+from xtask.utils import container_manager
+
+
+class UpdateGflagFileTests(unittest.TestCase):
+    def _write_gflags(self, path, content):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def test_update_existing_param_preserves_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gflag = os.path.join(tmp, "server.gflags")
+            self._write_gflags(gflag, "-port=8000\n--gpu_model=true\n")
+            ctr.update_gflag_file(gflag, {"port": 9010, "gpu_model": "false"})
+            with open(gflag, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("-port=9010", content)
+            self.assertIn("--gpu_model=false", content)
+            self.assertNotIn("8000", content)
+
+    def test_append_new_param_with_default_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gflag = os.path.join(tmp, "server.gflags")
+            self._write_gflags(gflag, "-port=8000\n")
+            ctr.update_gflag_file(gflag, {"new_param": "abc"})
+            with open(gflag, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("--new_param=abc", content)
+            self.assertIn("-port=8000", content)
+
+    def test_comment_and_blank_lines_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gflag = os.path.join(tmp, "server.gflags")
+            original = "# comment\n\n-port=8000\n"
+            self._write_gflags(gflag, original)
+            ctr.update_gflag_file(gflag, {"port": 9010})
+            with open(gflag, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertIn("# comment", content)
+            self.assertIn("-port=9010", content)
+
+
+class UpdateDictConfTests(unittest.TestCase):
+    def test_writes_json_and_md5_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dict_conf = os.path.join(tmp, "dict.conf")
+            dict_status = os.path.join(tmp, "dict.conf.status")
+            model_config = [{"id": "test-model", "path": "/mnt/model"}]
+            ctr.update_dict_conf(dict_conf, dict_status, model_config)
+
+            with open(dict_conf, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data, model_config)
+
+            with open(dict_status, "r", encoding="utf-8") as f:
+                status = f.read()
+            self.assertIn("./conf/dict.conf", status)
+            # md5sum 行格式: "<32位md5>  ./conf/dict.conf"
+            parts = status.strip().split()
+            self.assertEqual(len(parts[0]), 32)
+
+
+class BuildScriptParamsTests(unittest.TestCase):
+    def test_gpu_mode_defaults(self):
+        config = {"gpu_mode": True, "port": 9010}
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PORT"], 9010)
+        self.assertEqual(params["GPU_MODE"], "true")
+        self.assertEqual(params["BIN_SUBDIR"], "gpu_bin")
+        self.assertEqual(params["VISIBLE_DEVICES"], "0")
+
+    def test_cpu_mode(self):
+        config = {"gpu_mode": False}
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["GPU_MODE"], "false")
+        self.assertEqual(params["BIN_SUBDIR"], "cpu_bin")
+
+    def test_device_ids_from_string(self):
+        config = {"gpu_mode": True, "device_ids": "0,1,2"}
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["VISIBLE_DEVICES"], "0,1,2")
+
+    def test_device_ids_from_list(self):
+        config = {"gpu_mode": True, "device_ids": [3, 5]}
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["VISIBLE_DEVICES"], "3,5")
+
+
+class GenerateCtrScriptTests(unittest.TestCase):
+    def _task_config(self, **overrides):
+        config = {
+            "gpu_mode": True,
+            "port": 9010,
+            "model_path": "/mnt/models/ctr",
+            "served_model_name": "ctr-model",
+            "device_ids": [0],
+        }
+        config.update(overrides)
+        return config
+
+    def test_generates_script_with_replaced_params(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                name, mapped = ctr.generate_ctr_script(
+                    self._task_config(), tmp
+                )
+            self.assertEqual(name, "start_ctr_serv.sh")
+            self.assertEqual(mapped, tmp)
+            script = Path(tmp) / "start_ctr_serv.sh"
+            self.assertTrue(script.exists())
+            content = script.read_text(encoding="utf-8")
+            self.assertNotIn("{PORT}", content)
+            self.assertNotIn("{GPU_MODE}", content)
+            self.assertIn("9010", content)
+            self.assertIn("ctr-model", content)
+            self.assertIn("/mnt/models/ctr", content)
+            self.assertTrue(os.access(script, os.X_OK))
+
+    def test_extensiable_param_inserted(self):
+        config = self._task_config(
+            serving_extensiable_param={"thread_num": 8, "enable_bean": 1}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('echo "--thread_num=8" >> "${GFLAG_FILE}"', content)
+            self.assertIn('echo "--enable_bean=1" >> "${GFLAG_FILE}"', content)
+            self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
+
+    def test_no_extensiable_param_placeholder_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
+
+
+class GenerateCtrServCommandsTests(unittest.TestCase):
+    def test_returns_command_string(self):
+        task_config = {"gpu_mode": True, "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                cmd = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        self.assertIn("bash start_ctr_serv.sh", cmd)
+        self.assertTrue(cmd.endswith(";"))
+
+    def test_instance_not_supported_returns_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = ctr.generate_ctr_serv_commands(
+                {}, {}, output_file_path=tmp, instance=0
+            )
+        self.assertEqual(cmd, "")
+
+    def test_missing_output_path_returns_empty(self):
+        cmd = ctr.generate_ctr_serv_commands({}, {}, output_file_path=None)
+        self.assertEqual(cmd, "")
+
+
+class CheckCtrServReadyTests(unittest.TestCase):
+    def test_returns_true_on_200(self):
+        resp = mock.Mock()
+        resp.status_code = 200
+        with mock.patch.object(ctr.requests, "get", return_value=resp):
+            self.assertTrue(ctr.check_ctr_serv_ready("127.0.0.1", 9010))
+
+    def test_returns_false_on_non_200(self):
+        resp = mock.Mock()
+        resp.status_code = 503
+        with mock.patch.object(ctr.requests, "get", return_value=resp):
+            self.assertFalse(ctr.check_ctr_serv_ready("127.0.0.1", 9010))
+
+    def test_returns_false_on_exception(self):
+        with mock.patch.object(
+            ctr.requests, "get", side_effect=ctr.requests.ConnectionError()
+        ):
+            self.assertFalse(ctr.check_ctr_serv_ready("127.0.0.1", 9010))
+
+    def test_url_uses_endpoint(self):
+        resp = mock.Mock()
+        resp.status_code = 200
+        with mock.patch.object(ctr.requests, "get", return_value=resp) as m:
+            ctr.check_ctr_serv_ready("10.0.0.1", 9010, "custom_endpoint")
+        m.assert_called_once_with(
+            "http://10.0.0.1:9010/custom_endpoint", timeout=5
+        )
+
+
+class WaitCtrServStartTests(unittest.TestCase):
+    def _task_config(self, **overrides):
+        config = {
+            "host_addr": "127.0.0.1",
+            "port": 9010,
+            "serving_ready_timeout": 30,
+            "ready_check_interval": 5,
+        }
+        config.update(overrides)
+        return config
+
+    def test_ready_immediately_after_initial_wait(self):
+        with mock.patch.object(ctr.time, "sleep") as mock_sleep, \
+                mock.patch.object(
+                    ctr, "check_ctr_serv_ready", return_value=True
+                ) as mock_check:
+            result = ctr.wait_ctr_serv_start(self._task_config(), 2, "/tmp")
+        self.assertTrue(result)
+        mock_sleep.assert_called_once_with(2)
+        mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
+
+    def test_ready_after_retries(self):
+        side_effects = [False, False, True]
+        with mock.patch.object(ctr.time, "sleep"), \
+                mock.patch.object(
+                    ctr, "check_ctr_serv_ready", side_effect=side_effects
+                ):
+            result = ctr.wait_ctr_serv_start(self._task_config(), 0, "/tmp")
+        self.assertTrue(result)
+
+    def test_timeout_returns_false(self):
+        config = self._task_config(serving_ready_timeout=30)
+
+        class FakeClock:
+            def __init__(self):
+                self.current = 0.0
+
+            def time(self):
+                self.current += 100.0
+                return self.current
+
+        clock = FakeClock()
+        with mock.patch.object(ctr.time, "sleep"), \
+                mock.patch.object(ctr.time, "time", side_effect=clock.time), \
+                mock.patch.object(
+                    ctr, "check_ctr_serv_ready", return_value=False
+                ):
+            result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
+        self.assertFalse(result)
+
+    def test_host_0_0_0_0_mapped_to_localhost(self):
+        config = self._task_config(host_addr="0.0.0.0")
+        with mock.patch.object(ctr.time, "sleep"), \
+                mock.patch.object(
+                    ctr, "check_ctr_serv_ready", return_value=True
+                ) as mock_check:
+            ctr.wait_ctr_serv_start(config, 0, "/tmp")
+        mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
+
+
+if __name__ == "__main__":
+    unittest.main()

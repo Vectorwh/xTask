@@ -109,7 +109,7 @@ Usage Examples:
         parser.add_argument(
             "--engine_type", "-engine",
             type=str,
-            choices=['xllm', 'mindie', 'vllm-ascend'],
+            choices=['xllm', 'mindie', 'vllm-ascend', 'ctr'],
             default='xllm',
             help="engine type"
         )
@@ -183,7 +183,7 @@ Usage Examples:
         parser.add_argument(
             "--benchmark_type", "-bt",
             type=str,
-            choices=['aisbench', 'evalscope', 'vbench', 'vllm_bench', 'xllm_bench', 'jd_vllm_bench'],
+            choices=['aisbench', 'evalscope', 'vbench', 'vllm_bench', 'xllm_bench', 'jd_vllm_bench', 'ctr_bench'],
             default='aisbench',
             help="Benchmark tool type"
         )

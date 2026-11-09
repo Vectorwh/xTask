@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""CTR (9n_predictor) 服务生成模块。
+
+生成 9n_predictor_server 的启动脚本并等待服务就绪。
+与 xLLM 等引擎的关键差异：
+- 服务端是 C++ 二进制，通过 gflags 文件配置
+- 模型注册通过 dict.conf (JSON 数组) 完成
+- 就绪检测通过 HTTP GET /brpc_metrics 返回 200
+"""
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+
+import requests
+
+
+def _read_gflag_file(file_path):
+    """读取 gflags 文件，返回 (params dict, lines list)。
+
+    params dict: {param_name: (prefix, line_num)}
+    gflags 文件混合使用单横线(-)和双横线(--)前缀，均需保留。
+    """
+    params = {}
+    lines = []
+    with open(file_path, "r", encoding="utf-8") as f:
+        for line_num, line in enumerate(f.readlines()):
+            lines.append(line)
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            match = re.match(r"^(-{1,2})([A-Za-z0-9_]+)=(.*)$", stripped)
+            if match:
+                prefix, param_name = match.group(1), match.group(2)
+                params[param_name] = (prefix, line_num)
+    return params, lines
+
+
+def _write_gflag_file(file_path, lines):
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+
+
+def update_gflag_file(file_path, updates, default_prefix="--"):
+    """更新 gflags 文件中的参数值；不存在的参数追加到文件末尾。
+
+    Args:
+        file_path: gflags 文件路径
+        updates: {param_name: new_value}
+        default_prefix: 新增参数的前缀
+    """
+    params, lines = _read_gflag_file(file_path)
+    for param_name, new_value in updates.items():
+        if param_name in params:
+            prefix, line_num = params[param_name]
+            new_line = f"{prefix}{param_name}={new_value}"
+            if "\n" in lines[line_num]:
+                new_line += "\n" if lines[line_num].endswith("\n") else ""
+            lines[line_num] = new_line
+        else:
+            lines.append(f"{default_prefix}{param_name}={new_value}\n")
+    _write_gflag_file(file_path, lines)
+
+
+def update_dict_conf(dict_conf_path, dict_conf_status_path, model_config):
+    """写入模型注册 dict.conf 并生成 md5 校验文件。
+
+    Args:
+        dict_conf_path: dict.conf 路径
+        dict_conf_status_path: dict.conf.status 路径
+        model_config: 模型注册列表，如 [{"id": "model-name", "path": "/mnt/..."}]
+    """
+    with open(dict_conf_path, "w", encoding="utf-8") as f:
+        json.dump(model_config, f, indent=2, ensure_ascii=False)
+
+    hash_md5 = hashlib.md5()
+    with open(dict_conf_path, "rb") as f:
+        for chunk in iter(lambda: f.read(4096), b""):
+            hash_md5.update(chunk)
+    md5sum = hash_md5.hexdigest()
+
+    with open(dict_conf_status_path, "w", encoding="utf-8") as f:
+        f.write(f"{md5sum}  ./conf/dict.conf\n")
+
+
+def _build_script_params(config):
+    """构建模板替换参数。"""
+    gpu_mode = bool(config.get("gpu_mode", True))
+    port = int(config.get("port", 9010) or 9010)
+    model_path = config.get("model_path", "")
+    served_model_name = config.get("served_model_name", "")
+
+    device_ids = config.get("device_ids") or [0]
+    if isinstance(device_ids, str):
+        device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
+    visible_devices = ",".join(str(d) for d in device_ids)
+
+    return {
+        "PORT": port,
+        "MODEL_PATH": model_path,
+        "MODEL_ID": served_model_name,
+        "GPU_MODE": "true" if gpu_mode else "false",
+        "VISIBLE_DEVICES": visible_devices,
+        "BIN_SUBDIR": "gpu_bin" if gpu_mode else "cpu_bin",
+        "PREDICTOR_BINS_PATH": config.get(
+            "predictor_bins_path", "9n_predictor_bins"
+        ),
+    }
+
+
+def generate_ctr_script(
+    config, output_file_path, output_file="start_ctr_serv.sh"
+):
+    """生成 CTR 服务启动脚本。
+
+    Returns:
+        (output_file_name, container_mapped_output_path)
+    """
+    from xtask.utils.container_manager import path_mapping_in_container
+
+    params = _build_script_params(config)
+
+    template_path = os.path.join(
+        "xtask/serv_fmk/ctr_serv/", "ctr_serv_template.sh"
+    )
+    with open(template_path, "r", encoding="utf-8") as f:
+        template = f.read()
+
+    script_content = template
+    for key, value in params.items():
+        script_content = script_content.replace(f"{{{key}}}", str(value))
+
+    # 插入扩展参数（serving_extensiable_param 透传追加到 gflags 文件）
+    extensiable_param = config.get("serving_extensiable_param", {}) or {}
+    if extensiable_param:
+        extense_lines = []
+        for key, value in extensiable_param.items():
+            extense_lines.append(f'echo "--{key}={value}" >> "${{GFLAG_FILE}}"')
+        extense_block = "\n".join(extense_lines)
+        script_content = script_content.replace(
+            "$CTR_EXTENSIABLE_GFLAGS", extense_block
+        )
+    else:
+        script_content = script_content.replace("$CTR_EXTENSIABLE_GFLAGS\n", "")
+        script_content = script_content.replace("$CTR_EXTENSIABLE_GFLAGS", "")
+
+    os.makedirs(output_file_path, exist_ok=True)
+    script_full_path = os.path.join(output_file_path, output_file)
+    with open(script_full_path, "w", encoding="utf-8") as f:
+        f.write(script_content)
+    os.chmod(script_full_path, 0o755)
+    logging.info("generate ctr script successfully: %s", script_full_path)
+
+    return output_file, path_mapping_in_container(output_file_path)
+
+
+def generate_ctr_serv_commands(
+    task_config, framework_config, output_file_path=None, instance=None
+):
+    """生成 CTR 服务启动命令。
+
+    Args:
+        task_config: 任务 YAML 配置
+        framework_config: 引擎容器配置
+        output_file_path: 脚本输出目录
+        instance: 预留多机实例参数（当前 CTR 仅支持单机）
+
+    Returns:
+        启动命令字符串
+    """
+    if instance is not None:
+        logging.error(
+            "CTR multi-host (deployment.instances) is not supported yet."
+        )
+        return ""
+
+    if not output_file_path:
+        logging.error("output_file_path is required for ctr serv commands.")
+        return ""
+
+    start_serv_script, script_path = generate_ctr_script(
+        task_config, output_file_path
+    )
+    if not start_serv_script:
+        logging.error("generate ctr serv script failed.")
+        return ""
+
+    return f"cd {script_path}; bash {start_serv_script};"
+
+
+def check_ctr_serv_ready(host, port, endpoint="brpc_metrics", timeout=5):
+    """检测 CTR 服务是否就绪（HTTP GET /brpc_metrics 返回 200）。
+
+    Args:
+        host: 服务主机地址
+        port: 服务端口
+        endpoint: 就绪探测端点
+        timeout: 单次请求超时秒数
+
+    Returns:
+        bool: 服务是否就绪
+    """
+    url = f"http://{host}:{port}/{endpoint}"
+    try:
+        response = requests.get(url, timeout=timeout)
+        if response.status_code == 200:
+            logging.info("CTR service is ready on port %s.", port)
+            return True
+        logging.debug(
+            "CTR service port %s returned status code %s.",
+            port,
+            response.status_code,
+        )
+        return False
+    except Exception:
+        return False
+
+
+def wait_ctr_serv_start(
+    task_config, serving_wait_time, output_file_path, log_file=None
+):
+    """等待 CTR 服务启动就绪。
+
+    通过轮询 brpc_metrics 端点检测服务就绪，超时由
+    serving_ready_timeout（默认 601 秒，对齐 ctr-regression-test
+    的 max_launching_time）控制。
+
+    Args:
+        task_config: 任务配置
+        serving_wait_time: 初始等待时间（秒）
+        output_file_path: 输出目录（未使用，保留接口一致性）
+        log_file: 日志文件（未使用，保留接口一致性）
+
+    Returns:
+        bool: 服务是否就绪
+    """
+    host = task_config.get("host_addr", "0.0.0.0")
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    port = int(task_config.get("port", 9010) or 9010)
+    endpoint = task_config.get("brpc_metrics_endpoint", "brpc_metrics")
+    ready_timeout = int(
+        task_config.get("serving_ready_timeout")
+        or task_config.get("serving_timeout")
+        or 601
+    )
+    check_interval = int(task_config.get("ready_check_interval", 10) or 10)
+
+    # 初始等待，给服务进程启动时间
+    logging.info(
+        "Waiting %s seconds before polling CTR service readiness...",
+        serving_wait_time,
+    )
+    time.sleep(int(serving_wait_time or 0))
+
+    # 快速预检：服务可能已经就绪
+    if check_ctr_serv_ready(host, port, endpoint):
+        return True
+
+    start_time = time.time()
+    while time.time() - start_time < ready_timeout:
+        if check_ctr_serv_ready(host, port, endpoint):
+            logging.info("CTR service started successfully.")
+            return True
+        elapsed = int(time.time() - start_time)
+        logging.info(
+            "CTR server launching, waited %ss/%ss, retry in %ss...",
+            elapsed,
+            ready_timeout,
+            check_interval,
+        )
+        time.sleep(check_interval)
+
+    logging.error(
+        "CTR service failed to start within %s seconds (port %s).",
+        ready_timeout,
+        port,
+    )
+    return False
