@@ -24,6 +24,7 @@
         "compile_version": "2.18",
         "compile_mode": "release",
         "compile_timeout": 3600,
-        "force_compile": false
+        "force_compile": false,
+        "predictor_bazel_output_base": "/root/.cache/bazel/predictor-output-base"
     }
 }

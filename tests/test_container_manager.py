@@ -39,6 +39,35 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertIn("--ipc=host", command)
         self.assertNotIn("--shm-size=", command)
 
+    def test_shm_size_without_ipc_mode_skips_ipc_fallback(self):
+        """shm_size 显式设置且 ipc_mode 未设置时，不回退 --ipc=host。
+
+        --ipc=host 让容器共享宿主机 /dev/shm，会架空 --shm-size。
+        对齐 9n-predictor run.sh：只用 --shm-size=8g，无 --ipc=host。
+        """
+        command = self._create_command(shm_size="8g")
+
+        self.assertIn("--network=host", command)
+        self.assertIn("--shm-size=8g", command)
+        self.assertNotIn("--ipc=host", command)
+
+    def test_ctr_typical_config_has_no_ipc_host(self):
+        """CTR 典型配置（gpus=all + shm_size=8g）不产生 --ipc=host。"""
+        command = self._create_command(gpus="all", shm_size="8g",
+                                       security_opt=["seccomp=unconfined"])
+
+        self.assertIn("--gpus all", command)
+        self.assertIn("--shm-size=8g", command)
+        self.assertIn("--security-opt seccomp=unconfined", command)
+        self.assertNotIn("--ipc=host", command)
+
+    def test_explicit_ipc_mode_still_wins_over_shm_size(self):
+        """显式设置 ipc_mode 时，即使有 shm_size 也按 ipc_mode 渲染。"""
+        command = self._create_command(ipc_mode="host", shm_size="8g")
+
+        self.assertIn("--ipc=host", command)
+        self.assertIn("--shm-size=8g", command)
+
     def test_private_ipc_and_shm_size_are_rendered_independently(self):
         command = self._create_command(ipc_mode="private", shm_size="128g")
 
@@ -163,6 +192,88 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertEqual(engine_config["gpus"], "")
         self.assertEqual(engine_config["shm_size"], "")
         self.assertEqual(engine_config["security_opt"], [])
+
+    def test_gpu_container_filters_npu_volumes(self):
+        """GPU 容器（gpus=all）不挂载 Ascend NPU 设备 volumes。
+
+        NPU 路径来自全局 DOCKER_CONFIG.volumes，对 GPU 容器无意义
+        （对齐 9n-predictor run.sh，其 docker run 无任何 NPU 挂载）。
+        """
+        npu_volumes = {
+            "/usr/local/dcmi": "/usr/local/dcmi",
+            "/usr/local/bin/npu-smi": "/usr/local/bin/npu-smi",
+            "/usr/local/Ascend/driver": "/usr/local/Ascend/driver",
+            "/usr/local/Ascend/add-ons/": "/usr/local/Ascend/add-ons/",
+            "/etc/ascend_install.info": "/etc/ascend_install.info",
+        }
+        with mock.patch(
+            "xtask.core.scheduler.get_xtask_config_data",
+            return_value={
+                "DOCKER_CONFIG": {
+                    "volumes": dict(npu_volumes, **{"/export/home/models/": "/export/home/models"})
+                }
+            },
+        ), mock.patch(
+            "xtask.utils.container_manager.os.path.exists", return_value=True,
+        ):
+            config = ContainerConfigBuilder.create_container_config(
+                {"gpus": "all", "shm_size": "8g", "network_mode": "host"},
+                {"case_name": "ctr-gpu", "model_path": "/mnt/models"},
+                "task.yaml",
+            )
+
+        # NPU volumes 被过滤
+        for npu_key in npu_volumes:
+            self.assertNotIn(npu_key, config.volumes)
+        # 非 NPU volumes 保留
+        self.assertIn("/export/home/models/", config.volumes)
+        self.assertIn("/mnt/models", config.volumes)
+
+    def test_non_gpu_container_keeps_npu_volumes(self):
+        """非 GPU 容器（无 gpus）保持 NPU 设备挂载（Ascend 默认行为）。"""
+        npu_volumes = {
+            "/usr/local/dcmi": "/usr/local/dcmi",
+            "/usr/local/Ascend/driver": "/usr/local/Ascend/driver",
+        }
+        with mock.patch(
+            "xtask.core.scheduler.get_xtask_config_data",
+            return_value={
+                "DOCKER_CONFIG": {"volumes": npu_volumes}
+            },
+        ), mock.patch(
+            "xtask.utils.container_manager.os.path.exists", return_value=True,
+        ):
+            config = ContainerConfigBuilder.create_container_config(
+                {"network_mode": "host"},
+                {"case_name": "xllm-task", "model_path": "/mnt/models"},
+                "task.yaml",
+            )
+
+        for npu_key in npu_volumes:
+            self.assertIn(npu_key, config.volumes)
+
+    def test_ctr_engine_config_passes_bazel_output_base(self):
+        """CTR 引擎配置透传 PREDICTOR_BAZEL_OUTPUT_BASE（对齐 9n-predictor run.sh）。"""
+        config_data = {
+            "CTR_CONFIG": {
+                "predictor_bazel_output_base": "/root/.cache/bazel/predictor-output-base",
+            }
+        }
+
+        engine_config = Json_Reader.get_container_config(config_data, "ctr")
+
+        self.assertEqual(
+            engine_config["environment"]["PREDICTOR_BAZEL_OUTPUT_BASE"],
+            "/root/.cache/bazel/predictor-output-base",
+        )
+
+    def test_non_ctr_engine_has_no_bazel_output_base(self):
+        """非 CTR 引擎不注入 PREDICTOR_BAZEL_OUTPUT_BASE。"""
+        config_data = {"XLLM_CONFIG": {"xllm_version": "v2.10"}}
+
+        engine_config = Json_Reader.get_container_config(config_data, "xllm")
+
+        self.assertNotIn("PREDICTOR_BAZEL_OUTPUT_BASE", engine_config["environment"])
 
     def test_create_container_config_bind_mounts_unmapped_model_path(self):
         model_path = "/mnt/cfs/9n-das-admin/llm_models/DeepSeek-V4-Flash-0731-w8a8"

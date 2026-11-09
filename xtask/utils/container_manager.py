@@ -407,7 +407,15 @@ class ContainerManager:
         # Add network mode
         if config.network_mode:
             cmd_parts.extend([f"--network={config.network_mode}"])
-        ipc_mode = config.ipc_mode or config.network_mode
+        ipc_mode = config.ipc_mode
+        # Historical fallback: when ipc_mode is unset, use network_mode so
+        # xLLM distributed training gets shared-host /dev/shm.
+        # BUT --ipc=host makes the container share the host's /dev/shm,
+        # which silently ignores --shm-size.  When shm_size is explicitly
+        # set (e.g. CTR --shm-size=8g, matching 9n-predictor run.sh), skip
+        # the fallback so the size limit actually takes effect.
+        if not ipc_mode and not config.shm_size:
+            ipc_mode = config.network_mode
         if ipc_mode:
             cmd_parts.extend([f"--ipc={ipc_mode}"])
         if config.shm_size:

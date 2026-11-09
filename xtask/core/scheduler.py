@@ -164,6 +164,14 @@ class Json_Reader:
                 "http_proxy": cfg_data.get("http_proxy_url", ""),
             })
         
+        # CTR 引擎：透传 bazel 编译缓存路径（对齐 9n-predictor run.sh 的
+        # PREDICTOR_BAZEL_OUTPUT_BASE），避免容器内每次全量重编。
+        bazel_output_base = cfg_data.get("predictor_bazel_output_base", "")
+        if engine.lower() == "ctr" and bazel_output_base:
+            container_config["environment"][
+                "PREDICTOR_BAZEL_OUTPUT_BASE"
+            ] = bazel_output_base
+
         logging.info(f"Generated container config for framework: {engine}")
         return container_config
 
@@ -292,6 +300,22 @@ class ContainerConfigBuilder:
 
         local_source, _remote_target = resolve_resource_sync_roots(task_config)
         apply_dependence_package_mount(volumes, local_source)
+
+        # GPU 容器（NVIDIA --gpus，如 CTR/cuda12.8）不挂载 Ascend NPU 设备。
+        # 这些 NPU 路径来自全局 DOCKER_CONFIG.volumes，对 GPU 容器无意义
+        # 且可能因宿主机无 NPU 环境而创建空目录（对齐 9n-predictor run.sh，
+        # 其 docker run 无任何 NPU 挂载）。
+        if engine_config.get("gpus"):
+            _NPU_VOLUME_KEYS = {
+                "/usr/local/dcmi",
+                "/usr/local/bin/npu-smi",
+                "/usr/local/Ascend/driver",
+                "/usr/local/Ascend/add-ons/",
+                "/etc/ascend_install.info",
+            }
+            volumes = {
+                k: v for k, v in volumes.items() if k not in _NPU_VOLUME_KEYS
+            }
 
         host_paths = [task_config.get("model_path", "")]
         ext_params = task_config.get("serving_extensiable_param") or {}
