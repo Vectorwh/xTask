@@ -526,9 +526,12 @@ def wait_ctr_serv_start(
     serving_ready_timeout（默认 601 秒，对齐 ctr-regression-test
     的 max_launching_time）控制。
 
+    初始等待由 scheduler 完成（调用前已 sleep serving_wait_time），
+    本函数直接开始就绪探测，避免双重等待。
+
     Args:
         task_config: 任务配置
-        serving_wait_time: 初始等待时间（秒）
+        serving_wait_time: 初始等待时间（秒，已由 scheduler 消耗）
         output_file_path: 输出目录（未使用，保留接口一致性）
         log_file: 日志文件（未使用，保留接口一致性）
 
@@ -547,13 +550,8 @@ def wait_ctr_serv_start(
     )
     check_interval = int(task_config.get("ready_check_interval", 10) or 10)
 
-    # 初始等待，给服务进程启动时间
-    logging.info(
-        "Waiting %s seconds before polling CTR service readiness...",
-        serving_wait_time,
-    )
-    time.sleep(int(serving_wait_time or 0))
-
+    # 初始等待由 scheduler 完成（scheduler 在调用 wait_serv_start 前
+    # 已 sleep serving_wait_time），此处直接开始就绪探测，避免双重等待。
     # 快速预检：服务可能已经就绪
     if check_ctr_serv_ready(host, port, endpoint):
         return True

@@ -586,14 +586,20 @@ class WaitCtrServStartTests(unittest.TestCase):
         config.update(overrides)
         return config
 
-    def test_ready_immediately_after_initial_wait(self):
+    def test_ready_immediately_without_double_wait(self):
+        """就绪探测立即开始，不再重复初始等待（scheduler 已 sleep）。
+
+        scheduler 在调用 wait_serv_start 前已 sleep serving_wait_time，
+        wait_ctr_serv_start 不应再次 sleep，避免双重等待。
+        """
         with mock.patch.object(ctr.time, "sleep") as mock_sleep, \
                 mock.patch.object(
                     ctr, "check_ctr_serv_ready", return_value=True
                 ) as mock_check:
             result = ctr.wait_ctr_serv_start(self._task_config(), 2, "/tmp")
         self.assertTrue(result)
-        mock_sleep.assert_called_once_with(2)
+        # 不应发生初始 sleep（scheduler 已等待）
+        mock_sleep.assert_not_called()
         mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
 
     def test_ready_after_retries(self):

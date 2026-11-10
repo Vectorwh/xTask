@@ -9,7 +9,7 @@
         "http_proxy_url": "http://bamboo-proxy.jd.com:80",
         "sering_container_name": "",
         "serving_script_path": "",
-        "serving_wait_time": 60,
+        "serving_wait_time": 10,
         "serving_ready_timeout": 601,
         "benchmark_timeout": 3600,
         "default_port": 9010,

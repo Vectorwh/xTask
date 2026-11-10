@@ -7,7 +7,7 @@ port: 8010                          # gRPC 服务端口（对齐生产 8010）
 gpu_mode: true                      # true=GPU(-g 1)，false=CPU(-g 0)；产物路径相同 output/bin/
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [acc, perf]                # 选择跑精度、性能或两者
-serving_wait_time: 60               # 启动后等待秒数
+serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
 benchmark:
   benchmark_type: ctr_bench         # 必须为 ctr_bench
