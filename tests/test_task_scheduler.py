@@ -2556,6 +2556,67 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         ]
         self.assertTrue(any("/health" in c for c in health_cmds))
 
+    def test_start_and_wait_service_ctr_ready_no_startup_error(self):
+        """ctr 引擎 wait_serv_start 返回 True（就绪）时不应报 startup failed。"""
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="HTTP/1.1 200 OK", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "wait_serv_start", return_value=True), \
+             mock.patch("time.sleep"), \
+             mock.patch.object(scheduler.logging, "error") as error_mock:
+            scheduler._start_and_wait_service(context)
+
+        error_mock.assert_not_called()
+
+    def test_start_and_wait_service_ctr_not_ready_logs_error(self):
+        """ctr 引擎 wait_serv_start 返回 False（未就绪）时应报 startup failed。"""
+        from xtask.core import scheduler
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="HTTP/1.1 200 OK", stderr=""
+        )
+
+        with mock.patch.object(scheduler, "wait_serv_start", return_value=False), \
+             mock.patch("time.sleep"), \
+             mock.patch.object(scheduler.logging, "error") as error_mock:
+            scheduler._start_and_wait_service(context)
+
+        error_mock.assert_called_once()
+        self.assertIn("ctr serv startup failed", error_mock.call_args[0][0])
+
+    def test_post_process_skips_xllm_commands_for_ctr(self):
+        """ctr 引擎后处理不应包含 start_xllm_serv.sh / xllm_log 命令。"""
+        from xtask.core import scheduler
+
+        manager = mock.Mock()
+        manager.exec_in_container.return_value = SimpleNamespace(success=True)
+
+        with tempfile.TemporaryDirectory() as temporary_directory, mock.patch.object(
+            scheduler, "_archive_service_group_logs"
+        ):
+            scheduler._post_process_benchmark_rst(
+                manager,
+                SimpleNamespace(container_name="ctr-container"),
+                {"case_name": "case"},
+                temporary_directory,
+                "20260727_174225",
+                service_runtimes=[],
+                engine="ctr",
+            )
+
+        command = manager.exec_in_container.call_args.args[1]
+        self.assertIn("cp -f", command)
+        self.assertIn("chmod a+r", command)
+        self.assertNotIn("start_xllm_serv.sh", command)
+        self.assertNotIn("xllm_log", command)
+
     def test_cleanup_scheduler_skips_xllm_shm_for_ctr(self):
         from xtask.core import scheduler
 

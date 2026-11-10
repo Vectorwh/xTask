@@ -1116,6 +1116,7 @@ def _post_process_benchmark_rst(
     output_file_path,
     benchmarkpath,
     service_runtimes=None,
+    engine="",
 ):
     from xtask.utils.container_manager import path_mapping_in_container
 
@@ -1141,15 +1142,20 @@ def _post_process_benchmark_rst(
         if runner is not None and not runner.plan.is_local:
             runner.container_manager.executor.upload(result_json, result_json)
 
+    # CTR 引擎无 start_xllm_serv.sh / xllm log 目录，仅归档结果 JSON；
+    # 其余引擎沿袭既有行为，同时归档启动脚本和日志。
     process_cmd = (
         f"cp -f {result_json} {benchmark_location}; "
         f"chmod a+r {archived_result_json}; "
-        f"cp -f {start_sh} {benchmark_location}; "
-        f"if [ -d {xllm_log} ]; then "
-        f"cp -rf {xllm_log} {xllmlog_location}; "
-        f"chmod -R a+rwX {xllmlog_location}; "
-        "fi"
     )
+    if engine != "ctr":
+        process_cmd += (
+            f"cp -f {start_sh} {benchmark_location}; "
+            f"if [ -d {xllm_log} ]; then "
+            f"cp -rf {xllm_log} {xllmlog_location}; "
+            f"chmod -R a+rwX {xllmlog_location}; "
+            "fi"
+        )
     container_manager.exec_in_container(
         container_config.container_name, process_cmd, timeout=30
     )
@@ -3351,9 +3357,15 @@ def _start_and_wait_service(context):
         else state["config_data"].get(engine_config_key, {}).get("serving_wait_time", 30)
     )
     time.sleep(serving_wait_time)
-    if wait_serv_start(
+    serv_started = wait_serv_start(
         state["engine"], task_config, serving_wait_time, context.output_file_path
-    ):
+    )
+    # wait_ctr_serv_start 返回 True 表示服务就绪（与 xllm 早返回约定一致）；
+    # 其余引擎沿袭既有行为，返回真值时告警。
+    if state["engine"] == "ctr":
+        if not serv_started:
+            logging.error("ctr serv startup failed.")
+    elif serv_started:
         logging.error(f"{state['engine']} serv startup failed.")
 
     # CTR 服务通过 /brpc_metrics 端点暴露健康状态（对齐
@@ -4806,6 +4818,7 @@ def _run_benchmark_and_process(context):
                     context.output_file_path,
                     output_dir,
                     service_runtimes=state.get("service_runtimes"),
+                    engine=state.get("engine", ""),
                 )
                 _record_service_group_archive_path(state, output_dir)
             elif "protocol" in task_config.get("metrics"):
@@ -4857,6 +4870,7 @@ def _run_benchmark_and_process(context):
                     context.output_file_path,
                     output_dir,
                     service_runtimes=state.get("service_runtimes"),
+                    engine=state.get("engine", ""),
                 )
                 _record_service_group_archive_path(state, output_dir)
         else:

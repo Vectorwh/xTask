@@ -169,6 +169,64 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("read_list_form_json error", content)
             self.assertIn("check_score error", content)
 
+    def test_resolve_data_paths_handles_tf_models_direct_path(self):
+        """model_path 直指 tf_models 时 resolve_data_paths 取父目录为 version_dir。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("acc",))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("def resolve_data_paths(model_path):", content)
+            # 直指 tf_models 分支：检测 tensor_stream.conf 并取父目录
+            self.assertIn(
+                "os.path.isfile(os.path.join(model_path, 'tensor_stream.conf'))",
+                content,
+            )
+            self.assertIn("os.path.dirname(model_path.rstrip('/')", content)
+            # 旧函数名不应出现
+            self.assertNotIn("find_model_version_dir", content)
+
+    def test_resolve_data_paths_handles_version_dir_layout(self):
+        """model_path 为含数字版本子目录的根目录时仍走版本目录分支。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("perf",))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            # 版本目录分支保留
+            self.assertIn("entry.isdigit()", content)
+            self.assertIn("assert len(numeric_dirs) == 1", content)
+            self.assertIn(
+                "tf_models_dir = os.path.join(version_dir, 'tf_models')",
+                content,
+            )
+
+    def test_data_paths_built_from_tf_models_dir(self):
+        """数据文件路径从 tf_models_dir 构建，而非 version_dir/tf_models。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("acc", "perf"))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                "version_dir, tf_models_dir = resolve_data_paths(model_path)",
+                content,
+            )
+            self.assertIn("os.path.join(tf_models_dir,", content)
+            # feature_spec.json 仍在 version_dir 下
+            self.assertIn(
+                "os.path.join(version_dir,", content
+            )
+
+    def test_shell_wrapper_propagates_python_exit_code(self):
+        """shell 包装含 set -e，Python 异常退出时整体退出码非 0。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("set -e", content)
+
 
 class CheckScoreTests(unittest.TestCase):
     def test_all_diffs_below_1e_6(self):

@@ -393,7 +393,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
 
     def test_dict_conf_model_path_auto_detection(self):
-        """dict.conf 模型路径自动探测：优先 {MODEL_PATH}/{MODEL_ID}。"""
+        """dict.conf 模型路径自动探测：四步 if/elif 探测含 tf_models 直指。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -404,12 +404,32 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 自动探测逻辑：先检查 {MODEL_PATH}/{MODEL_ID}，不存在回退 {MODEL_PATH}
+            # 自动探测逻辑（4 步）：
+            # 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
+            self.assertIn(
+                'if [ -d "/mnt/models/ctr/tf_models" ]; then',
+                content,
+            )
+            # 2. basename 为 tf_models → 取父目录
+            self.assertIn(
+                'elif [ "$(basename "/mnt/models/ctr")" = "tf_models" ]; then',
+                content,
+            )
+            self.assertIn(
+                'MODEL_DATA_PATH="$(dirname "/mnt/models/ctr")"',
+                content,
+            )
+            # 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在
+            self.assertIn(
+                'elif [ -d "/mnt/models/ctr/ctr-model/tf_models" ]; then',
+                content,
+            )
+            # 4. 回退 {MODEL_PATH}/{MODEL_ID}
             self.assertIn(
                 'MODEL_DATA_PATH="/mnt/models/ctr/ctr-model"',
                 content,
             )
-            self.assertIn('if [ ! -d "${MODEL_DATA_PATH}" ]', content)
+            # 初始默认值为 {MODEL_PATH}
             self.assertIn('MODEL_DATA_PATH="/mnt/models/ctr"', content)
             # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
             self.assertIn('"update_interval": -1', content)

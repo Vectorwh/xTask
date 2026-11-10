@@ -205,11 +205,20 @@ JSF_EOF
 $CTR_EXTENSIABLE_GFLAGS
 
 # 4. 更新模型注册 dict.conf
-# 模型数据目录自动探测：优先 {MODEL_PATH}/{MODEL_ID}（模型在子目录），
-# 不存在则回退 {MODEL_PATH}（模型数据直接在 model_path 下）
-MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
-if [ ! -d "${MODEL_DATA_PATH}" ]; then
+# 模型数据目录自动探测（predictor 期望 path 指向包含 tf_models/ 的版本目录）：
+# 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
+# 2. {MODEL_PATH} basename 为 tf_models → model_path 是 tf_models 目录，取父目录
+# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → 模型在 {MODEL_ID} 子目录下
+# 4. 回退 {MODEL_PATH}/{MODEL_ID}，再回退 {MODEL_PATH}
+MODEL_DATA_PATH="{MODEL_PATH}"
+if [ -d "{MODEL_PATH}/tf_models" ]; then
     MODEL_DATA_PATH="{MODEL_PATH}"
+elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
+    MODEL_DATA_PATH="$(dirname "{MODEL_PATH}")"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
 fi
 
 cat > "${DICT_CONF_FILE}" << EOF
