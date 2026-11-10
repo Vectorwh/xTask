@@ -148,7 +148,8 @@ def _build_shell_script(
 
     执行流程：
     1. SSH 凭据设置（/mnt/host-ssh → /root/.ssh，对齐 ctr_serv 方案）
-    2. Python 依赖兜底（grpcio / protobuf / grpcio-tools）
+    2. Python 依赖兜底（grpcio / protobuf / grpcio-tools，用 python_exec -m pip
+       确保安装到同一 Python，避免 pip 与 python3 指向不同解释器）
     3. git clone 9n_model_proto（已存在则跳过）
     4. protoc 编译（9n_model_proto + 内联 proto）→ CTR_PROTO_ROOT
     5. 执行 ctr_bench_test.py
@@ -190,14 +191,26 @@ def _build_shell_script(
     lines.append("")
 
     # 2. Python 依赖兜底
+    # 使用 {python_exec} -m pip 确保包安装到执行脚本的同一条 Python，
+    # 避免容器内 pip（可能指向 miniconda）与 python3（可能指向
+    # /usr/bin/python3）不一致导致 ModuleNotFoundError。
+    # 先用 ensurepip 兜底：系统 Python 可能未预装 pip 模块。
     lines.append("# Python 依赖兜底（CTR 镜像通常已预装）")
-    lines.append(f'{python_exec} -c "import grpc" 2>/dev/null || pip install grpcio')
     lines.append(
-        f'{python_exec} -c "import google.protobuf" 2>/dev/null || pip install protobuf'
+        f"{python_exec} -m pip --version >/dev/null 2>&1 "
+        f"|| {python_exec} -m ensurepip --upgrade 2>/dev/null || true"
+    )
+    lines.append(
+        f'{python_exec} -c "import grpc" 2>/dev/null '
+        f"|| {python_exec} -m pip install grpcio"
+    )
+    lines.append(
+        f'{python_exec} -c "import google.protobuf" 2>/dev/null '
+        f"|| {python_exec} -m pip install protobuf"
     )
     lines.append(
         f"{python_exec} -m grpc_tools.protoc --version >/dev/null 2>&1 "
-        f"|| pip install grpcio-tools"
+        f"|| {python_exec} -m pip install grpcio-tools"
     )
     lines.append("")
 

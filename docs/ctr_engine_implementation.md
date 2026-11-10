@@ -143,7 +143,9 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 set -e                          # Python 异常退出时 shell 退出码非 0
 ├─ 1. SSH 凭据设置               # /mnt/host-ssh → /root/.ssh（chown/chmod 修正权限）
 │                                # export GIT_SSH_COMMAND（绕过主机密钥验证）
-├─ 2. pip 依赖兜底               # grpcio / protobuf / grpcio-tools（缺失时安装）
+├─ 2. pip 依赖兜底               # python_exec -m pip 确保 grpcio / protobuf /
+│                                # grpcio-tools 装到同一 Python（避免 pip 与
+│                                # python3 指向不同解释器导致 ModuleNotFoundError）
 ├─ 3. git clone 9n_model_proto   # git@coding.jd.com:9n_infer/9n_model_proto.git
 │                                # --depth 1，已存在则跳过，目标 /tmp/9n_model_proto
 ├─ 4. protoc 编译 → /tmp/ctr_protos

@@ -320,15 +320,25 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("GIT_SSH_COMMAND", content)
 
     def test_shell_pip_fallback_deps(self):
-        """shell 包装脚本包含 pip 依赖兜底安装。"""
+        """shell 包装脚本包含 pip 依赖兜底安装。
+
+        必须用 {python_exec} -m pip 确保包安装到执行脚本的同一条 Python，
+        避免容器内 pip（miniconda）与 python3（/usr/bin/python3）不一致
+        导致 ModuleNotFoundError（exit code 123）。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp)
             content = (Path(tmp) / "run_ctr_test.sh").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("pip install grpcio", content)
-            self.assertIn("pip install protobuf", content)
-            self.assertIn("pip install grpcio-tools", content)
+            # pip 安装必须走 python_exec -m pip，不能用裸 pip
+            self.assertIn("python3 -m pip install grpcio", content)
+            self.assertIn("python3 -m pip install protobuf", content)
+            self.assertIn("python3 -m pip install grpcio-tools", content)
+            # ensurepip 兜底：系统 Python 可能未预装 pip 模块
+            self.assertIn("python3 -m ensurepip", content)
+            # 不应出现裸 pip install（|| pip install 无 python_exec 前缀）
+            self.assertNotIn("|| pip install", content)
 
     def test_shell_exports_proto_root(self):
         """shell 包装脚本导出 CTR_PROTO_ROOT 环境变量。"""
