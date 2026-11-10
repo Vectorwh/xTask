@@ -65,6 +65,32 @@ def resolve_data_paths(model_path):
     return version_dir, tf_models_dir
 
 
+def resolve_feature_spec_path(version_dir, tf_models_dir, model_path):
+    """定位 feature_spec.json，支持多种目录布局。
+
+    搜索候选路径（按优先级）：
+    1. {version_dir}/feature_spec.json      ctr-regression-test 标准布局
+    2. {tf_models_dir}/feature_spec.json    feature_spec 在 tf_models 内
+    3. {model_path}/feature_spec.json       feature_spec 在 model_path 下
+    4. {version_dir}/../feature_spec.json   模型根目录（版本目录上一级）
+
+    未找到时返回 None，客户端回退到整数 feature name 解析
+    （parse_feature_spec_file 已处理 None 输入）。
+    """
+    candidates = [
+        os.path.join(version_dir, 'feature_spec.json'),
+        os.path.join(tf_models_dir, 'feature_spec.json'),
+        os.path.join(model_path, 'feature_spec.json'),
+        os.path.join(os.path.dirname(version_dir.rstrip('/')), 'feature_spec.json'),
+    ]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    print(f'WARNING: feature_spec.json not found in any of: {candidates}')
+    print('Falling back to integer feature name parsing.')
+    return None
+
+
 # ---------------------------------------------------------------------------
 # 纯 Python TFRecord 读取器（替代 tensorflow TFRecordDataset）
 # ---------------------------------------------------------------------------
@@ -669,8 +695,8 @@ def run_acc_test():
         'tensor_stream.conf')
     local_scores_path = os.path.join(tf_models_dir,
         'assets.extra/local_scores_tensor.pbtxt')
-    feature_spec_path = os.path.join(version_dir,
-        'feature_spec.json')
+    feature_spec_path = resolve_feature_spec_path(
+        version_dir, tf_models_dir, model_path)
 
     out_file = os.path.join(OUTPUT_DIR, 'rt')
 
@@ -726,8 +752,8 @@ def run_perf_test():
         'assets.extra/tf_serving_warmup_requests.tfr')
     tensor_stream_path = os.path.join(tf_models_dir,
         'tensor_stream.conf')
-    feature_spec_path = os.path.join(version_dir,
-        'feature_spec.json')
+    feature_spec_path = resolve_feature_spec_path(
+        version_dir, tf_models_dir, model_path)
 
     out_file = os.path.join(OUTPUT_DIR, 'rt_perf')
 

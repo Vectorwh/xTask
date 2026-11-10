@@ -866,7 +866,10 @@ def _clear_pre_benchmark_rst(container_manager, container_config, task_config, o
     # 删除上次用例输出目录下的log、用例.json文件
     output_location = path_mapping_in_container(output_file_path)
     result_json = os.path.join(output_location, (task_config.get("case_name").lower() + ".json"))
-    xllm_log = os.path.join(output_location, "log")
+    # CTR 引擎服务日志目录为 logs（9n_predictor glog 输出），其余引擎为 log
+    benchmark_type = (task_config.get("benchmark") or {}).get("benchmark_type", "")
+    log_dirname = "logs" if benchmark_type == "ctr_bench" else "log"
+    xllm_log = os.path.join(output_location, log_dirname)
 
     process_cmd = f"rm -rf {result_json};rm -rf {xllm_log}"
     container_manager.exec_in_container(
@@ -1515,7 +1518,10 @@ def _ensure_benchmark_date_dir(context) -> None:
         if archived_runtime:
             _record_service_group_archive_path(state, str(date_dir))
     else:
-        log_dir = output_file_path / "log"
+        # CTR 引擎服务日志目录为 logs，其余引擎为 log
+        _engine_cfg = state.get("engine_config") or {}
+        _log_dirname = "logs" if _engine_cfg.get("engine_type") == "ctr" else "log"
+        log_dir = output_file_path / _log_dirname
         _chmod_via_running_container(
             state.get("container_manager"), state.get("container_config"), log_dir
         )
