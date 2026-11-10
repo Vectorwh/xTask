@@ -2599,6 +2599,76 @@ class CtrEngineSchedulerTests(unittest.TestCase):
 
         shm_mock.assert_called_once_with(manager)
 
+    def test_run_benchmark_skips_npu_guard_for_ctr(self):
+        """CTR 引擎使用 CUDA GPU，benchmark 执行跳过 NPU watchdog（npu-smi）。"""
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            task_config={
+                "case_name": "ctr_test",
+                "engine_type": "ctr",
+                "served_model_name": "twin-cross",
+                "benchmark": {"benchmark_type": "ctr_bench"},
+                "metrics": [],
+                "benchmark_timeout": 1200,
+            },
+        )
+        context.state["service_healthy"] = True
+        context.result["container_id"] = "ctr-container-id"
+
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, exit_code=0, stdout="bench-ok", stderr="",
+            execution_time=1.0,
+        )
+
+        with mock.patch.object(
+            scheduler, "_execute_benchmark_with_npu_guard"
+        ) as guard_mock, mock.patch("os.listdir", return_value=[]), \
+             mock.patch.object(scheduler, "verify_result", return_value=True):
+            scheduler._run_benchmark_and_process(context)
+
+        # NPU guard 不得为 CTR 引擎启动（GPU 容器内无 npu-smi）
+        guard_mock.assert_not_called()
+        # benchmark 直接经 exec_in_container 执行，且尊重 task_config 超时覆盖
+        manager.exec_in_container.assert_called_once_with(
+            "ctr-container", "bash bench.sh", timeout=1200,
+        )
+
+    def test_run_benchmark_uses_engine_timeout_default_for_ctr(self):
+        """CTR 未在 task_config 设置 benchmark_timeout 时回退 engine_config 默认。"""
+        from xtask.core import scheduler
+
+        context = self._make_context(
+            task_config={
+                "case_name": "ctr_test",
+                "engine_type": "ctr",
+                "served_model_name": "twin-cross",
+                "benchmark": {"benchmark_type": "ctr_bench"},
+                "metrics": [],
+            },
+            engine_config={"engine_type": "ctr", "benchmark_timeout": 7200},
+        )
+        context.state["service_healthy"] = True
+        context.result["container_id"] = "ctr-container-id"
+
+        manager = context.state["container_manager"]
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, exit_code=0, stdout="bench-ok", stderr="",
+            execution_time=1.0,
+        )
+
+        with mock.patch.object(
+            scheduler, "_execute_benchmark_with_npu_guard"
+        ) as guard_mock, mock.patch("os.listdir", return_value=[]), \
+             mock.patch.object(scheduler, "verify_result", return_value=True):
+            scheduler._run_benchmark_and_process(context)
+
+        guard_mock.assert_not_called()
+        manager.exec_in_container.assert_called_once_with(
+            "ctr-container", "bash bench.sh", timeout=7200,
+        )
+
 
 class ExtractFrameworkTests(unittest.TestCase):
     """Tests for TaskConfig.extract_framework engine detection."""

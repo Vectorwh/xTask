@@ -4621,7 +4621,18 @@ def _run_benchmark_and_process(context):
         init_entries = os.listdir(context.output_file_path)
         state["init_entries"] = init_entries
         service_runtimes = state.get("service_runtimes") if state.get("multi_host") else None
-        if state.get("external_service"):
+        # CTR 引擎使用 CUDA GPU（非 NPU），NPU watchdog（npu-smi proc-mem）在 GPU
+        # 容器内不存在，跳过 NpuProcessGuard，直接执行 benchmark。
+        if (engine_config or {}).get("engine_type") == "ctr":
+            timeout = (task_config or {}).get("benchmark_timeout")
+            if timeout in (None, ""):
+                timeout = engine_config.get("benchmark_timeout", 3600)
+            benchmark_result = benchmark_container_manager.exec_in_container(
+                benchmark_container_config.container_name,
+                benchmark_cmd,
+                timeout=int(timeout),
+            )
+        elif state.get("external_service"):
             benchmark_result = benchmark_container_manager.exec_in_container(
                 benchmark_container_config.container_name,
                 benchmark_cmd,
