@@ -1,0 +1,13 @@
+syntax = "proto3";
+package predictor;
+
+// aipaas-proto tensor_shape.proto（内联）。
+
+message TensorShapeProto {
+  message Dim {
+    int64 size = 1;
+    string name = 2;
+  }
+  repeated Dim dim = 2;
+  bool unknown_rank = 3;
+}

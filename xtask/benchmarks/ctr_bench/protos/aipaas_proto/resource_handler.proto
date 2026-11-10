@@ -1,0 +1,22 @@
+syntax = "proto3";
+package predictor;
+
+import "aipaas_proto/tensor_shape.proto";
+import "aipaas_proto/types.proto";
+
+// aipaas-proto resource_handler.proto（内联）。
+
+message ResourceHandleProto {
+  string device = 1;
+  string container = 2;
+  string name = 3;
+  uint64 hash_code = 4;
+  string maybe_type_name = 5;
+
+  message DtypeAndShape {
+    DataType dtype = 1;
+    TensorShapeProto shape = 2;
+  }
+  repeated DtypeAndShape dtypes_and_shapes = 6;
+  reserved 7;
+}

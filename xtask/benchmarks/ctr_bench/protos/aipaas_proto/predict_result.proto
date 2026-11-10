@@ -1,0 +1,30 @@
+syntax = "proto3";
+package predictor;
+
+import "aipaas_proto/tensor.proto";
+
+// aipaas-proto predict_result.proto（内联）。
+// 用于解析 local_scores_tensor.pbtxt。
+
+message BytesList {
+  repeated bytes value = 1;
+}
+message FloatList {
+  repeated float value = 1 [packed = true];
+}
+message Int64List {
+  repeated int64 value = 1 [packed = true];
+}
+
+message Feature {
+  oneof kind {
+    BytesList bytes_list = 1;
+    FloatList float_list = 2;
+    Int64List int64_list = 3;
+    TensorProto tensor_proto = 4;
+  }
+}
+
+message PredictResult {
+  map<string, Feature> predict_result = 1;
+}

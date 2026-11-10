@@ -89,7 +89,18 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("run_ctr_test.sh", cmd)
             self.assertTrue(cmd.startswith("bash "))
 
-    def test_acc_test_included_when_acc_metric(self):
+    def test_proto_files_copied_to_output(self):
+        """内联 proto 文件复制到输出目录 protos/ 子目录。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            for proto_file in gen._INLINE_PROTO_FILES:
+                proto_path = Path(tmp) / "protos" / proto_file
+                self.assertTrue(
+                    proto_path.exists(),
+                    f"proto file not copied: {proto_file}",
+                )
+
+    def test_acc_test_called_when_acc_metric(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp, metrics=("acc",))
             content = (Path(tmp) / "ctr_bench_test.py").read_text(
@@ -98,9 +109,13 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("def run_acc_test()", content)
             self.assertIn("check_score", content)
             self.assertIn("ctr_acc_result.json", content)
-            self.assertNotIn("def run_perf_test()", content)
+            # main 入口调用 acc
+            main_body = content.split("if __name__")[1]
+            self.assertIn("acc_ok = run_acc_test()", main_body)
+            # perf 未被调用
+            self.assertNotIn("run_perf_test()", main_body)
 
-    def test_perf_test_included_when_perf_metric(self):
+    def test_perf_test_called_when_perf_metric(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp, metrics=("perf",))
             content = (Path(tmp) / "ctr_bench_test.py").read_text(
@@ -108,7 +123,11 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             )
             self.assertIn("def run_perf_test()", content)
             self.assertIn("ctr_perf_result.json", content)
-            self.assertNotIn("def run_acc_test()", content)
+            # main 入口调用 perf
+            main_body = content.split("if __name__")[1]
+            self.assertIn("run_perf_test()", main_body)
+            # acc 未被调用
+            self.assertNotIn("run_acc_test()", main_body)
 
     def test_no_metrics_prints_nothing_to_do(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,8 +147,53 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("'ctr-model'", content)
             self.assertIn("9010", content)
 
-    def test_correct_api_usage(self):
-        """验证生成的脚本使用正确的 ctr-regression-test API 调用方式。"""
+    def test_no_unreplaced_placeholders(self):
+        """生成的 Python 脚本不应残留 __PLACEHOLDER__ 占位符。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            for placeholder in [
+                "__OUTPUT_DIR__",
+                "__MODEL_PATH__",
+                "__MODEL_ID__",
+                "__HOST_ADDR__",
+                "__PORT__",
+                "__REQUEST_COUNT__",
+                "__BATCH_SIZE__",
+                "__PERF_REQUEST_COUNT__",
+                "__PERF_BATCH_SIZE__",
+                "__MAIN_BODY__",
+            ]:
+                self.assertNotIn(placeholder, content)
+
+    def test_inline_business_logic_present(self):
+        """生成的脚本内联了全部业务逻辑，不依赖 ctr-regression-test import。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp, metrics=("acc", "perf"))
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            # 内联类定义
+            self.assertIn("class PredictorClient:", content)
+            self.assertIn("class SequenceExampleClient:", content)
+            # 内联函数
+            self.assertIn("def parse_pbtxt(", content)
+            self.assertIn("def extract_local_scores_tensor_name(", content)
+            self.assertIn("def extract_local_scores_float_val(", content)
+            self.assertIn("def extract_real_scores_float_val(", content)
+            self.assertIn("def check_score(", content)
+            self.assertIn("def is_accept_diff(", content)
+            self.assertIn("def iter_tfrecord(", content)
+            # 不应包含 ctr-regression-test 的 import
+            self.assertNotIn("from request.", content)
+            self.assertNotIn("from utils.", content)
+            self.assertNotIn("from client.", content)
+            self.assertNotIn("CTR_REGRESSION_ROOT", content)
+
+    def test_sequence_example_client_api_usage(self):
+        """验证生成的脚本使用正确的 SequenceExampleClient 调用方式。"""
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp, metrics=("acc", "perf"))
             content = (Path(tmp) / "ctr_bench_test.py").read_text(
@@ -146,28 +210,22 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("total_count=count", content)
             self.assertIn("model_name=model_id", content)
             self.assertIn("out_file=out_file", content)
-            # 不应包含错误的 API 调用
-            self.assertNotIn("ip_address=", content)
-            self.assertNotIn("use_common_single_mode=", content)
-            self.assertNotIn("client.send_request_by_ip", content)
-            # Status 对象处理
-            self.assertIn("status.ok()", content)
-            self.assertIn("status.value", content)
-            # ctr_output_dir 用于 ctr-regression-test 的固定输出目录
-            self.assertIn("ctr_output_dir", content)
-            self.assertIn("CTR_REGRESSION_ROOT", content)
 
-    def test_acc_status_check_present(self):
-        """验证 acc 测试中包含 Status.ok() 错误检查。"""
+    def test_proto_imports_from_ctr_proto_root(self):
+        """生成的脚本从 CTR_PROTO_ROOT 导入编译后的 pb2 模块。"""
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp, metrics=("acc",))
             content = (Path(tmp) / "ctr_bench_test.py").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("if not status.ok():", content)
-            self.assertIn("parse_pbtxt error", content)
-            self.assertIn("read_list_form_json error", content)
-            self.assertIn("check_score error", content)
+            self.assertIn("CTR_PROTO_ROOT", content)
+            self.assertIn("from model_proto_9n.one_predictor", content)
+            self.assertIn(
+                "from aipaas_proto import predict_result_pb2", content
+            )
+            self.assertIn(
+                "from tf_sequence_example_pb2 import SequenceExample", content
+            )
 
     def test_resolve_data_paths_handles_tf_models_direct_path(self):
         """model_path 直指 tf_models 时 resolve_data_paths 取父目录为 version_dir。"""
@@ -226,6 +284,60 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("set -e", content)
+
+    def test_shell_clones_9n_model_proto(self):
+        """shell 包装脚本包含 9n_model_proto git clone 逻辑。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("git@coding.jd.com:9n_infer/9n_model_proto.git", content)
+            self.assertIn("git clone --depth 1", content)
+
+    def test_shell_runs_protoc_compile(self):
+        """shell 包装脚本包含 protoc 编译步骤。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("grpc_tools.protoc", content)
+            self.assertIn("--python_out=", content)
+            self.assertIn("--grpc_python_out=", content)
+            self.assertIn("tf_sequence_example.proto", content)
+            self.assertIn("aipaas_proto/predict_result.proto", content)
+
+    def test_shell_sets_ssh_credentials(self):
+        """shell 包装脚本包含 SSH 凭据设置（对齐 ctr_serv 方案）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("/mnt/host-ssh", content)
+            self.assertIn("cp -a /mnt/host-ssh/. /root/.ssh/", content)
+            self.assertIn("GIT_SSH_COMMAND", content)
+
+    def test_shell_pip_fallback_deps(self):
+        """shell 包装脚本包含 pip 依赖兜底安装。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("pip install grpcio", content)
+            self.assertIn("pip install protobuf", content)
+            self.assertIn("pip install grpcio-tools", content)
+
+    def test_shell_exports_proto_root(self):
+        """shell 包装脚本导出 CTR_PROTO_ROOT 环境变量。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("export CTR_PROTO_ROOT=", content)
 
 
 class CheckScoreTests(unittest.TestCase):

@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""CTR (9n_predictor) 基准测试脚本（由 xTask 自动生成）。
+
+依赖由 run_ctr_test.sh 提前准备：
+1. 9n_model_proto clone + protoc 编译 → CTR_PROTO_ROOT
+2. 内联 proto（tf_sequence_example + aipaas_predict_result）编译 → CTR_PROTO_ROOT
+3. Python 依赖：grpcio、protobuf（pip 兜底安装）
+
+业务逻辑内联自 ctr-regression-test：
+- SequenceExampleClient（request/predictor_raw_tensor_from_sequence_example.py）
+- PredictorClient（client/predictor_client.py）
+- parse_pbtxt / data_extractor / score_diff（utils/）
+"""
+import os
+import sys
+import json
+import time
+import struct
+
+CTR_PROTO_ROOT = os.environ.get("CTR_PROTO_ROOT", "/tmp/ctr_protos")
+sys.path.insert(0, CTR_PROTO_ROOT)
+
+OUTPUT_DIR = __OUTPUT_DIR__
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+import grpc
+from google.protobuf import text_format
+from google.protobuf.json_format import MessageToDict
+
+from model_proto_9n.tensor import types_pb2
+from model_proto_9n.feature_sample import model_input_feature_pb2
+from model_proto_9n.one_predictor import predictor_pb2
+from model_proto_9n.one_predictor.predictor_service_pb2_grpc import PredictorServiceStub
+from model_proto_9n.feature_sample import raw_tensor_feature_pb2
+from aipaas_proto import predict_result_pb2
+from tf_sequence_example_pb2 import SequenceExample
+
+
+# ---------------------------------------------------------------------------
+# 数据路径解析
+# ---------------------------------------------------------------------------
+
+def resolve_data_paths(model_path):
+    """定位测试数据文件路径。
+
+    支持两种 model_path 布局：
+    1. model_path 直接指向 tf_models 目录（含 tensor_stream.conf）：
+       version_dir 取其父目录。
+    2. model_path 指向含数字版本子目录的模型根目录：
+       取唯一数字版本目录，tf_models 在其下。
+    """
+    if os.path.isfile(os.path.join(model_path, 'tensor_stream.conf')):
+        tf_models_dir = model_path
+        version_dir = os.path.dirname(model_path.rstrip('/'))
+    else:
+        numeric_dirs = []
+        for entry in os.listdir(model_path):
+            entry_path = os.path.join(model_path, entry)
+            if os.path.isdir(entry_path) and entry.isdigit():
+                numeric_dirs.append(entry_path)
+        assert len(numeric_dirs) == 1, \
+            f'Expected 1 version dir under {model_path}, got {numeric_dirs}'
+        version_dir = numeric_dirs[0]
+        tf_models_dir = os.path.join(version_dir, 'tf_models')
+    return version_dir, tf_models_dir
+
+
+# ---------------------------------------------------------------------------
+# 纯 Python TFRecord 读取器（替代 tensorflow TFRecordDataset）
+# ---------------------------------------------------------------------------
+
+def iter_tfrecord(path):
+    """迭代 TFRecord 文件，yield 每条 record 的原始 bytes。
+
+    TFRecord 格式（每条 record）：
+      [length: uint64 LE][crc32c: uint32][data: bytes[length]][crc32c: uint32]
+    跳过 CRC 校验（解析时不需要完整性校验）。
+    """
+    with open(path, 'rb') as f:
+        while True:
+            header = f.read(8)
+            if len(header) < 8:
+                break
+            length = struct.unpack('<Q', header)[0]
+            f.read(4)  # skip length CRC
+            data = f.read(length)
+            if len(data) < length:
+                break
+            f.read(4)  # skip data CRC
+            yield data
+
+
+def iter_sequence_examples(tfr_path, repeat=10, take_count=None):
+    """从 TFRecord 文件迭代 SequenceExample，支持 repeat 和 take。
+
+    对齐 ctr-regression-test 的 dataset.repeat(10).take(total_count) 语义。
+    """
+    yielded = 0
+    for _ in range(repeat):
+        for raw in iter_tfrecord(tfr_path):
+            if take_count is not None and yielded >= take_count:
+                return
+            example = SequenceExample()
+            example.ParseFromString(raw)
+            yielded += 1
+            yield example
+            if take_count is not None and yielded >= take_count:
+                return
+
+
+# ---------------------------------------------------------------------------
+# gRPC 客户端（内联自 ctr-regression-test/client/predictor_client.py）
+# ---------------------------------------------------------------------------
+
+class PredictorClient:
+    """9n_predictor gRPC 客户端。"""
+
+    def __init__(self, ip, port):
+        self._grpc_stub = None
+        self._ip = ip
+        self._port = port
+
+    def _connect(self):
+        channel = grpc.insecure_channel("{}:{}".format(self._ip, self._port))
+        stub = PredictorServiceStub(channel)
+        return True, stub
+
+    def send_reqv1(self, request_pb):
+        if self._grpc_stub is None:
+            ok, stub = self._connect()
+            if not ok:
+                return False, stub
+            self._grpc_stub = stub
+        try:
+            response = self._grpc_stub.PredictV1(request_pb)
+            if response:
+                return True, response
+            return False, "predictor error."
+        except Exception as e:
+            return False, str(e)
+
+
+# ---------------------------------------------------------------------------
+# SequenceExample 客户端（内联自 ctr-regression-test/request/
+#   predictor_raw_tensor_from_sequence_example.py）
+# ---------------------------------------------------------------------------
+
+class SequenceExampleClient:
+    """从 TFRecord SequenceExample 构造 RawTensorFeature 请求并发送。"""
+
+    def __init__(
+        self,
+        ip,
+        port,
+        tfr_file,
+        tensor_stream_file_path,
+        feature_spec_file_path,
+        is_single_common,
+        press_json,
+    ):
+        self._is_single_common = is_single_common
+        self._tfr_file = tfr_file
+        self._press_json = press_json
+        self._feature_spec_file_path = feature_spec_file_path
+        self._tensor_stream_file_path = tensor_stream_file_path
+
+        self._request_sender = PredictorClient(ip, port)
+        self._request_pb = predictor_pb2.PredictorRequestV1()
+        self._dense_raw_tensor = raw_tensor_feature_pb2.RawTensorFeature()
+        self._ragged_raw_tensor = raw_tensor_feature_pb2.RawTensorFeature()
+        self._slotid_mapping_req_input_tensor = {}
+
+        # feature spec
+        self._feature_name_mapping_slotid = None
+        self._slotid_mapping_common = None
+
+        # tensor stream
+        self._common_slotid_dict = {}
+        self._item_slotid_dict = {}
+        self._slotid_rank_dict = {}
+
+    def parse_feature_spec_file(self):
+        def is_integer(s):
+            try:
+                int(s)
+                return True
+            except ValueError:
+                return False
+
+        if self._feature_spec_file_path is None:
+            return None, None
+        self._feature_name_mapping_slotid = {}
+        self._slotid_mapping_common = {}
+        with open(self._feature_spec_file_path, "r") as f:
+            json_obj = json.loads(f.read())
+            for element in json_obj["feature_columns"]:
+                if not is_integer(element["feature_id"]):
+                    feature_name = element["name"]
+                    feature_id = element["feature_id"]
+                    print(
+                        f"skip {feature_name} for its feature_id is not integer: {feature_id}"
+                    )
+                    continue
+                self._feature_name_mapping_slotid[element["name"]] = int(
+                    element["feature_id"]
+                )
+                self._slotid_mapping_common[int(element["feature_id"])] = element[
+                    "is_common"
+                ]
+
+    def parse_tensor_stream_file(self):
+        with open(self._tensor_stream_file_path) as f:
+            json_obj = json.loads(f.read())
+            for seg in json_obj["inputs"]:
+                slot_id = int(seg["slot"][0])
+                if (
+                    self._slotid_mapping_common is not None
+                    and slot_id in self._slotid_mapping_common
+                    and self._slotid_mapping_common[slot_id] == True
+                ) or ("is_common" in seg and seg["is_common"] == True):
+                    if "type" not in seg:
+                        seg["type"] = "Dense"
+                    self._common_slotid_dict[slot_id] = seg["type"]
+                else:
+                    if "type" not in seg:
+                        seg["type"] = "Dense"
+                    self._item_slotid_dict[slot_id] = seg["type"]
+                if seg["type"] == "RaggedTensor":
+                    self._slotid_rank_dict[slot_id] = seg["ragged_tensor_rank"] - 1
+        self._is_single_common = self._is_single_common and (
+            True if len(self._common_slotid_dict) != 0 else False
+        )
+
+    def clear_for_next_batch(self):
+        self._request_pb = predictor_pb2.PredictorRequestV1()
+        self._dense_raw_tensor = raw_tensor_feature_pb2.RawTensorFeature()
+        self._ragged_raw_tensor = raw_tensor_feature_pb2.RawTensorFeature()
+
+    def copy_dense_feature_to_request_feature(self, example_feature, feature_slot):
+        request_feature = self._slotid_mapping_req_input_tensor[feature_slot].value
+        example_feature_field = None
+        request_feature_field = None
+        if example_feature.HasField("int64_list"):
+            request_feature.dtype = types_pb2.DataType.DT_INT64
+            example_feature_field = example_feature.int64_list.value
+            request_feature_field = request_feature.int64_val
+        elif example_feature.HasField("float_list"):
+            request_feature.dtype = types_pb2.DataType.DT_FLOAT
+            example_feature_field = example_feature.float_list.value
+            request_feature_field = request_feature.float_val
+        elif example_feature.HasField("bytes_list"):
+            request_feature.dtype = types_pb2.DataType.DT_STRING
+            example_feature_field = example_feature.bytes_list.value
+            request_feature_field = request_feature.string_val
+        else:
+            print(example_feature)
+        if example_feature_field is None or request_feature_field is None:
+            return
+        request_feature_field.extend(example_feature_field)
+        if len(request_feature.tensor_shape.dim) == 0:
+            request_feature.tensor_shape.dim.add().size = 1
+            request_feature.tensor_shape.dim.add().size = len(example_feature_field)
+        else:
+            request_feature.tensor_shape.dim[0].size += 1
+
+    def copy_ragged_feature_to_request_feature(self, example_feature, feature_slot):
+        assert (
+            self._slotid_rank_dict[feature_slot] == 1
+        ), f"{feature_slot} rank not equal to 1"
+        request_feature = self._slotid_mapping_req_input_tensor[feature_slot].value
+        target_row_splits = self._slotid_mapping_req_input_tensor[
+            feature_slot
+        ].nested_row_splits
+        if len(target_row_splits) == 0 and len(request_feature.tensor_shape.dim) == 0:
+            request_feature.tensor_shape.dim.add().size = 0
+            target_row_splits.add()
+            target_row_splits[0].value.append(0)
+
+        example_feature_field = None
+        request_feature_field = None
+        if example_feature.HasField("int64_list"):
+            request_feature.dtype = types_pb2.DataType.DT_INT64
+            example_feature_field = example_feature.int64_list.value
+            request_feature_field = request_feature.int64_val
+        elif example_feature.HasField("float_list"):
+            request_feature.dtype = types_pb2.DataType.DT_FLOAT
+            example_feature_field = example_feature.float_list.value
+            request_feature_field = request_feature.float_val
+        elif example_feature.HasField("bytes_list"):
+            request_feature.dtype = types_pb2.DataType.DT_STRING
+            example_feature_field = example_feature.bytes_list.value
+            request_feature_field = request_feature.string_val
+        else:
+            print(example_feature, " not support type")
+        if example_feature_field is None or request_feature_field is None:
+            return
+        request_feature_field.extend(example_feature_field)
+        request_feature.tensor_shape.dim[0].size += len(example_feature_field)
+        target_row_splits[0].value.append(request_feature.tensor_shape.dim[0].size)
+
+    def copy_ragged_feature_list_to_request_feature(
+        self, example_feature, feature_slot
+    ):
+        assert self._slotid_rank_dict[feature_slot] == 2
+        request_feature = self._slotid_mapping_req_input_tensor[feature_slot].value
+        target_row_splits = self._slotid_mapping_req_input_tensor[
+            feature_slot
+        ].nested_row_splits
+        if len(target_row_splits) == 0 and len(request_feature.tensor_shape.dim) == 0:
+            request_feature.tensor_shape.dim.add().size = 0
+            target_row_splits.add()
+            target_row_splits[0].value.append(0)
+            target_row_splits.add()
+            target_row_splits[1].value.append(0)
+
+        for feature in example_feature.feature:
+            feature_field = None
+            request_feature_field = None
+            if feature.HasField("int64_list"):
+                request_feature.dtype = types_pb2.DataType.DT_INT64
+                feature_field = feature.int64_list.value
+                request_feature_field = request_feature.int64_val
+            elif feature.HasField("float_list"):
+                request_feature.dtype = types_pb2.DataType.DT_FLOAT
+                feature_field = feature.float_list.value
+                request_feature_field = request_feature.float_val
+            elif feature.HasField("bytes_list"):
+                request_feature.dtype = types_pb2.DataType.DT_STRING
+                feature_field = feature.bytes_list.value
+                request_feature_field = request_feature.string_val
+            else:
+                print(feature, " not support type")
+            if feature_field is None or request_feature_field is None:
+                return
+            request_feature_field.extend(feature_field)
+            request_feature.tensor_shape.dim[0].size += len(feature_field)
+            target_row_splits[1].value.append(request_feature.tensor_shape.dim[0].size)
+        target_row_splits[0].value.append(len(target_row_splits[1].value) - 1)
+
+    def do_context_part_transform(self, example, count):
+        for feature_name in example.context.feature.keys():
+            if self._feature_name_mapping_slotid is None:
+                try:
+                    feature_slot = int(feature_name)
+                except ValueError:
+                    continue
+            else:
+                if feature_name not in self._feature_name_mapping_slotid:
+                    continue
+                feature_slot = self._feature_name_mapping_slotid[feature_name]
+
+            seq_example_feature = example.context.feature[feature_name]
+
+            if feature_slot in self._common_slotid_dict.keys():
+                if self._is_single_common and count != 0:
+                    continue
+
+                if count == 0 and self._is_single_common:
+                    common_input_tensor_add = self._dense_raw_tensor.commons.add()
+                    common_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        common_input_tensor_add
+                    )
+                elif count == 0 and not self._is_single_common:
+                    if self._common_slotid_dict[feature_slot] != "RaggedTensor":
+                        common_input_tensor_add = self._dense_raw_tensor.items.add()
+                    else:
+                        common_input_tensor_add = self._ragged_raw_tensor.items.add()
+                    common_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        common_input_tensor_add
+                    )
+
+                if self._common_slotid_dict[feature_slot] == "RaggedTensor":
+                    self.copy_ragged_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+                else:
+                    self.copy_dense_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+
+            elif feature_slot in self._item_slotid_dict.keys():
+                if count == 0:
+                    if self._item_slotid_dict[feature_slot] != "RaggedTensor":
+                        item_input_tensor_add = self._dense_raw_tensor.items.add()
+                    else:
+                        item_input_tensor_add = self._ragged_raw_tensor.items.add()
+                    item_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        item_input_tensor_add
+                    )
+
+                if self._item_slotid_dict[feature_slot] == "RaggedTensor":
+                    self.copy_ragged_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+                else:
+                    self.copy_dense_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+
+    def do_feature_lists_part_transform(self, example, count):
+        for feature_name in example.feature_lists.feature_list.keys():
+            if self._feature_name_mapping_slotid is None:
+                try:
+                    feature_slot = int(feature_name)
+                except ValueError:
+                    continue
+            else:
+                if feature_name not in self._feature_name_mapping_slotid:
+                    continue
+                feature_slot = self._feature_name_mapping_slotid[feature_name]
+
+            seq_example_feature = example.feature_lists.feature_list[feature_name]
+
+            if feature_slot in self._common_slotid_dict.keys():
+                if self._is_single_common and count != 0:
+                    continue
+
+                if count == 0 and self._is_single_common:
+                    common_input_tensor_add = self._dense_raw_tensor.commons.add()
+                    common_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        common_input_tensor_add
+                    )
+                elif count == 0 and not self._is_single_common:
+                    if self._common_slotid_dict[feature_slot] != "RaggedTensor":
+                        common_input_tensor_add = self._dense_raw_tensor.items.add()
+                    else:
+                        common_input_tensor_add = self._ragged_raw_tensor.items.add()
+                    common_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        common_input_tensor_add
+                    )
+
+                if self._common_slotid_dict[feature_slot] == "RaggedTensor":
+                    self.copy_ragged_feature_list_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+                else:
+                    self.copy_dense_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+
+            elif feature_slot in self._item_slotid_dict.keys():
+                if count == 0:
+                    if self._item_slotid_dict[feature_slot] != "RaggedTensor":
+                        item_input_tensor_add = self._dense_raw_tensor.items.add()
+                    else:
+                        item_input_tensor_add = self._ragged_raw_tensor.items.add()
+                    item_input_tensor_add.slot_id = feature_slot
+                    self._slotid_mapping_req_input_tensor[feature_slot] = (
+                        item_input_tensor_add
+                    )
+
+                if self._item_slotid_dict[feature_slot] == "RaggedTensor":
+                    self.copy_ragged_feature_list_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+                else:
+                    self.copy_dense_feature_to_request_feature(
+                        seq_example_feature, feature_slot
+                    )
+
+    def do_request(self, batch_size, total_count, model_name, out_file):
+        self.parse_feature_spec_file()
+        self.parse_tensor_stream_file()
+        count = 0
+        for example in iter_sequence_examples(
+            self._tfr_file, repeat=10, take_count=total_count
+        ):
+            self.do_context_part_transform(example, count)
+            self.do_feature_lists_part_transform(example, count)
+            count += 1
+
+            if count == batch_size:
+                self._request_pb.header.model_name = model_name
+
+                model_input_feature = self._request_pb.model_input_features.add()
+                model_input_feature.feature_type = (
+                    model_input_feature_pb2.FeatureType.FT_RAW_TENSOR_FEATURE
+                )
+                model_input_feature.feature_content = (
+                    self._dense_raw_tensor.SerializeToString()
+                )
+                model_input_feature = self._request_pb.model_input_features.add()
+                model_input_feature.feature_type = (
+                    model_input_feature_pb2.FeatureType.FT_RAW_TENSOR_FEATURE
+                )
+                model_input_feature.feature_content = (
+                    self._ragged_raw_tensor.SerializeToString()
+                )
+
+                if self._press_json:
+                    from google.protobuf import json_format
+                    with open(self._press_json, "a+") as f:
+                        f.write(
+                            json_format.MessageToJson(self._request_pb, True, True)
+                            + "\n"
+                        )
+                start_time = time.time()
+                succ, response = self._request_sender.send_reqv1(self._request_pb)
+                end_time = time.time()
+                print(f"exec time: {end_time - start_time} seconds")
+                if succ:
+                    self.print_result(response, out_file)
+                else:
+                    print("send_one_request fail", response)
+                self.clear_for_next_batch()
+                count = 0
+
+    def print_result(self, response, out_file):
+        output_tensor_names = []
+        for output in response.output:
+            output_tensor_names.append(output.name)
+
+        real_output_tensor_name_path = os.path.join(
+            OUTPUT_DIR, "real_output_tensor_name.json"
+        )
+        with open(real_output_tensor_name_path, "w", encoding="utf-8") as f:
+            json.dump(output_tensor_names, f)
+
+        for output in response.output:
+            name = out_file + "_" + output.name
+            directory = os.path.dirname(name)
+            if directory and not os.path.exists(directory):
+                os.makedirs(directory)
+            with open(name, "a") as f:
+                for val in output.tensor.float_val:
+                    print(val, file=f)
+
+
+# ---------------------------------------------------------------------------
+# pbtxt 解析 + 分数提取（内联自 ctr-regression-test/utils/）
+# ---------------------------------------------------------------------------
+
+def parse_pbtxt(file_path):
+    """解析 local_scores_tensor.pbtxt 为 dict（MessageToDict camelCase）。
+
+    对齐 ctr-regression-test/utils/format_transformer.py 的 parse_pbtxt。
+    """
+    predict_result = predict_result_pb2.PredictResult()
+    with open(file_path, "r") as f:
+        text_format.Parse(f.read(), predict_result)
+    return MessageToDict(predict_result)
+
+
+def extract_local_scores_tensor_name(local_scores_dict):
+    return list(local_scores_dict["predictResult"].keys())
+
+
+def extract_local_scores_float_val(local_scores_dict, target_tensor_names):
+    def extract_float_val_from_value(value):
+        return value["tensorProto"]["floatVal"]
+
+    ret_dict = {}
+    predictor_result = local_scores_dict["predictResult"]
+    for key, value in predictor_result.items():
+        if key in target_tensor_names:
+            ret_dict[key] = extract_float_val_from_value(value)
+    return ret_dict
+
+
+def extract_real_scores_float_val(intersection_list):
+    """从 OUTPUT_DIR 下的 rt_{name} 文件读取实际响应分数。"""
+    real_score_dict = {}
+    for name in intersection_list:
+        path = os.path.join(OUTPUT_DIR, "rt_" + name)
+        floats = []
+        with open(path) as f:
+            for line in f:
+                cleaned = line.strip()
+                if cleaned:
+                    floats.append(float(cleaned))
+        real_score_dict[name] = floats
+    return real_score_dict
+
+
+def read_list_from_json(path):
+    with open(path, "r") as f:
+        return json.load(f)
+
+
+def get_list_intersection(left_list, right_list):
+    return list(set(left_list) & set(right_list))
+
+
+# ---------------------------------------------------------------------------
+# 分数 diff 对比（内联自 ctr-regression-test/utils/score_diff.py）
+# ---------------------------------------------------------------------------
+
+DIFF_BUCKETS = [
+    ("less_1e_6", 1e-6),
+    ("less_1e_5", 1e-5),
+    ("less_1e_4", 1e-4),
+    ("less_1e_3", 1e-3),
+    ("less_1e_2", 1e-2),
+    ("less_1e_1", 1e-1),
+]
+
+
+def check_score(local_scores, real_scores, output_tensor_names):
+    name2diff = {}
+    for output_tensor_name in output_tensor_names:
+        target_local_scores = local_scores[output_tensor_name]
+        target_real_scores = real_scores[output_tensor_name]
+        if len(target_local_scores) != len(target_real_scores):
+            raise ValueError(
+                f"Score length mismatch for {output_tensor_name}: "
+                f"local={len(target_local_scores)}, real={len(target_real_scores)}"
+            )
+
+        bucket_counts = {name: 0 for name, _ in DIFF_BUCKETS}
+        bucket_counts["less_1e_0"] = 0
+        count = 0
+
+        for i in range(len(target_local_scores)):
+            a = target_local_scores[i]
+            b = target_real_scores[i]
+            count += 1
+            diff = abs(a - b)
+
+            placed = False
+            for bucket_name, threshold in DIFF_BUCKETS:
+                if diff < threshold:
+                    bucket_counts[bucket_name] += 1
+                    placed = True
+                    break
+            if not placed:
+                bucket_counts["less_1e_0"] += 1
+
+        name2diff[output_tensor_name] = {
+            bucket_name: bucket_count / count * 100
+            for bucket_name, bucket_count in bucket_counts.items()
+        }
+
+    return name2diff
+
+
+def is_accept_diff(name2diff):
+    reject_buckets = [
+        "less_1e_5", "less_1e_4", "less_1e_3",
+        "less_1e_2", "less_1e_1", "less_1e_0",
+    ]
+    for value in name2diff.values():
+        for bucket in reject_buckets:
+            if value.get(bucket, 0) > 0:
+                return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# 精度测试
+# ---------------------------------------------------------------------------
+
+def run_acc_test():
+    model_path = __MODEL_PATH__
+    model_id = __MODEL_ID__
+    ip = __HOST_ADDR__
+    port = __PORT__
+    count = __REQUEST_COUNT__
+    batch = __BATCH_SIZE__
+
+    version_dir, tf_models_dir = resolve_data_paths(model_path)
+    tfr_path = os.path.join(tf_models_dir,
+        'assets.extra/tf_serving_warmup_requests.tfr')
+    tensor_stream_path = os.path.join(tf_models_dir,
+        'tensor_stream.conf')
+    local_scores_path = os.path.join(tf_models_dir,
+        'assets.extra/local_scores_tensor.pbtxt')
+    feature_spec_path = os.path.join(version_dir,
+        'feature_spec.json')
+
+    out_file = os.path.join(OUTPUT_DIR, 'rt')
+
+    client = SequenceExampleClient(
+        ip=ip, port=port,
+        tfr_file=tfr_path,
+        tensor_stream_file_path=tensor_stream_path,
+        feature_spec_file_path=feature_spec_path,
+        is_single_common=True,
+        press_json='',
+    )
+    client.do_request(
+        batch_size=batch, total_count=count,
+        model_name=model_id, out_file=out_file,
+    )
+
+    local_scores_dict = parse_pbtxt(local_scores_path)
+    local_tensor_names = extract_local_scores_tensor_name(local_scores_dict)
+    real_tensor_name_path = os.path.join(OUTPUT_DIR, 'real_output_tensor_name.json')
+    real_tensor_names = read_list_from_json(real_tensor_name_path)
+    intersection = get_list_intersection(local_tensor_names, real_tensor_names)
+    local_scores = extract_local_scores_float_val(local_scores_dict, intersection)
+    real_scores = extract_real_scores_float_val(intersection)
+    name2diff = check_score(local_scores, real_scores, intersection)
+    accept = is_accept_diff(name2diff)
+
+    result = {
+        'accept_diff': accept,
+        'name2diff': name2diff,
+    }
+    acc_result_path = os.path.join(OUTPUT_DIR, 'ctr_acc_result.json')
+    with open(acc_result_path, 'w') as f:
+        json.dump(result, f, indent=2)
+    print(f'CTR acc result: accept_diff={accept}')
+    print(json.dumps(name2diff, indent=2))
+    return accept
+
+
+# ---------------------------------------------------------------------------
+# 性能测试
+# ---------------------------------------------------------------------------
+
+def run_perf_test():
+    model_path = __MODEL_PATH__
+    model_id = __MODEL_ID__
+    ip = __HOST_ADDR__
+    port = __PORT__
+    count = __PERF_REQUEST_COUNT__
+    batch = __PERF_BATCH_SIZE__
+
+    version_dir, tf_models_dir = resolve_data_paths(model_path)
+    tfr_path = os.path.join(tf_models_dir,
+        'assets.extra/tf_serving_warmup_requests.tfr')
+    tensor_stream_path = os.path.join(tf_models_dir,
+        'tensor_stream.conf')
+    feature_spec_path = os.path.join(version_dir,
+        'feature_spec.json')
+
+    out_file = os.path.join(OUTPUT_DIR, 'rt_perf')
+
+    start_time = time.time()
+    client = SequenceExampleClient(
+        ip=ip, port=port,
+        tfr_file=tfr_path,
+        tensor_stream_file_path=tensor_stream_path,
+        feature_spec_file_path=feature_spec_path,
+        is_single_common=True,
+        press_json='',
+    )
+    client.do_request(
+        batch_size=batch, total_count=count,
+        model_name=model_id, out_file=out_file,
+    )
+    elapsed = time.time() - start_time
+
+    qps = count / elapsed if elapsed > 0 else 0
+    avg_latency_ms = (elapsed / count) * 1000 if count > 0 else 0
+    result = {
+        'total_requests': count,
+        'elapsed_seconds': elapsed,
+        'qps': qps,
+        'avg_latency_ms': avg_latency_ms,
+    }
+    perf_result_path = os.path.join(OUTPUT_DIR, 'ctr_perf_result.json')
+    with open(perf_result_path, 'w') as f:
+        json.dump(result, f, indent=2)
+    print(f'CTR perf result: qps={qps:.2f}, avg_latency={avg_latency_ms:.2f}ms')
+    return result
+
+
+if __name__ == '__main__':
+__MAIN_BODY__
