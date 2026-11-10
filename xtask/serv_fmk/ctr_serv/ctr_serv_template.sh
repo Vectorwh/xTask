@@ -37,7 +37,6 @@ elements=("./logs" "./jsf" "./ducc_data")
 for element in "${elements[@]}"; do
   if [ -d "$element" ]; then
     rm -rf "$element"
-    mkdir "$element"
   elif [ -f "$element" ]; then
     rm -rf "$element"
   fi
@@ -46,6 +45,8 @@ core=./core*
 if [ -f $core ]; then
     rm -f core.*
 fi
+# 确保运行时目录存在（首次运行时 ./logs 等不存在，nohup 日志重定向会失败）
+mkdir -p ./logs ./jsf ./ducc_data
 
 # 2. 生成 conf 配置文件（内容抄自 ctr-regression-test conf 目录）
 mkdir -p ./conf

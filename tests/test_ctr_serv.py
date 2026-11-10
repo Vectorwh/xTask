@@ -309,6 +309,28 @@ class GenerateCtrScriptTests(unittest.TestCase):
             # 立即退出检查（kill -0 探测进程存活）
             self.assertIn('kill -0 "${PREDICTOR_PID}"', content)
 
+    def test_runtime_dirs_always_created(self):
+        """运行时目录（logs/jsf/ducc_data）首次运行时也必须创建。
+
+        清理循环只在目录已存在时清理，首次运行时 ./logs 不存在，
+        nohup 日志重定向会失败（No such file or directory）。
+        mkdir -p 保证目录总是存在。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # mkdir -p 无条件创建运行时目录
+            self.assertIn(
+                "mkdir -p ./logs ./jsf ./ducc_data", content
+            )
+
     def test_dict_conf_model_path_auto_detection(self):
         """dict.conf 模型路径自动探测：优先 {MODEL_PATH}/{MODEL_ID}。"""
         with tempfile.TemporaryDirectory() as tmp:
