@@ -391,6 +391,23 @@ class ContainerConfigBuilder:
             environment["no_proxy"] = ",".join(sorted(_merged_np))
             environment["NO_PROXY"] = environment["no_proxy"]
         
+        # CTR 引擎：根据 hardware_type 推断 GPU 挂载
+        # gpu → --gpus all（NVIDIA）；npu/cpu → 不传 --gpus（保留 Ascend 设备挂载）
+        _gpus = task_config.get("gpus", engine_config.get("gpus")) or None
+        if engine_config.get("engine_type") == "ctr":
+            from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+                resolve_hardware_type,
+            )
+
+            _hw_type = resolve_hardware_type(task_config)
+            if _hw_type != "gpu":
+                _gpus = None
+                logging.info(
+                    "CTR engine: hardware_type=%s, GPU --gpus disabled "
+                    "(NPU/CPU mode keeps Ascend device mounts)",
+                    _hw_type,
+                )
+
         # 构建容器配置
         container_config = ContainerConfig(
             image_home=container_home,
@@ -407,7 +424,7 @@ class ContainerConfigBuilder:
             network_mode=engine_config.get("network_mode", "host"),
             ipc_mode=task_config.get("ipc_mode", engine_config.get("ipc_mode")),
             shm_size=task_config.get("shm_size", engine_config.get("shm_size")),
-            gpus=task_config.get("gpus", engine_config.get("gpus")) or None,
+            gpus=_gpus,
             security_opt=engine_config.get("security_opt"),
             privileged=engine_config.get("privileged", True),
             auto_remove=engine_config.get("auto_remove", False),

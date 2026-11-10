@@ -82,7 +82,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 
 | 函数 | 职责 |
 | --- | --- |
-| `generate_ctr_compile_command` | 生成容器内编译命令：SSH 凭据复制 → gitconfig → GIT_SSH_COMMAND → safe.directory → `./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}`；产物已存在且未开 force_compile 时跳过 |
+| `generate_ctr_compile_command` | 生成容器内编译命令：SSH 凭据复制 → gitconfig → GIT_SSH_COMMAND → safe.directory → `./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}`（`gpu_flag`：gpu=1，npu/cpu=0）；产物已存在且未开 force_compile 时跳过 |
 | `generate_ctr_compile_background_command` | 后台编译版本：输出重定向到 `/tmp/ctr_compile.log`，退出码写入 `/tmp/ctr_compile.exit_code` |
 | `wait_ctr_compile` | 轮询退出码文件，每 30 秒打印日志尾部；超时后 pkill 终止编译进程 |
 | `generate_ctr_script` | 从 `ctr_serv_template.sh` 生成启动脚本：占位符替换 + serving_extensiable_param sed 注入 |
@@ -103,11 +103,11 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
    - `jsf-consumer.xml`：JSF 日志和注册中心配置
 4. **扩展参数注入**：`serving_extensiable_param` 通过 sed 原地更新或追加到 gflags 文件
 5. **模型注册 dict.conf**：自动探测模型数据目录（4 级回退逻辑），写入 `{"id", "path", "update_interval": -1}` JSON 数组 + md5 校验文件
-6. **环境设置**：GPU 模式导出 `LD_LIBRARY_PATH`（CUDA 12.8 + TensorRT 11.2.1.2）和 `CUDA_VISIBLE_DEVICES`
+6. **环境设置**：按 `hardware_type` 分支——GPU 导出 `LD_LIBRARY_PATH`（CUDA 12.8 + TensorRT 11.2.1.2）和 `CUDA_VISIBLE_DEVICES`；NPU source Ascend toolkit 并设置 `ASCEND_RT_VISIBLE_DEVICES`；CPU 无设备环境变量
 7. **后台启动**：`nohup` 启动二进制，PID 写入 `./logs/9n_predictor_server.pid`，sleep 2 后检查进程是否立即退出
 
-模板占位符：`{PORT}`、`{MODEL_PATH}`、`{MODEL_ID}`、`{CTR_HOME}`、`{GPU_MODE}`、
-`{GPU_MODEL_GFLAG}`、`{VISIBLE_DEVICES}`、`{PREDICTOR_BINS_PATH}`、`$CTR_EXTENSIABLE_GFLAGS`。
+模板占位符：`{PORT}`、`{MODEL_PATH}`、`{MODEL_ID}`、`{CTR_HOME}`、`{HARDWARE_TYPE}`、
+`{GPU_MODEL_GFLAG}`、`{ENABLE_GE_INFER_ENGINE}`、`{VISIBLE_DEVICES}`、`{PREDICTOR_BINS_PATH}`、`$CTR_EXTENSIABLE_GFLAGS`。
 
 ### 4.3 scheduler.py CTR 分发
 

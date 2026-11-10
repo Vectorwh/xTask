@@ -158,8 +158,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 --gpu_model={GPU_MODEL_GFLAG}
 
-# NPU推理需要打开
-# --enable_replace_xla_infer_engine_to_ge_infer_engine=true
+# NPU推理需要打开（hardware_type=npu 时自动启用）
+--enable_replace_xla_infer_engine_to_ge_infer_engine={ENABLE_GE_INFER_ENGINE}
 --op_precision_mode_ini_file=./conf/implmode.ini
 --fusion_switch_file=./conf/fusionSwitch.cfg
 --ai_core_num=8|16
@@ -234,14 +234,23 @@ EOF
 # 5. 生成 dict.conf 的 md5 校验文件
 md5sum ./conf/dict.conf > "${DICT_CONF_STATUS_FILE}"
 
-# 6. 设置运行环境（GPU 模式）
-# LD_LIBRARY_PATH 对齐 cuda12.8 镜像:
+# 6. 设置运行环境（按硬件类型 hardware_type）
+# GPU: LD_LIBRARY_PATH 对齐 cuda12.8 镜像:
 #   /usr/local/cuda/lib64      -> CUDA 12.8 运行时库
 #   /usr/local/TensorRT/lib    -> TensorRT 11.2.1.2 运行时库
 #   ${LD_LIBRARY_PATH}         -> 保留镜像 ENV 已设置的 gcc/torch/cudnn 路径
-if [ "{GPU_MODE}" = "true" ]; then
+# NPU: source Ascend toolkit 环境变量（CANN 运行时库）
+# CPU: 无设备相关环境变量
+if [ "{HARDWARE_TYPE}" = "gpu" ]; then
     export LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/local/TensorRT/lib:/usr/lib64:${LD_LIBRARY_PATH}"
     export CUDA_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
+elif [ "{HARDWARE_TYPE}" = "npu" ]; then
+    if [ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ]; then
+        source /usr/local/Ascend/ascend-toolkit/set_env.sh
+    else
+        echo "WARNING: Ascend toolkit not found at /usr/local/Ascend/ascend-toolkit/set_env.sh"
+    fi
+    export ASCEND_RT_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
 fi
 
 # 7. 启动 9n_predictor_server（后台运行，对齐 xllm 模板启动模式）

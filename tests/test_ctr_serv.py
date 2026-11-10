@@ -68,30 +68,96 @@ class UpdateDictConfTests(unittest.TestCase):
             self.assertEqual(len(parts[0]), 32)
 
 
+class ResolveHardwareTypeTests(unittest.TestCase):
+    """resolve_hardware_type 单元测试。"""
+
+    def test_explicit_hardware_type(self):
+        self.assertEqual(ctr.resolve_hardware_type({"hardware_type": "gpu"}), "gpu")
+        self.assertEqual(ctr.resolve_hardware_type({"hardware_type": "npu"}), "npu")
+        self.assertEqual(ctr.resolve_hardware_type({"hardware_type": "cpu"}), "cpu")
+
+    def test_hardware_type_case_insensitive(self):
+        self.assertEqual(ctr.resolve_hardware_type({"hardware_type": "GPU"}), "gpu")
+        self.assertEqual(ctr.resolve_hardware_type({"hardware_type": " NPU "}), "npu")
+
+    def test_gpu_mode_true_maps_to_gpu(self):
+        self.assertEqual(ctr.resolve_hardware_type({"gpu_mode": True}), "gpu")
+
+    def test_gpu_mode_false_maps_to_cpu(self):
+        self.assertEqual(ctr.resolve_hardware_type({"gpu_mode": False}), "cpu")
+
+    def test_hardware_type_takes_precedence(self):
+        self.assertEqual(
+            ctr.resolve_hardware_type({"hardware_type": "npu", "gpu_mode": True}),
+            "npu",
+        )
+
+    def test_default_is_gpu(self):
+        self.assertEqual(ctr.resolve_hardware_type({}), "gpu")
+
+    def test_defaults_from_config(self):
+        defaults = {"hardware_type": "cpu"}
+        self.assertEqual(ctr.resolve_hardware_type({}, defaults), "cpu")
+
+    def test_gpu_mode_in_defaults_backward_compat(self):
+        defaults = {"gpu_mode": False}
+        self.assertEqual(ctr.resolve_hardware_type({}, defaults), "cpu")
+
+    def test_invalid_hardware_type_raises(self):
+        with self.assertRaises(ValueError):
+            ctr.resolve_hardware_type({"hardware_type": "tpu"})
+
+
 class BuildScriptParamsTests(unittest.TestCase):
-    def test_gpu_mode_defaults(self):
-        config = {"gpu_mode": True, "port": 9010}
+    def test_gpu_defaults(self):
+        config = {"hardware_type": "gpu", "port": 9010}
         params = ctr._build_script_params(config)
         self.assertEqual(params["PORT"], 9010)
-        self.assertEqual(params["GPU_MODE"], "true")
+        self.assertEqual(params["HARDWARE_TYPE"], "gpu")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "True")
+        self.assertEqual(params["ENABLE_GE_INFER_ENGINE"], "false")
         self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
         self.assertEqual(params["VISIBLE_DEVICES"], "0")
 
     def test_cpu_mode(self):
-        config = {"gpu_mode": False}
+        config = {"hardware_type": "cpu"}
         params = ctr._build_script_params(config)
-        self.assertEqual(params["GPU_MODE"], "false")
+        self.assertEqual(params["HARDWARE_TYPE"], "cpu")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
+        self.assertEqual(params["ENABLE_GE_INFER_ENGINE"], "false")
         self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
 
+    def test_npu_mode(self):
+        config = {"hardware_type": "npu"}
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["HARDWARE_TYPE"], "npu")
+        self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
+        self.assertEqual(params["ENABLE_GE_INFER_ENGINE"], "true")
+
+    def test_gpu_mode_backward_compat(self):
+        """gpu_mode 布尔值向后兼容：true→gpu，false→cpu。"""
+        params = ctr._build_script_params({"gpu_mode": True})
+        self.assertEqual(params["HARDWARE_TYPE"], "gpu")
+        self.assertEqual(params["GPU_MODEL_GFLAG"], "True")
+
+        params = ctr._build_script_params({"gpu_mode": False})
+        self.assertEqual(params["HARDWARE_TYPE"], "cpu")
+        self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
+
+    def test_hardware_type_takes_precedence_over_gpu_mode(self):
+        """hardware_type 优先级高于 gpu_mode。"""
+        params = ctr._build_script_params(
+            {"hardware_type": "npu", "gpu_mode": True}
+        )
+        self.assertEqual(params["HARDWARE_TYPE"], "npu")
+
     def test_device_ids_from_string(self):
-        config = {"gpu_mode": True, "device_ids": "0,1,2"}
+        config = {"hardware_type": "gpu", "device_ids": "0,1,2"}
         params = ctr._build_script_params(config)
         self.assertEqual(params["VISIBLE_DEVICES"], "0,1,2")
 
     def test_device_ids_from_list(self):
-        config = {"gpu_mode": True, "device_ids": [3, 5]}
+        config = {"hardware_type": "gpu", "device_ids": [3, 5]}
         params = ctr._build_script_params(config)
         self.assertEqual(params["VISIBLE_DEVICES"], "3,5")
 
@@ -99,7 +165,7 @@ class BuildScriptParamsTests(unittest.TestCase):
 class GenerateCtrScriptTests(unittest.TestCase):
     def _task_config(self, **overrides):
         config = {
-            "gpu_mode": True,
+            "hardware_type": "gpu",
             "port": 9010,
             "model_path": "/mnt/models/ctr",
             "served_model_name": "ctr-model",
@@ -124,13 +190,19 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertTrue(script.exists())
             content = script.read_text(encoding="utf-8")
             self.assertNotIn("{PORT}", content)
-            self.assertNotIn("{GPU_MODE}", content)
+            self.assertNotIn("{HARDWARE_TYPE}", content)
             self.assertNotIn("{GPU_MODEL_GFLAG}", content)
+            self.assertNotIn("{ENABLE_GE_INFER_ENGINE}", content)
             self.assertIn("9010", content)
             self.assertIn("ctr-model", content)
             self.assertIn("/mnt/models/ctr", content)
             # gflags 值对齐 ctr-regression-test 格式（大写首字母）
             self.assertIn("--gpu_model=True", content)
+            # NPU 推理引擎切换默认关闭（GPU 模式）
+            self.assertIn(
+                "--enable_replace_xla_infer_engine_to_ge_infer_engine=false",
+                content,
+            )
             # LD_LIBRARY_PATH 对齐 cuda12.8 镜像 symlink 路径
             self.assertIn("/usr/local/cuda/lib64", content)
             self.assertIn("/usr/local/TensorRT/lib", content)
@@ -446,10 +518,14 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # heredoc 生成 gflags，端口和 GPU 模式直接写入
+            # heredoc 生成 gflags，端口和硬件模式直接写入
             self.assertIn("cat > \"${GFLAG_FILE}\" << 'GFLAGS_EOF'", content)
             self.assertIn("-port=9010", content)
             self.assertIn("--gpu_model=True", content)
+            self.assertIn(
+                "--enable_replace_xla_infer_engine_to_ge_infer_engine=false",
+                content,
+            )
             # 无扩展参数时不生成 sed 命令
             self.assertNotIn("sed -i", content)
 
@@ -494,9 +570,66 @@ class GenerateCtrScriptTests(unittest.TestCase):
             # 日志目录使用当前目录 ./logs（非生产 /export/Logs）
             self.assertIn("-log_dir=./logs", content)
             self.assertIn("-num_threads=16", content)
-            # NPU 配置段
+            # NPU 配置段（精度模式/算子融合/ai_core，NPU 推理引擎切换由
+            # hardware_type 决定：GPU 时 false，NPU 时 true）
             self.assertIn("--op_precision_mode_ini_file", content)
             self.assertIn("--fusion_switch_file", content)
+            self.assertIn(
+                "--enable_replace_xla_infer_engine_to_ge_infer_engine=false",
+                content,
+            )
+
+    def test_npu_mode_script(self):
+        """NPU 模式：gflags 启用 GE 推理引擎，环境 source Ascend toolkit。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(
+                    self._task_config(hardware_type="npu"), tmp
+                )
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # NPU: gpu_model=False + GE 推理引擎启用
+            self.assertIn("--gpu_model=False", content)
+            self.assertIn(
+                "--enable_replace_xla_infer_engine_to_ge_infer_engine=true",
+                content,
+            )
+            # NPU 环境分支生效：if [ "npu" = "npu" ]
+            self.assertIn(
+                "/usr/local/Ascend/ascend-toolkit/set_env.sh", content
+            )
+            self.assertIn("ASCEND_RT_VISIBLE_DEVICES=\"0\"", content)
+            # GPU 分支条件不满足：if [ "npu" = "gpu" ]
+            self.assertIn('if [ "npu" = "gpu" ]', content)
+            self.assertIn('elif [ "npu" = "npu" ]', content)
+
+    def test_cpu_mode_script(self):
+        """CPU 模式：GPU/NPU 环境分支均不满足。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(
+                    self._task_config(hardware_type="cpu"), tmp
+                )
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("--gpu_model=False", content)
+            self.assertIn(
+                "--enable_replace_xla_infer_engine_to_ge_infer_engine=false",
+                content,
+            )
+            # CPU: GPU 和 NPU 分支条件均不满足
+            self.assertIn('if [ "cpu" = "gpu" ]', content)
+            self.assertIn('elif [ "cpu" = "npu" ]', content)
 
     def test_conf_files_generated_inline(self):
         """processor_set.conf、processor.conf、jsf-consumer.xml 内置生成。"""
@@ -541,7 +674,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
 
 class GenerateCtrServCommandsTests(unittest.TestCase):
     def test_returns_command_string(self):
-        task_config = {"gpu_mode": True, "port": 9010}
+        task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -664,8 +797,8 @@ class WaitCtrServStartTests(unittest.TestCase):
 class GenerateCtrCompileCommandTests(unittest.TestCase):
     """generate_ctr_compile_command 单元测试。"""
 
-    def test_gpu_mode_compile_command(self):
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+    def test_gpu_compile_command(self):
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         # GPU 构建: -g 1
         self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
         # safe.directory 使用 ctr_home 绝对路径
@@ -678,8 +811,8 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
             "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
         )
 
-    def test_cpu_mode_compile_command(self):
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": False})
+    def test_cpu_compile_command(self):
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "cpu"})
         # CPU 构建: -g 0
         self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
         # CPU 与 GPU 产物路径相同（-g 只影响编译参数，不影响输出路径）
@@ -687,9 +820,17 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
             "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
         )
 
+    def test_npu_compile_command(self):
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "npu"})
+        # NPU 构建: -g 0（与 CPU 相同，仅 gflags/环境变量不同）
+        self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
+        self.assertIn(
+            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
+        )
+
     def test_skip_check_when_binary_exists(self):
         """编译产物已存在且 force_compile=False 时包含跳过分支。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertIn("if [ -f '", cmd)
         self.assertIn("skipping compilation", cmd)
         # force_compile=False 时条件为 'false' != 'true'
@@ -698,19 +839,19 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
     def test_force_compile_overrides_skip(self):
         """force_compile=True 时条件不满足跳过分支。"""
         cmd = ctr.generate_ctr_compile_command(
-            {"gpu_mode": True, "force_compile": True}
+            {"hardware_type": "gpu", "force_compile": True}
         )
         self.assertIn("'true' != 'true'", cmd)
 
     def test_custom_compile_version_and_mode(self):
         cmd = ctr.generate_ctr_compile_command(
-            {"gpu_mode": True, "compile_version": "2.20", "compile_mode": "debug"}
+            {"hardware_type": "gpu", "compile_version": "2.20", "compile_mode": "debug"}
         )
         self.assertIn("./compile.sh -v 2.20 -g 1 -n 0 -m debug", cmd)
 
     def test_ctr_home_from_task_config(self):
         cmd = ctr.generate_ctr_compile_command(
-            {"gpu_mode": True, "ctr_home": "/opt/9n-predictor"}
+            {"hardware_type": "gpu", "ctr_home": "/opt/9n-predictor"}
         )
         self.assertIn("cd /opt/9n-predictor", cmd)
         self.assertIn(
@@ -720,12 +861,12 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
 
     def test_no_dollar_pwd_in_command(self):
         """命令中不应出现 $(pwd)，避免被宿主机 shell 提前展开。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertNotIn("$(pwd)", cmd)
 
     def test_command_uses_single_quotes_inside(self):
         """内部条件判断使用单引号，避免与 exec_in_container 的外层双引号冲突。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         # 路径用单引号包裹
         self.assertIn(
             "'/workspace/9n-predictor/output/bin/9n_predictor_server'", cmd
@@ -733,7 +874,7 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
 
     def test_ssh_copy_step_present(self):
         """编译命令包含 SSH 凭据复制步骤（解决 bazel git fetch 失败）。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
         self.assertIn("cp -a /mnt/host-ssh/. /root/.ssh/", cmd)
         self.assertIn("chown -R root:root /root/.ssh", cmd)
@@ -741,41 +882,41 @@ class GenerateCtrCompileCommandTests(unittest.TestCase):
 
     def test_ssh_copy_uses_if_guard(self):
         """/mnt/host-ssh 不存在时跳过复制（if 守卫，不中断编译链）。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         # if ... fi 结构完整
         self.assertIn("if [ -d /mnt/host-ssh ]; then", cmd)
         self.assertIn("find /root/.ssh -type f -exec chmod 600 {} +; fi", cmd)
 
     def test_gitconfig_copy_step_present(self):
         """编译命令包含 gitconfig 复制步骤。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertIn("if [ -f /mnt/host-gitconfig ]", cmd)
         self.assertIn("cp /mnt/host-gitconfig /root/.gitconfig", cmd)
 
     def test_ssh_setup_before_compile(self):
         """SSH 复制在 compile.sh 之前执行（; 分隔不阻断，&& 保证编译依赖）。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         ssh_pos = cmd.index("if [ -d /mnt/host-ssh ]")
         compile_pos = cmd.index("./compile.sh")
         self.assertLess(ssh_pos, compile_pos)
 
     def test_git_ssh_command_bypasses_host_key_verification(self):
         """GIT_SSH_COMMAND 设置 StrictHostKeyChecking=no 绕过主机密钥验证。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertIn("export GIT_SSH_COMMAND=", cmd)
         self.assertIn("StrictHostKeyChecking=no", cmd)
         self.assertIn("UserKnownHostsFile=/dev/null", cmd)
 
     def test_git_ssh_command_before_compile(self):
         """GIT_SSH_COMMAND 在 compile.sh 之前 export（同一 shell 会话生效）。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         git_ssh_pos = cmd.index("export GIT_SSH_COMMAND=")
         compile_pos = cmd.index("./compile.sh")
         self.assertLess(git_ssh_pos, compile_pos)
 
     def test_git_ssh_command_uses_single_quotes(self):
         """GIT_SSH_COMMAND 值用单引号包裹（避免与外层双引号冲突）。"""
-        cmd = ctr.generate_ctr_compile_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
         self.assertIn(
             "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'",
             cmd,
@@ -787,36 +928,36 @@ class GenerateCtrCompileBackgroundCommandTests(unittest.TestCase):
 
     def test_command_writes_exit_code_file(self):
         """后台命令完成后写退出码到 /tmp/ctr_compile.exit_code。"""
-        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
         self.assertIn("rm -f /tmp/ctr_compile.exit_code", cmd)
         self.assertIn("echo \\$? > /tmp/ctr_compile.exit_code", cmd)
 
     def test_command_redirects_output_to_log(self):
         """编译输出重定向到 /tmp/ctr_compile.log。"""
-        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
         self.assertIn("> /tmp/ctr_compile.log 2>&1", cmd)
 
     def test_command_contains_inner_compile_logic(self):
         """后台命令包含完整的编译逻辑（SSH 复制/compile.sh 等）。"""
-        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
         self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
         self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
         self.assertIn("export GIT_SSH_COMMAND=", cmd)
 
     def test_dollar_question_mark_escaped(self):
         """$? 转义为 \\$?，避免被宿主机 shell 提前展开。"""
-        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
         self.assertIn("\\$?", cmd)
         self.assertNotIn("echo $?", cmd)
 
     def test_skip_check_preserved_in_background(self):
         """产物已存在时的跳过逻辑保留在后台命令中。"""
-        cmd = ctr.generate_ctr_compile_background_command({"gpu_mode": True})
+        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
         self.assertIn("skipping compilation", cmd)
 
     def test_force_compile_preserved_in_background(self):
         cmd = ctr.generate_ctr_compile_background_command(
-            {"gpu_mode": True, "force_compile": True}
+            {"hardware_type": "gpu", "force_compile": True}
         )
         self.assertIn("'true' != 'true'", cmd)
 

@@ -49,7 +49,7 @@ engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models
 served_model_name: twin-cross-120g-model-v3-ol
 port: 8010                          # gRPC 服务端口
-gpu_mode: true                      # true=GPU(-g 1)，false=CPU(-g 0)
+hardware_type: gpu                  # gpu(-g 1) / npu(-g 0+GE引擎) / cpu(-g 0)
 device_ids: [0]                     # 可见 GPU 设备
 metrics: [acc, perf]                # 跑精度 + 性能
 serving_wait_time: 10
@@ -86,7 +86,7 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
 | `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
 | `port` | 否 | gRPC 服务端口，默认 9010（ctr_config.json `default_port`） |
-| `gpu_mode` | 否 | `true` = GPU 编译（`-g 1`），`false` = CPU 编译（`-g 0`），默认 true |
+| `hardware_type` | 否 | 硬件类型：`gpu` = GPU 编译（`-g 1`），`npu` = NPU 编译（`-g 0` + GE 推理引擎），`cpu` = CPU 编译（`-g 0`），默认 `gpu`。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
 | `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
@@ -152,7 +152,7 @@ serving_extensiable_param:
 | `default_port` | 9010 | 默认 gRPC 端口 |
 | `ctr_home` | `/workspace/9n-predictor` | 容器内仓库路径 |
 | `predictor_bins_path` | `output` | 编译产物目录 |
-| `gpu_mode` | true | 默认 GPU 模式 |
+| `hardware_type` | gpu | 默认硬件类型（gpu/npu/cpu） |
 | `gpus` | `all` | docker run --gpus |
 | `shm_size` | `8g` | docker run --shm-size |
 | `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt |

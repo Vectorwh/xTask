@@ -20,6 +20,48 @@ import requests
 CTR_COMPILE_LOG = "/tmp/ctr_compile.log"
 CTR_COMPILE_EXIT_CODE = "/tmp/ctr_compile.exit_code"
 
+# 支持的硬件类型
+CTR_HARDWARE_TYPES = ("gpu", "npu", "cpu")
+
+
+def resolve_hardware_type(config, defaults=None):
+    """解析硬件类型参数，向后兼容 gpu_mode 布尔值。
+
+    优先级：hardware_type > gpu_mode > 默认值
+    - hardware_type: "gpu" / "npu" / "cpu"
+    - gpu_mode: true → "gpu"，false → "cpu"（向后兼容旧配置）
+    - 默认: "gpu"
+
+    Args:
+        config: 任务配置（task_config）或引擎配置
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        str: "gpu" / "npu" / "cpu"
+
+    Raises:
+        ValueError: hardware_type 值不在支持列表中
+    """
+    defaults = defaults if defaults is not None else _load_ctr_config_defaults()
+    default_hw = str(defaults.get("hardware_type", "gpu")).lower()
+
+    hardware_type = config.get("hardware_type")
+    if hardware_type is not None:
+        hardware_type = str(hardware_type).lower().strip()
+        if hardware_type not in CTR_HARDWARE_TYPES:
+            raise ValueError(
+                f"Invalid hardware_type: {hardware_type!r}, "
+                f"must be one of {CTR_HARDWARE_TYPES}"
+            )
+        return hardware_type
+
+    # 向后兼容：gpu_mode 布尔值（true=GPU，false=CPU）
+    if "gpu_mode" in config or "gpu_mode" in defaults:
+        gpu_mode = bool(config.get("gpu_mode", defaults.get("gpu_mode", True)))
+        return "gpu" if gpu_mode else "cpu"
+
+    return default_hw
+
 
 def _read_gflag_file(file_path):
     """读取 gflags 文件，返回 (params dict, lines list)。
@@ -111,7 +153,7 @@ def _build_script_params(config):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
 
-    gpu_mode = bool(config.get("gpu_mode", defaults.get("gpu_mode", True)))
+    hardware_type = resolve_hardware_type(config, defaults)
     port = int(
         config.get("port")
         or defaults.get("default_port", 9010)
@@ -136,11 +178,13 @@ def _build_script_params(config):
         "MODEL_PATH": model_path,
         "MODEL_ID": served_model_name,
         "CTR_HOME": ctr_home,
-        # GPU_MODE: shell if 条件判断用（小写 true/false）
-        "GPU_MODE": "true" if gpu_mode else "false",
+        # HARDWARE_TYPE: shell 条件判断用（gpu/npu/cpu）
+        "HARDWARE_TYPE": hardware_type,
         # GPU_MODEL_GFLAG: gflags 文件值，对齐 ctr-regression-test 格式
         # （大写首字母 True/False，见 gflags: --gpu_model=True）
-        "GPU_MODEL_GFLAG": "True" if gpu_mode else "False",
+        "GPU_MODEL_GFLAG": "True" if hardware_type == "gpu" else "False",
+        # ENABLE_GE_INFER_ENGINE: NPU 推理引擎切换（npu=true，其余 false）
+        "ENABLE_GE_INFER_ENGINE": "true" if hardware_type == "npu" else "false",
         "VISIBLE_DEVICES": visible_devices,
         # 编译产物目录：{ctr_home}/output/ 下含 bin/9n_predictor_server
         # 和 conf/（无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定）
@@ -176,7 +220,7 @@ def generate_ctr_compile_command(config):
     """
     defaults = _load_ctr_config_defaults()
 
-    gpu_mode = bool(config.get("gpu_mode", defaults.get("gpu_mode", True)))
+    hardware_type = resolve_hardware_type(config, defaults)
     ctr_home = config.get(
         "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
     )
@@ -197,7 +241,7 @@ def generate_ctr_compile_command(config):
     # 编译产物：{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server
     # 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
     bin_file = f"{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server"
-    gpu_flag = 1 if gpu_mode else 0
+    gpu_flag = 1 if hardware_type == "gpu" else 0
 
     # SSH 凭据复制（对齐 9n-predictor run.sh 启动脚本）：
     # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
