@@ -167,12 +167,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
     def test_extensiable_param_dedup_with_heredoc(self):
         """扩展参数与 heredoc 基础配置重复时用 sed 原地更新，不盲目追加。
 
-        heredoc 已含 -num_threads=32 / --num_threads=20，扩展参数
-        num_threads=16 应生成 sed 更新命令而非 echo 追加，
-        避免生成重复行造成混淆。
+        生产模板 heredoc 已含 -num_threads=16 / --batch_size=100，
+        扩展参数 num_threads=8 / batch_size=50 应生成 sed 更新命令
+        而非 echo 追加，避免生成重复行造成混淆。
         """
         config = self._task_config(
-            serving_extensiable_param={"num_threads": 16, "batch_size": 100}
+            serving_extensiable_param={"num_threads": 8, "batch_size": 50}
         )
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -186,11 +186,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             # sed 原地更新（num_threads/batch_size 在 heredoc 中已存在）
             self.assertIn(
-                'sed -i -E "s|^-{1,2}num_threads=.*|--num_threads=16|"',
+                'sed -i -E "s|^-{1,2}num_threads=.*|--num_threads=8|"',
                 content,
             )
             self.assertIn(
-                'sed -i -E "s|^-{1,2}batch_size=.*|--batch_size=100|"',
+                'sed -i -E "s|^-{1,2}batch_size=.*|--batch_size=50|"',
                 content,
             )
 
@@ -428,8 +428,51 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("cat > \"${GFLAG_FILE}\" << 'GFLAGS_EOF'", content)
             self.assertIn("-port=9010", content)
             self.assertIn("--gpu_model=True", content)
-            # 不再有 sed 修改 gflags 的逻辑
+            # 无扩展参数时不生成 sed 命令
             self.assertNotIn("sed -i", content)
+
+    def test_gflags_heredoc_contains_production_config(self):
+        """gflags heredoc 对齐生产 pred-gp-golden-process-rank 配置。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # 生产关键参数（jsf/ducc/jimdb/ps/cuda_graph 等）
+            self.assertIn(
+                "-platform=pred-gp-golden-process-rank-cross-v3-ol-lf",
+                content,
+            )
+            self.assertIn(
+                "--jsf_alias=pred-gp-golden-process-rank-cross-v3-ol-lf",
+                content,
+            )
+            self.assertIn(
+                "-jsf_protocol_server_port=9010",
+                content,
+            )
+            self.assertIn("--enable_ucc=true", content)
+            self.assertIn(
+                "--ducc_application=jdos_pred-golden-process-rank", content
+            )
+            self.assertIn("--jimdb_space_id=15181", content)
+            self.assertIn("--ps_multi_model=true", content)
+            self.assertIn("--enable_cuda_graph=true", content)
+            self.assertIn("--batch_bucket=100", content)
+            self.assertIn(
+                "--business_domain=pred-golden-process-rank@pro", content
+            )
+            # 日志配置对齐生产
+            self.assertIn("-log_dir=/export/Logs", content)
+            self.assertIn("-num_threads=16", content)
+            # NPU 配置段
+            self.assertIn("--op_precision_mode_ini_file", content)
+            self.assertIn("--fusion_switch_file", content)
 
     def test_conf_files_generated_inline(self):
         """processor_set.conf、processor.conf、jsf-consumer.xml 内置生成。"""

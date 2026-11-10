@@ -51,13 +51,17 @@ mkdir -p ./logs ./jsf ./ducc_data
 # 2. 生成 conf 配置文件（内容抄自 ctr-regression-test conf 目录）
 mkdir -p ./conf
 
-# 2.1 9n_predictor_server.gflags
+# 2.1 9n_predictor_server.gflags（对齐生产 pred-gp-golden-process-rank 配置）
 cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -port={PORT}
+-logtostderr=false
+-minloglevel=0
+-alsologtostderr=false
+-stderrthreshold=3
 -dict_conf=./conf/dict.conf
 -processor_conf=./conf/processor_set.conf
--num_threads=32
--log_dir=./logs
+-num_threads=16
+-log_dir=/export/Logs
 -logbufsecs=0
 -use_multi_inference=false
 -jsf_consumer_file=./conf/jsf-consumer.xml
@@ -67,67 +71,98 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -compass_writer=true
 -compass_null_sid=true
 -compass_writer_fix=true
--platform=predictor-shipin-test
+# 如需修改jsf别名请删除该分组,并在九数重新部署
+-platform=pred-gp-golden-process-rank-cross-v3-ol-lf
 -tf_warmup_data_nums=10
--batch_size=100
 -async_threads=4
 -max_slice_num=10
--extend_common_feature_support=false
--tf_inter_op_parallelism_threads=20
--tf_intra_op_parallelism_threads=20
+-tf_inter_op_parallelism_threads=12
+-tf_intra_op_parallelism_threads=12
 # jsf service
 -support_jsf_telnet=true
 -jsf_protocol_server_iface=com.jd.NineNService.Predictor
--jsf_protocol_server_alias=predictor-shipin-test
--jsf_protocol_server_port=8010
+-jsf_protocol_server_alias=pred-gp-golden-process-rank-cross-v3-ol-lf
+-jsf_protocol_server_port={PORT}
+--jsf_alias=pred-gp-golden-process-rank-cross-v3-ol-lf
+--server_cluster=lf
+--use_cluster_limiter=false
 # ducc config
---enable_ucc=false
---ducc_application=_DUCC_JDOS_APP_
---conf_ucc_readtoken=_DUCC_TOKEN_
---ducc_name_space=_DUCC_NAMESPACE_
---conf_ucc_config=_DUCC_CONFIG_
---ducc_profile=_DUCC_ENV_
+--enable_ucc=true
+--ducc_application=jdos_pred-golden-process-rank
+--conf_ucc_readtoken=69e7723d5051438fb441f5a7050d2374
+--ducc_name_space=xingyun_deploy_services
+--conf_ucc_config=pred-golden-process-rank
+--ducc_profile=prod
 --ducc_protocol=http
 --ducc_refresh_ms=50000
---conf_ucc_model_key=predictor_model_list
 
 # rate limiter config
---max_concurrency=16
---conf_ucc_limiter_key=predictor_rate_limit_qps
---default_ratelimit_qps=5000
---default_max_qps=1000
---default_permits_percentage=0.8
+--conf_ucc_ratelimit_key=predictor_rate_limit
+--conf_path=./conf
+--conf_ratelimit_file=ratelimit.json
+--permits_percentage=0.4
+--default_qps_benchmark=1000
+--undef_qps_benchmark=1000
+--update_interval=2
+
 
 -jdbg_enable_flag=false
 
---jsf_appid=1452321
---jsf_appname=jdos_predictor-gp-pay-page
+--jsf_appid=1509468
+--jsf_appname=jdos_pred-golden-process-rank
 
---ducc_application=jdos_predictor-gp-pay-page
---conf_ucc_readtoken=0783d2a5ba324e33a4da5aa732b7d40c
---ducc_name_space=gp_pay_page_9n_ctr
---conf_ucc_config=predictor_pay_page
---ducc_profile=prod
---batch_size=128
---batch_bucket=128
---num_threads=20
+--batch_size=100
+--max_concurrency=256
+--extend_common_feature_support=true
+--model_memory_cost_ratio=1.0
+--model_loading_parallel_max=1
 --async_threads=8
---tf_inter_op_parallelism_threads=20
---tf_intra_op_parallelism_threads=20
---max_concurrency=32
---tf_warmup_batchsize=20
---tf_warmup_data_nums=20
---extend_common_ragged_tensor=false
---model_memory_cost_ratio=1.5
---conf_ucc_ratelimit_key=predictor_rate_limit
 
--enable_multi_context=false
--enable_cuda_graph=true
--per_device_context_count=2
---per_device_stream_count=6
---trt_instance_num=16
+# batch_bucket表示gpu推理的分桶数，对于proxy分片场景，配置为单个片大小，对于4合1或item本地化部署，配置为最大打分数量和降级打分数量例如：1000,200
+--batch_bucket=100
+# 大部分模型开启cuda_graph会有性能提升，少部分模型可能无法开启或者开启后性能下降，需要根据预发测试结果配置
+--enable_cuda_graph=true
+# 机器数量少的情况下可以按照分片数量酌情提高，不建议超过16
+--per_device_stream_count=8
+
+#增加这一行，代表业务域，会和模型拼接到一起用于redis存储的key，这个业务域在vm和ps里都要设置，并且值要保持一致
+--business_domain=pred-golden-process-rank@pro
+
+# 这个默认可以配置false，现在没有ragged tensor需要复制的
+--extend_common_ragged_tensor=false
+# 必须是整图common优化的才能配置fasle
+--extend_common_feature_support=true
+
+# 增加jimdb配置，具体值请联系框架研发
+--jimdb_space_id=15181
+--jimdb_token=2855592146199021307
+--jimdb_cfs_url=cfs.jim.jd.local
+--ps_multi_model=true
+--enable_vvm=true
+
+--model_loading_parallel_max=1
+
+# 查询ps进行key去重
+--ps_unique_key=true
+# 查询ps超时时间，单位:毫秒
+--ps_timeout_ms=20
+# 查询ps并发线程数
+--ps_sub_threads_num=3
+
+# 异常值检测监控，开启后耗时会增长1ms
+--enable_check_abnormal_output=false
+
+--bvar_max_dump_multi_dimension_metric_number=102400
+--bvar_max_multi_dimension_metric_number=102400
 
 --gpu_model={GPU_MODEL_GFLAG}
+
+# NPU推理需要打开
+# --enable_replace_xla_infer_engine_to_ge_infer_engine=true
+--op_precision_mode_ini_file=./conf/implmode.ini
+--fusion_switch_file=./conf/fusionSwitch.cfg
+--ai_core_num=8|16
+
 GFLAGS_EOF
 
 # 2.2 processor_set.conf

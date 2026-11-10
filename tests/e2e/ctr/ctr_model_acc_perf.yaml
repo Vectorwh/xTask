@@ -18,64 +18,9 @@ benchmark:
     request_count: 1000             # 默认 1000
     batch_size: 1
     concurrency: 1                  # 并发数，默认 1
-# 生产配置对齐 pred-gp-golden-process-rank（追加到 gflags 末尾，后值覆盖前值）
+# 生产配置已内置在 ctr_serv_template.sh heredoc 中，
+# 此处仅覆盖测试特定参数（JSF 别名加 -test 后缀，避免注册到生产别名）
 serving_extensiable_param:
-  # 日志
-  logtostderr: false
-  minloglevel: 0
-  alsologtostderr: false
-  stderrthreshold: 3
-  num_threads: 16
-  log_dir: /export/Logs
-  # 平台 / JSF（别名加 -test 后缀，避免测试实例注册到生产别名）
   platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  tf_inter_op_parallelism_threads: 12
-  tf_intra_op_parallelism_threads: 12
   jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_protocol_server_port: 8010
   jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  server_cluster: lf
-  use_cluster_limiter: false
-  jsf_appid: 1509468
-  jsf_appname: jdos_pred-golden-process-rank
-  # ducc 配置
-  enable_ucc: true
-  ducc_application: jdos_pred-golden-process-rank
-  conf_ucc_readtoken: 69e7723d5051438fb441f5a7050d2374
-  ducc_name_space: xingyun_deploy_services
-  conf_ucc_config: pred-golden-process-rank
-  ducc_profile: prod
-  # rate limiter
-  conf_ucc_ratelimit_key: predictor_rate_limit
-  conf_path: ./conf
-  conf_ratelimit_file: ratelimit.json
-  permits_percentage: 0.4
-  default_qps_benchmark: 1000
-  undef_qps_benchmark: 1000
-  update_interval: 2
-  # 推理 / 性能
-  batch_size: 100
-  max_concurrency: 256
-  extend_common_feature_support: true
-  model_memory_cost_ratio: 1.0
-  model_loading_parallel_max: 1
-  async_threads: 8
-  batch_bucket: 100
-  enable_cuda_graph: true
-  per_device_stream_count: 8
-  business_domain: pred-golden-process-rank@pro
-  extend_common_ragged_tensor: false
-  # jimdb 配置
-  jimdb_space_id: 15181
-  jimdb_token: 2855592146199021307
-  jimdb_cfs_url: cfs.jim.jd.local
-  # PS 配置
-  ps_multi_model: true
-  enable_vvm: true
-  ps_unique_key: true
-  ps_timeout_ms: 20
-  ps_sub_threads_num: 3
-  # 监控
-  enable_check_abnormal_output: false
-  bvar_max_dump_multi_dimension_metric_number: 102400
-  bvar_max_multi_dimension_metric_number: 102400
