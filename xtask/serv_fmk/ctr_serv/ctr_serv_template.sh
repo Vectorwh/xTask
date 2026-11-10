@@ -195,6 +195,24 @@ if [ "{GPU_MODE}" = "true" ]; then
     export CUDA_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
 fi
 
-# 7. 启动 9n_predictor_server（二进制用绝对路径，运行时文件在当前 outputs 目录）
+# 7. 启动 9n_predictor_server（后台运行，对齐 xllm 模板启动模式）
+# scheduler 的 exec_in_container 同步执行本脚本，若二进制前台运行，
+# 服务进程永不退出，exec 将阻塞至 startup_timeout。后台启动 + 日志重定向
+# 后脚本立即退出，scheduler 通过 /brpc_metrics 轮询检测就绪。
 echo "Starting 9n_predictor_server on port {PORT}..."
-"${PREDICTOR_BIN}" --flagfile=./conf/9n_predictor_server.gflags
+nohup "${PREDICTOR_BIN}" --flagfile=./conf/9n_predictor_server.gflags \
+    > ./logs/9n_predictor_server.log 2>&1 &
+PREDICTOR_PID=$!
+echo "${PREDICTOR_PID}" > ./logs/9n_predictor_server.pid
+echo "9n_predictor_server started in background (PID: ${PREDICTOR_PID})"
+echo "Log: ./logs/9n_predictor_server.log"
+
+# 短暂等待后检查进程是否立即退出（配置错误/端口占用等）
+sleep 2
+if ! kill -0 "${PREDICTOR_PID}" 2>/dev/null; then
+    echo "ERROR: 9n_predictor_server exited immediately (PID ${PREDICTOR_PID})."
+    echo "=== Last 50 lines of log ==="
+    tail -n 50 ./logs/9n_predictor_server.log 2>/dev/null || echo "(no log output)"
+    exit 1
+fi
+echo "Startup script completed, waiting for /brpc_metrics readiness..."

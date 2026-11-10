@@ -273,6 +273,42 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn('"${PREDICTOR_BIN}" --flagfile=', content)
             self.assertNotIn("./bin/9n_predictor_server", content)
 
+    def test_binary_runs_in_background_with_nohup(self):
+        """二进制后台运行（nohup + &），避免 exec_in_container 同步阻塞。
+
+        scheduler 的 exec_in_container 同步执行启动脚本，若二进制前台
+        运行，服务进程永不退出，exec 将阻塞至 startup_timeout。
+        对齐 xllm 模板的后台启动模式：nohup + 日志重定向 + PID 文件。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # nohup 后台运行
+            self.assertIn("nohup", content)
+            self.assertIn(
+                '"${PREDICTOR_BIN}" --flagfile=./conf/9n_predictor_server.gflags',
+                content,
+            )
+            # 日志重定向到 logs 目录
+            self.assertIn(
+                "> ./logs/9n_predictor_server.log 2>&1 &",
+                content,
+            )
+            # PID 记录
+            self.assertIn("PREDICTOR_PID=$!", content)
+            self.assertIn(
+                '> ./logs/9n_predictor_server.pid', content
+            )
+            # 立即退出检查（kill -0 探测进程存活）
+            self.assertIn('kill -0 "${PREDICTOR_PID}"', content)
+
     def test_dict_conf_model_path_auto_detection(self):
         """dict.conf 模型路径自动探测：优先 {MODEL_PATH}/{MODEL_ID}。"""
         with tempfile.TemporaryDirectory() as tmp:
