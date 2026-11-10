@@ -138,7 +138,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --jimdb_token=2855592146199021307
 --jimdb_cfs_url=cfs.jim.jd.local
 --ps_multi_model=true
---enable_vvm=true
+# enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭
+--enable_vvm=false
 
 --model_loading_parallel_max=1
 

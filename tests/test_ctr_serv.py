@@ -462,6 +462,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertIn("--jimdb_space_id=15181", content)
             self.assertIn("--ps_multi_model=true", content)
+            # 单机测试场景 enable_vvm=false（生产多机 PS+VM 架构才开启）
+            self.assertIn("--enable_vvm=false", content)
             self.assertIn("--enable_cuda_graph=true", content)
             self.assertIn("--batch_bucket=100", content)
             self.assertIn(
