@@ -163,7 +163,9 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 </configuration>
 JSF_EOF
 
-# 3. 扩展参数（serving_extensiable_param 透传追加到 gflags 文件）
+# 3. 扩展参数（serving_extensiable_param 透传到 gflags 文件）
+# 已存在的参数用 sed 原地更新（避免与上方 heredoc 基础配置重复），
+# 不存在的参数追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
 
 # 4. 更新模型注册 dict.conf

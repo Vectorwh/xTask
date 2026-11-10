@@ -422,12 +422,21 @@ def generate_ctr_script(
     for key, value in params.items():
         script_content = script_content.replace(f"{{{key}}}", str(value))
 
-    # 插入扩展参数（serving_extensiable_param 透传追加到 gflags 文件）
+    # 插入扩展参数（serving_extensiable_param 透传到 gflags 文件）
+    # 已存在的参数用 sed 原地更新（避免与 heredoc 基础配置重复），
+    # 不存在的参数追加到末尾。gflags 同 key 重复行取最后值，
+    # 但重复行易造成混淆，原地更新更清晰。
     extensiable_param = config.get("serving_extensiable_param", {}) or {}
     if extensiable_param:
         extense_lines = []
         for key, value in extensiable_param.items():
-            extense_lines.append(f'echo "--{key}={value}" >> "${{GFLAG_FILE}}"')
+            # sed 用 | 分隔符，避免值中的 / 冲突（如路径 /export/Logs）
+            extense_lines.append(
+                f'if grep -qE "^-{{1,2}}{key}=" "${{GFLAG_FILE}}"; then '
+                f'sed -i -E "s|^-{{1,2}}{key}=.*|--{key}={value}|" '
+                f'"${{GFLAG_FILE}}"; '
+                f'else echo "--{key}={value}" >> "${{GFLAG_FILE}}"; fi'
+            )
         extense_block = "\n".join(extense_lines)
         script_content = script_content.replace(
             "$CTR_EXTENSIABLE_GFLAGS", extense_block

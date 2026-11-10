@@ -150,9 +150,70 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            self.assertIn('echo "--thread_num=8" >> "${GFLAG_FILE}"', content)
-            self.assertIn('echo "--enable_bean=1" >> "${GFLAG_FILE}"', content)
+            # 已存在参数用 sed 原地更新，新参数追加到末尾
+            self.assertIn('grep -qE "^-{1,2}thread_num="', content)
+            self.assertIn(
+                'sed -i -E "s|^-{1,2}thread_num=.*|--thread_num=8|"',
+                content,
+            )
+            self.assertIn(
+                'echo "--thread_num=8" >> "${GFLAG_FILE}"', content
+            )
+            self.assertIn(
+                'echo "--enable_bean=1" >> "${GFLAG_FILE}"', content
+            )
             self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
+
+    def test_extensiable_param_dedup_with_heredoc(self):
+        """扩展参数与 heredoc 基础配置重复时用 sed 原地更新，不盲目追加。
+
+        heredoc 已含 -num_threads=32 / --num_threads=20，扩展参数
+        num_threads=16 应生成 sed 更新命令而非 echo 追加，
+        避免生成重复行造成混淆。
+        """
+        config = self._task_config(
+            serving_extensiable_param={"num_threads": 16, "batch_size": 100}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # sed 原地更新（num_threads/batch_size 在 heredoc 中已存在）
+            self.assertIn(
+                'sed -i -E "s|^-{1,2}num_threads=.*|--num_threads=16|"',
+                content,
+            )
+            self.assertIn(
+                'sed -i -E "s|^-{1,2}batch_size=.*|--batch_size=100|"',
+                content,
+            )
+
+    def test_extensiable_param_value_with_slash_uses_pipe_delimiter(self):
+        """值含 / 时 sed 用 | 分隔符，避免路径值破坏 sed 命令。"""
+        config = self._task_config(
+            serving_extensiable_param={"log_dir": "/export/Logs"}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # sed 用 | 分隔符，值中的 / 不冲突
+            self.assertIn(
+                'sed -i -E "s|^-{1,2}log_dir=.*|--log_dir=/export/Logs|"',
+                content,
+            )
 
     def test_no_extensiable_param_placeholder_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
