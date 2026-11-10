@@ -1,0 +1,254 @@
+# CTR (9n_predictor) 用户使用文档
+
+本文面向 xTask 使用者，介绍如何编写 CTR 引擎的基准测试 YAML 并运行。
+实现细节见 [ctr_engine_implementation.md](ctr_engine_implementation.md)。
+
+## 1. 前置条件
+
+### 1.1 镜像
+
+默认镜像 `9n-predictor:openeuler-cuda12.8-torch2.10-dev-20261008`，对应 9n-predictor
+`docker/openeuler24.03-cuda12.8-torch2.10` 镜像构建结果（CUDA 12.8 + TensorRT 11.2.1.2）。
+镜像名可在 `config/ctr_config.json` 的 `default_image_name` 中修改。
+
+### 1.2 9n-predictor 仓库
+
+容器内需有 9n-predictor 仓库源码（默认路径 `/workspace/9n-predictor`，可通过 `ctr_home`
+配置）。xTask 会在容器内执行 `./compile.sh` 编译 `output/bin/9n_predictor_server`。
+编译产物已存在时自动跳过（除非开启 `force_compile`）。
+
+### 1.3 模型数据
+
+`model_path` 指向模型目录，需包含以下测试数据文件：
+
+| 文件 | 相对路径 | 说明 |
+| --- | --- | --- |
+| TFRecord 样本 | `{tf_models}/assets.extra/tf_serving_warmup_requests.tfr` | 请求样本源（SequenceExample 格式） |
+| tensor_stream 配置 | `{tf_models}/tensor_stream.conf` | slot 分类（common/item）和 tensor 类型 |
+| 基准分数 | `{tf_models}/assets.extra/local_scores_tensor.pbtxt` | 精度对比的 local_scores |
+| feature spec | `{version_dir}/feature_spec.json` | feature name → slot id 映射 |
+
+`model_path` 支持两种布局：
+- 直接指向 `tf_models` 目录（含 `tensor_stream.conf`），如示例 YAML
+- 指向模型根目录（含唯一数字版本子目录，`tf_models` 在其下）
+
+### 1.4 SSH 凭据
+
+bazel 编译的 git fetch 和 9n_model_proto clone 需要 SSH 凭据。xTask 自动将宿主机
+`~/.ssh` 挂载到容器 `/mnt/host-ssh`（只读），启动脚本复制到 `/root/.ssh` 并修正权限。
+确保宿主机 `~/.ssh` 中有可访问 `git@coding.jd.com` 的密钥。
+
+## 2. 快速开始
+
+最小可运行的 YAML（精度 + 性能）：
+
+```yaml
+# tests/e2e/ctr/ctr_model_acc_perf.yaml
+case_name: ctr_model_acc_perf
+engine_type: ctr                    # 必须为 ctr
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models
+served_model_name: twin-cross-120g-model-v3-ol
+port: 8010                          # gRPC 服务端口
+gpu_mode: true                      # true=GPU(-g 1)，false=CPU(-g 0)
+device_ids: [0]                     # 可见 GPU 设备
+metrics: [acc, perf]                # 跑精度 + 性能
+serving_wait_time: 10
+serving_ready_timeout: 601
+benchmark:
+  benchmark_type: ctr_bench         # 必须为 ctr_bench
+  acc:
+    request_count: 100
+    batch_size: 1
+  perf:
+    request_count: 1000
+    batch_size: 1
+    concurrency: 1
+serving_extensiable_param:
+  platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+```
+
+运行：
+
+```bash
+python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
+```
+
+## 3. YAML 配置详解
+
+### 3.1 顶层字段
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `case_name` | 是 | 用例唯一名字，建议与文件名相同 |
+| `engine_type` | 是 | 固定写 `ctr` |
+| `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
+| `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
+| `port` | 否 | gRPC 服务端口，默认 9010（ctr_config.json `default_port`） |
+| `gpu_mode` | 否 | `true` = GPU 编译（`-g 1`），`false` = CPU 编译（`-g 0`），默认 true |
+| `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
+| `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
+| `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
+| `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
+| `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
+| `compile_timeout` | 否 | bazel 编译超时秒数，默认 3600 |
+| `force_compile` | 否 | `true` 时强制重新编译（产物已存在也重编），默认 false |
+| `compile_version` | 否 | compile.sh `-v` 参数，默认 "2.18" |
+| `compile_mode` | 否 | compile.sh `-m` 参数，默认 "release" |
+| `ctr_home` | 否 | 容器内 9n-predictor 仓库路径，默认 `/workspace/9n-predictor` |
+
+### 3.2 benchmark 字段
+
+`benchmark_type` 固定为 `ctr_bench`。
+
+**精度（acc）**：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `request_count` | 100 | 取多少条样本做分数对比 |
+| `batch_size` | 1 | 每批请求包含的样本数 |
+
+精度判定：对比 local_scores（pbtxt 基准）与 real_scores（gRPC 响应），按 diff 量级分桶
+（1e-6 ~ 1e-1）。**所有 diff 必须 < 1e-5** 才判定 PASS。
+
+**性能（perf）**：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `request_count` | 1000 | 总请求数 |
+| `batch_size` | 1 | 每批请求的样本数 |
+| `concurrency` | 1 | 并发数（预留字段，当前串行发送） |
+
+性能指标：总耗时内发送 `request_count` 个请求，计算 QPS 和平均延迟（ms）。
+
+### 3.3 serving_extensiable_param
+
+key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 原地更新，不存在的追加到
+文件末尾。常见用途：
+
+```yaml
+serving_extensiable_param:
+  # JSF 别名加 -test 后缀，避免注册到生产别名（重要！）
+  platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  # 其他 gflags 参数按需覆盖
+  batch_size: 200
+  enable_cuda_graph: false
+```
+
+**注意**：测试环境务必覆盖 JSF 相关别名（加 `-test` 后缀），否则可能注册到生产别名。
+
+## 4. 默认配置（config/ctr_config.json）
+
+任务 YAML 未声明的键回退到此配置：
+
+| 键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `image_home` | `9n-predictor` | 镜像名前缀 |
+| `default_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 默认镜像 |
+| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 镜像 |
+| `default_port` | 9010 | 默认 gRPC 端口 |
+| `ctr_home` | `/workspace/9n-predictor` | 容器内仓库路径 |
+| `predictor_bins_path` | `output` | 编译产物目录 |
+| `gpu_mode` | true | 默认 GPU 模式 |
+| `gpus` | `all` | docker run --gpus |
+| `shm_size` | `8g` | docker run --shm-size |
+| `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt |
+| `compile_version` | `2.18` | compile.sh 版本 |
+| `compile_mode` | `release` | compile.sh 模式 |
+| `compile_timeout` | 3600 | 编译超时秒数 |
+| `serving_ready_timeout` | 601 | 就绪超时秒数 |
+| `brpc_metrics_endpoint` | `brpc_metrics` | 就绪探测端点 |
+| `ready_check_interval` | 10 | 就绪轮询间隔秒数 |
+| `predictor_bazel_output_base` | `/root/.cache/bazel/predictor-output-base` | bazel 编译缓存路径 |
+
+## 5. 输出说明
+
+任务输出目录（如 `/workspace/outputs/ctr_model_acc_perf/`）包含：
+
+| 文件/目录 | 说明 |
+| --- | --- |
+| `start_ctr_serv.sh` | 生成的服务启动脚本 |
+| `conf/9n_predictor_server.gflags` | gflags 配置（含 extensiable_param 覆盖） |
+| `conf/dict.conf` | 模型注册配置 |
+| `logs/9n_predictor_server.log` | 服务运行日志 |
+| `logs/9n_predictor_server.pid` | 服务进程 PID |
+| `run_ctr_test.sh` | 生成的基准测试包装脚本 |
+| `ctr_bench_test.py` | 生成的基准测试 Python 脚本 |
+| `protos/` | 内联 proto 文件副本 |
+| `ctr_acc_result.json` | 精度结果：`{accept_diff, name2diff}` |
+| `ctr_perf_result.json` | 性能结果：`{total_requests, elapsed_seconds, qps, avg_latency_ms}` |
+| `rt_{tensor_name}` | 精度测试的实际响应分数文件（每行一个 float） |
+| `real_output_tensor_name.json` | 响应中的 output tensor 名称列表 |
+
+**精度结果示例**：
+
+```json
+{
+  "accept_diff": true,
+  "name2diff": {
+    "output_0": {
+      "less_1e_6": 100.0,
+      "less_1e_5": 0.0,
+      "less_1e_4": 0.0,
+      "less_1e_3": 0.0,
+      "less_1e_2": 0.0,
+      "less_1e_1": 0.0,
+      "less_1e_0": 0.0
+    }
+  }
+}
+```
+
+`accept_diff: true` 表示所有分数 diff < 1e-5，精度 PASS。
+
+**性能结果示例**：
+
+```json
+{
+  "total_requests": 1000,
+  "elapsed_seconds": 12.34,
+  "qps": 81.04,
+  "avg_latency_ms": 12.34
+}
+```
+
+## 6. 常见问题
+
+### 服务启动失败
+
+查看 `logs/9n_predictor_server.log` 尾部。常见原因：
+- 端口被占用（修改 `port`）
+- dict.conf 模型路径不对（检查 `model_path` 是否包含 tf_models 目录）
+- GPU 显存不足（检查 `device_ids`）
+
+### 编译失败
+
+查看容器内 `/tmp/ctr_compile.log`。常见原因：
+- SSH 凭据不可用（检查宿主机 `~/.ssh` 密钥权限和 known_hosts）
+- bazel 缓存损坏（开启 `force_compile: true` 重编，或清理容器内 bazel 缓存）
+
+### 精度测试 FAIL
+
+查看 `ctr_acc_result.json` 中 `name2diff` 各分桶百分比。如果 `less_1e_5` 及以上分桶
+非零，说明响应分数与基准差异过大。常见原因：
+- 模型版本与测试数据不匹配
+- `served_model_name` 与实际注册的模型 id 不一致
+
+### benchmark 假成功
+
+`run_ctr_test.sh` 开头有 `set -e`，Python 脚本异常退出时 shell 退出码非 0。如果仍出现
+假成功，检查输出目录是否有 `ctr_acc_result.json` / `ctr_perf_result.json`。
+
+### 只跑性能不跑精度
+
+```yaml
+metrics: [perf]
+benchmark:
+  benchmark_type: ctr_bench
+  perf:
+    request_count: 1000
+    batch_size: 1
+```
