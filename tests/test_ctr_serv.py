@@ -469,8 +469,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn(
                 "--business_domain=pred-golden-process-rank@pro", content
             )
-            # 日志配置对齐生产
-            self.assertIn("-log_dir=/export/Logs", content)
+            # 日志目录使用当前目录 ./logs（非生产 /export/Logs）
+            self.assertIn("-log_dir=./logs", content)
             self.assertIn("-num_threads=16", content)
             # NPU 配置段
             self.assertIn("--op_precision_mode_ini_file", content)

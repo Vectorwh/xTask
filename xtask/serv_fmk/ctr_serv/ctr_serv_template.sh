@@ -61,7 +61,7 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -dict_conf=./conf/dict.conf
 -processor_conf=./conf/processor_set.conf
 -num_threads=16
--log_dir=/export/Logs
+-log_dir=./logs
 -logbufsecs=0
 -use_multi_inference=false
 -jsf_consumer_file=./conf/jsf-consumer.xml
