@@ -411,6 +411,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertIn('if [ ! -d "${MODEL_DATA_PATH}" ]', content)
             self.assertIn('MODEL_DATA_PATH="/mnt/models/ctr"', content)
+            # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
+            self.assertIn('"update_interval": -1', content)
 
     def test_gflags_generated_inline_with_heredoc(self):
         """gflags 文件由 heredoc 内置生成，含正确 port 和 gpu_model。"""

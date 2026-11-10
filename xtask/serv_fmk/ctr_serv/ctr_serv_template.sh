@@ -216,7 +216,8 @@ cat > "${DICT_CONF_FILE}" << EOF
 [
   {
     "id": "{MODEL_ID}",
-    "path": "${MODEL_DATA_PATH}"
+    "path": "${MODEL_DATA_PATH}",
+    "update_interval": -1
   }
 ]
 EOF
