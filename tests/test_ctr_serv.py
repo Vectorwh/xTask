@@ -586,7 +586,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--permits_percentage=0.4", content)
             self.assertIn("--default_qps_benchmark=1000", content)
             self.assertIn("--undef_qps_benchmark=1000", content)
-            self.assertIn("--jimdb_space_id=15181", content)
+            self.assertIn("--jimdb_space_id=0", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
             # 可通过 serving_extensiable_param 覆盖为 true）
@@ -594,7 +594,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--enable_cuda_graph=true", content)
             self.assertIn("--batch_bucket=1", content)
             self.assertIn(
-                "--business_domain=pred-fundscale-unified@pro@1786198555",
+                "--business_domain=pred-fundscale-unified@test@0",
                 content,
             )
             # ONNX 推理参数（典型配置新增）
@@ -1365,6 +1365,66 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 self.assertNotIn("{PORT}", content)
                 self.assertIn(f"-port={8010 + idx}", content)
                 self.assertIn("/workspace/9n_remoteps", content)
+
+    def test_no_production_pollution_in_scripts(self):
+        """生成的服务脚本不得包含生产环境关键配置（防回退）。"""
+        defaults = copy.deepcopy(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010, "compile": False,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 1}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            scripts = [
+                "start_ctr_9n_predictor.sh",
+                "start_ctr_9n_proxy.sh",
+                "start_ctr_9n_featureserver.sh",
+                "start_ctr_9n_remoteps.sh",
+            ]
+            for script_name in scripts:
+                script_path = os.path.join(tmp, script_name)
+                self.assertTrue(os.path.exists(script_path), script_name)
+                with open(script_path) as f:
+                    content = f.read()
+                # CRITICAL-2: 不注册生产 JSF 注册中心
+                self.assertNotIn("i.jsf.jd.com", content, script_name)
+                # CRITICAL-3: 不使用生产 JSF appid
+                for prod_appid in ("1724386", "1725449", "1724387",
+                                   "1725015"):
+                    self.assertNotIn(
+                        f"jsf_appid={prod_appid}", content, script_name
+                    )
+                # CRITICAL-4: 不使用生产 JimDB 凭据 / business_domain
+                self.assertNotIn(
+                    "jimdb_token=2855592146199021307", content, script_name
+                )
+                self.assertNotIn("cfs.jim.jd.local", content, script_name)
+                self.assertNotIn("@pro@", content, script_name)
+            # CRITICAL-1: featureserver 不消费生产 user/item 服务
+            fs_path = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            with open(fs_path) as f:
+                fs_content = f.read()
+            self.assertNotIn("golden_process-ht-prod", fs_content)
+            self.assertIn(
+                "userServiceProvider-golden_process-ht-test", fs_content
+            )
+            self.assertIn(
+                "itemServiceProvider-golden_process-ht-test", fs_content
+            )
 
     def test_service_without_any_start_method_raises(self):
         """服务既无 compile 也无 script_template 也无 startup_command 时报错。"""

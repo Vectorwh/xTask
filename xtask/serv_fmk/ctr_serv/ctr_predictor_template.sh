@@ -97,8 +97,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 -jdbg_enable_flag=false
 
---jsf_appid=1724386
---jsf_appname=jdos_pred-fundscale-unified
+--jsf_appid=0
+--jsf_appname=xtask-ctr-test-predictor
 
 --batch_size=100
 --max_concurrency=32
@@ -114,18 +114,20 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 机器数量少的情况下可以按照分片数量酌情提高，不建议超过16
 --per_device_stream_count=9
 
-#增加这一行，代表业务域，会和模型拼接到一起用于redis存储的key，这个业务域在vm和ps里都要设置，并且值要保持一致
---business_domain=pred-fundscale-unified@pro@1786198555
+# 业务域，会和模型拼接到一起用于 redis 存储的 key，vm 和 ps 里都要设置且保持一致
+# @test@0 为测试占位值；启用 remoteps(enable_vvm=true) 时需通过 extensiable_param 覆盖
+--business_domain=pred-fundscale-unified@test@0
 
 # 这个默认可以配置false，现在没有ragged tensor需要复制的
 --extend_common_ragged_tensor=false
 # 必须是整图common优化的才能配置fasle
 --extend_common_feature_support=true
 
-# 增加jimdb配置，具体值请联系框架研发
---jimdb_space_id=15181
---jimdb_token=2855592146199021307
---jimdb_cfs_url=cfs.jim.jd.local
+# jimdb 配置占位值（enable_vvm=false 时不使用）；
+# 启用 remoteps(enable_vvm=true) 时需通过 extensiable_param 注入真实测试集群凭据
+--jimdb_space_id=0
+--jimdb_token=placeholder
+--jimdb_cfs_url=127.0.0.1
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
 # allinone 部署 remoteps 时可通过 serving_extensiable_param 覆盖为 true
@@ -200,8 +202,8 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
     <!-- type: console or file  file: 路径+日志文件前缀-->
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
     <!-- timeout: 方法超时 bak: 本地备份路径 -->
-    <!-- 配置注册中心直连连 address="192.168.150.119:40660,192.168.150.121:40660" -->
-    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
+    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
 </configuration>
 JSF_EOF
 

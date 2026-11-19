@@ -95,8 +95,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # jsf predictor
 --jsf_predictor_service=com.jd.NineNService.Predictor
 
---jsf_appid=1725449
---jsf_appname=jdos_proxy-fundscale-unified
+--jsf_appid=0
+--jsf_appname=xtask-ctr-test-proxy
 ################################################################################
 
 # logging
@@ -130,7 +130,8 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
+    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
 </configuration>
 JSF_EOF
 

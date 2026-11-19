@@ -65,19 +65,20 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -ps_count={SHARD_COUNT}
 
 -append_file_name=false
--jimdb_space_id=15181
--jimdb_token=2855592146199021307
--jimdb_cfs_url=cfs.jim.jd.local
+-jimdb_space_id=0
+-jimdb_token=placeholder
+-jimdb_cfs_url=127.0.0.1
 -parallel_control=16
 -signal_api_user=9n_model
 -signal_api_token=288f4eb1
 -build_model_version=202203251352
 
---jsf_appid=1725015
---jsf_appname=jdos_ps-fundscale-unified
+--jsf_appid=0
+--jsf_appname=xtask-ctr-test-remoteps
 
 # 业务域名，用于拼接 redis 存储的 key，格式： business_domain:model_name
---business_domain=pred-fundscale-unified@pro@1786198555
+# @test@0 为测试占位值；需与 predictor 的 business_domain 保持一致
+--business_domain=pred-fundscale-unified@test@0
 --server_cluster=ht
 --ps_multi_model=true
 
@@ -91,7 +92,8 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
+    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
 </configuration>
 JSF_EOF
 

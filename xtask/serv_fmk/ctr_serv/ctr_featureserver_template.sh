@@ -58,14 +58,14 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 # jsf参数
 --jsf_config_xml_file=./conf/jsf-consumer.xml
---jsf_appid=1724387
---jsf_appname=jdos_fs-fundscale-unified
+--jsf_appid=0
+--jsf_appname=xtask-ctr-test-featureserver
 
 --user_service_jsf_interface=com.jd.datacenter.api.UserService
---user_service_jsf_alias=userServiceProvider-golden_process-ht-prod
+--user_service_jsf_alias=userServiceProvider-golden_process-ht-test
 
 --item_service_jsf_interface=com.jd.datacenter.api.ItemService
---item_service_jsf_alias=itemServiceProvider-golden_process-ht-prod
+--item_service_jsf_alias=itemServiceProvider-golden_process-ht-test
 
 --jsf_protocol_server_iface=com.jd.NineNService.Feature
 # 测试场景别名加 -test 后缀，避免注册到生产别名
@@ -111,7 +111,8 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
+    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
 </configuration>
 JSF_EOF
 
