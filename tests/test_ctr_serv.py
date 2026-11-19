@@ -1,4 +1,5 @@
 """CTR 服务模块 (xtask.serv_fmk.ctr_serv) 单元测试。"""
+import copy
 import json
 import os
 import tempfile
@@ -110,14 +111,37 @@ class ResolveHardwareTypeTests(unittest.TestCase):
 
 class BuildScriptParamsTests(unittest.TestCase):
     def test_gpu_defaults(self):
+        """默认配置（ctr_config.json 含 predictor download_url）为下载模式。"""
         config = {"hardware_type": "gpu", "port": 9010}
         params = ctr._build_script_params(config)
         self.assertEqual(params["PORT"], 9010)
         self.assertEqual(params["HARDWARE_TYPE"], "gpu")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "True")
         self.assertEqual(params["ENABLE_GE_INFER_ENGINE"], "false")
-        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
+        # 下载模式：predictor_bins_path 为空（二进制在 {ctr_home}/bin/ 下）
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "")
         self.assertEqual(params["VISIBLE_DEVICES"], "0")
+
+    def test_gpu_compile_mode_when_no_download_url(self):
+        """无 download_url 时回退编译模式，predictor_bins_path="output"。"""
+        defaults = ctr._load_ctr_config_defaults()
+        # 移除 predictor 的 download_url 模拟纯编译模式
+        for svc in defaults.get("allinone_services", []):
+            svc.pop("download_url", None)
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults", return_value=defaults
+        ):
+            params = ctr._build_script_params({"hardware_type": "gpu"})
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
+
+    def test_predictor_bins_path_explicit_override(self):
+        """task YAML 显式指定 predictor_bins_path 时优先使用。"""
+        config = {
+            "hardware_type": "gpu",
+            "predictor_bins_path": "custom_output",
+        }
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "custom_output")
 
     def test_cpu_mode(self):
         config = {"hardware_type": "cpu"}
@@ -125,7 +149,8 @@ class BuildScriptParamsTests(unittest.TestCase):
         self.assertEqual(params["HARDWARE_TYPE"], "cpu")
         self.assertEqual(params["GPU_MODEL_GFLAG"], "False")
         self.assertEqual(params["ENABLE_GE_INFER_ENGINE"], "false")
-        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
+        # 下载模式默认：predictor_bins_path 为空
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "")
 
     def test_npu_mode(self):
         config = {"hardware_type": "npu"}
@@ -554,11 +579,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 "-jsf_protocol_server_port=9010",
                 content,
             )
-            self.assertIn("--enable_ucc=true", content)
-            self.assertIn(
-                "--ducc_application=jdos_custom-eaframework-read", content
-            )
-            self.assertIn("--conf_ucc_config=pred-fundscale-unified", content)
+            self.assertIn("--enable_ucc=false", content)
+            # 本地 conf 参数（enable_ucc=false 时回退本地 conf 文件）
+            self.assertIn("--conf_path=./conf", content)
+            self.assertIn("--conf_ratelimit_file=ratelimit.json", content)
+            self.assertIn("--permits_percentage=0.4", content)
+            self.assertIn("--default_qps_benchmark=1000", content)
+            self.assertIn("--undef_qps_benchmark=1000", content)
             self.assertIn("--jimdb_space_id=15181", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
@@ -1110,6 +1137,82 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn("--port=9110", content)
         self.assertNotIn("{PORT}", content)
 
+    def test_proxy_local_conf_files_generated(self):
+        """enable_ucc=false 时 proxy 脚本生成本地 routing/timeout/ratelimit conf。"""
+        task_config = {"hardware_type": "gpu", "port": 9010,
+                       "served_model_name": "ctr-model"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            with open(proxy_script) as f:
+                content = f.read()
+        # enable_ucc=false（本地 allinone 不依赖 DUCC）
+        self.assertIn("--enable_ucc=false", content)
+        # 本地 conf 文件生成
+        self.assertIn("cat > ./conf/routing.json", content)
+        self.assertIn("cat > ./conf/timeout.json", content)
+        self.assertIn("cat > ./conf/ratelimit.json", content)
+        # routing.json 含 MODEL_ID 路由到 predictor/featureserver JSF 别名
+        self.assertIn("ctr-model", content)
+        self.assertIn("pred-fundscale-unirank-ht-8layer-v6-2-test", content)
+        # gflags 指向本地 conf 文件
+        self.assertIn("--conf_path=./conf", content)
+        self.assertIn("--routing_file=routing.json", content)
+        self.assertIn("--conf_timeout_file=timeout.json", content)
+
+    def test_predictor_ratelimit_json_generated(self):
+        """enable_ucc=false 时 predictor 脚本生成本地 ratelimit.json。"""
+        task_config = {"hardware_type": "gpu", "port": 9010,
+                       "served_model_name": "ctr-model"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(task_config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+        # enable_ucc=false + 本地限流配置
+        self.assertIn("--enable_ucc=false", content)
+        self.assertIn("--conf_ratelimit_file=ratelimit.json", content)
+        # ratelimit.json heredoc 生成
+        self.assertIn("cat > ./conf/ratelimit.json", content)
+        self.assertIn("model_qps_list", content)
+
+    def test_featureserver_enable_ucc_false(self):
+        """featureserver 模板 enable_ucc=false（本地 allinone 部署）。"""
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            fs_script = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            with open(fs_script) as f:
+                content = f.read()
+        self.assertIn("--enable_ucc=false", content)
+        # 保留热更新开关
+        self.assertIn("--enable_fs_hot_update=true", content)
+
     def test_proxy_extensiable_param_isolated_from_predictor(self):
         """proxy 使用 9n_proxy_extensiable_param，不受 serving_extensiable_param 影响。"""
         task_config = {
@@ -1278,6 +1381,80 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                     {}, {}, output_file_path=tmp
                 )
         self.assertEqual(commands, [])
+
+    def test_download_cmd_present_when_download_url_set(self):
+        """服务定义含 download_url 时返回项包含 download_cmd。"""
+        defaults = copy.deepcopy(self.MOCK_DEFAULTS)
+        defaults["allinone_services"][0]["download_url"] = (
+            "http://oss.example.com/9n_predictor.tgz"
+        )
+        defaults["allinone_services"][1]["download_url"] = (
+            "http://oss.example.com/9n_proxy.tgz"
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        # predictor 和 proxy 有 download_cmd
+        self.assertIn("wget", commands[0]["download_cmd"])
+        self.assertIn("9n_predictor.tgz", commands[0]["download_cmd"])
+        self.assertIn("wget", commands[1]["download_cmd"])
+        # featureserver 无 download_url → download_cmd 为空
+        self.assertEqual(commands[2]["download_cmd"], "")
+
+    def test_compile_false_when_download_cmd_present(self):
+        """download_cmd 非空时 compile 为 False（下载优先于编译，互斥）。"""
+        defaults = copy.deepcopy(self.MOCK_DEFAULTS)
+        defaults["allinone_services"][0]["download_url"] = (
+            "http://oss.example.com/9n_predictor.tgz"
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        # predictor 原本 compile=True，但有 download_url → compile=False
+        self.assertNotEqual(commands[0]["download_cmd"], "")
+        self.assertFalse(commands[0]["compile"])
+
+    def test_task_config_download_url_override(self):
+        """task YAML 的 {base_name}_download_url 覆盖服务定义中的 download_url。"""
+        defaults = copy.deepcopy(self.MOCK_DEFAULTS)
+        defaults["allinone_services"][0]["download_url"] = ""
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "9n_predictor_download_url": "http://override.example.com/pred.tgz",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        self.assertIn("http://override.example.com/pred.tgz",
+                      commands[0]["download_cmd"])
+        # 覆盖后 compile 也应为 False
+        self.assertFalse(commands[0]["compile"])
 
 
 class BuildServiceScriptParamsTests(unittest.TestCase):
@@ -1672,6 +1849,141 @@ class GenerateCtrCompileBackgroundCommandTests(unittest.TestCase):
             {"hardware_type": "gpu", "force_compile": True}
         )
         self.assertIn("'true' != 'true'", cmd)
+
+
+class GenerateCtrDownloadCommandTests(unittest.TestCase):
+    """generate_ctr_download_command 单元测试（发布包下载模式）。"""
+
+    def _svc(self, **overrides):
+        svc = {"name": "9n_predictor", "base_name": "9n_predictor",
+               "compile": True}
+        svc.update(overrides)
+        return svc
+
+    def _defaults(self, **overrides):
+        defaults = {
+            "ctr_home": "/workspace/9n-predictor",
+            "allinone_services": [],
+        }
+        defaults.update(overrides)
+        return defaults
+
+    def test_returns_empty_when_no_download_url(self):
+        """download_url 为空时返回空字符串。"""
+        cmd = ctr.generate_ctr_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertEqual(cmd, "")
+
+    def test_generates_wget_and_tar_command(self):
+        """download_url 非空时生成 wget+tar 下载解压命令。"""
+        svc = self._svc(download_url="http://oss.example.com/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("wget --no-verbose", cmd)
+        self.assertIn("http://oss.example.com/pred.tgz", cmd)
+        self.assertIn("tar xzf", cmd)
+        self.assertIn("/tmp/9n_predictor_release.tgz", cmd)
+        # 解压到服务 home 目录
+        self.assertIn("cd /workspace/9n-predictor", cmd)
+        # 清理临时文件
+        self.assertIn("rm -f /tmp/9n_predictor_release.tgz", cmd)
+
+    def test_idempotent_skip_when_binary_exists(self):
+        """二进制已存在时跳过下载（幂等设计）。"""
+        svc = self._svc(download_url="http://oss.example.com/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("if [ -f '", cmd)
+        self.assertIn("skipping download", cmd)
+        # 二进制路径：{ctr_home}/bin/9n_predictor_server
+        self.assertIn(
+            "/workspace/9n-predictor/bin/9n_predictor_server", cmd
+        )
+
+    def test_binary_path_per_service(self):
+        """各服务二进制相对路径正确。"""
+        # proxy
+        svc = self._svc(
+            name="9n_proxy", base_name="9n_proxy", compile=False,
+            download_url="http://oss.example.com/proxy.tgz",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc,
+            defaults=self._defaults(proxy_home="/workspace/9n_proxy"),
+        )
+        self.assertIn("/workspace/9n_proxy/bin/9n_proxy", cmd)
+        # featureserver
+        svc = self._svc(
+            name="9n_featureserver", base_name="9n_featureserver",
+            compile=False,
+            download_url="http://oss.example.com/fs.tgz",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc,
+            defaults=self._defaults(
+                featureserver_home="/workspace/9n_feature_server"
+            ),
+        )
+        self.assertIn(
+            "/workspace/9n_feature_server/bin/9n_feature_server", cmd
+        )
+        # remoteps
+        svc = self._svc(
+            name="9n_remoteps", base_name="9n_remoteps", compile=False,
+            download_url="http://oss.example.com/rps.tgz",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc,
+            defaults=self._defaults(remoteps_home="/workspace/9n_remoteps"),
+        )
+        self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
+
+    def test_task_config_url_overrides_svc_download_url(self):
+        """task YAML 的 {base_name}_download_url 优先于服务定义。"""
+        svc = self._svc(download_url="http://svc-url.example.com/old.tgz")
+        config = {"9n_predictor_download_url": "http://override.example.com/new.tgz"}
+        cmd = ctr.generate_ctr_download_command(
+            config, svc, defaults=self._defaults()
+        )
+        self.assertIn("http://override.example.com/new.tgz", cmd)
+        self.assertNotIn("http://svc-url.example.com/old.tgz", cmd)
+
+    def test_task_config_empty_url_disables_download(self):
+        """task YAML 显式置空 download_url 时禁用下载。"""
+        svc = self._svc(download_url="http://svc-url.example.com/pred.tgz")
+        config = {"9n_predictor_download_url": ""}
+        cmd = ctr.generate_ctr_download_command(
+            config, svc, defaults=self._defaults()
+        )
+        self.assertEqual(cmd, "")
+
+    def test_proxy_env_included_when_configured(self):
+        """配置代理时下载命令包含 proxy 环境变量。"""
+        svc = self._svc(download_url="http://oss.example.com/pred.tgz")
+        config = {"https_proxy_url": "http://proxy.jd.local:8080"}
+        cmd = ctr.generate_ctr_download_command(
+            config, svc, defaults=self._defaults()
+        )
+        self.assertIn("export https_proxy=http://proxy.jd.local:8080", cmd)
+
+    def test_shard_service_uses_base_name_for_paths(self):
+        """分片服务（name 含 -N 后缀）用 base_name 解析路径和 URL key。"""
+        svc = self._svc(
+            name="9n_remoteps-1", base_name="9n_remoteps",
+            compile=False, shard_index=1, shard_count=2,
+            download_url="http://oss.example.com/rps.tgz",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc,
+            defaults=self._defaults(remoteps_home="/workspace/9n_remoteps"),
+        )
+        # tgz 文件名用 base_name
+        self.assertIn("/tmp/9n_remoteps_release.tgz", cmd)
+        # 二进制路径用 base_name 对应的 home 和 binary_rel
+        self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
 
 
 class CheckCtrCompileStatusCommandTests(unittest.TestCase):

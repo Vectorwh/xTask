@@ -61,20 +61,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --conf_timeout_file=timeout.json
 --routing_file=routing.json
 
---enable_ucc=true
---ducc_application=jdos_custom-eaframework-read
---conf_ucc_readtoken=ce562a9708f34a4e9c13b1a3a010c11b
---ducc_name_space=xingyun_deploy_services
---conf_ucc_config=proxy-fundscale-unified
---ducc_profile=prod_default
---ducc_protocol=http
---ducc_refresh_ms=50000
-
---conf_ucc_ratelimit_key=proxy_ratelimit
---conf_ucc_timeout_key=proxy_timeout
---conf_ucc_inc_routing_key=proxy_routing_ht
---conf_ucc_dump_key=ucc_proxy_dump_key
---conf_ucc_shard_key=proxy_shard
+# 本地 allinone 部署关闭 DUCC，回退本地 conf（routing.json/timeout.json/ratelimit.json）
+--enable_ucc=false
 
 ################################################################################
 # qps rate limit
@@ -145,6 +133,54 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
     <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
 </configuration>
 JSF_EOF
+
+# 2.2 本地路由配置（enable_ucc=false 时 proxy 从 --conf_path 加载）
+# routing.json：模型路由到本地 predictor/featureserver 的 JSF 别名
+# predictor 别名对齐 ctr_predictor_template.sh 的 --jsf_alias
+# featureserver 别名对齐 ctr_featureserver_template.sh 的 --platform
+cat > ./conf/routing.json << ROUTING_EOF
+{
+    "model_routing_conf": [
+        {
+            "model_name": "{MODEL_ID}",
+            "predictor": [
+                "pred-fundscale-unirank-ht-8layer-v6-2-test"
+            ],
+            "fserving": "fs-fundscale-unirank-combo-ht-test"
+        }
+    ]
+}
+ROUTING_EOF
+
+# 2.3 本地超时配置（对齐 9n-proxy conf/timeout.json 格式）
+cat > ./conf/timeout.json << 'TIMEOUT_EOF'
+{
+    "model_timeout_conf": [
+        {
+            "total_timeout_ms": 100,
+            "model_list": [
+                "{MODEL_ID}"
+            ]
+        }
+    ]
+}
+TIMEOUT_EOF
+
+# 2.4 本地限流配置（对齐 9n-proxy conf/ratelimit.json 格式）
+cat > ./conf/ratelimit.json << 'RATELIMIT_EOF'
+{
+    "rate_limit_conf_map": {
+        "default": {
+            "undef_limit_qps": 1000,
+            "model_qps_list": []
+        },
+        "ht": {
+            "undef_limit_qps": 1000,
+            "model_qps_list": []
+        }
+    }
+}
+RATELIMIT_EOF
 
 # 3. 扩展参数注入（serving_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾

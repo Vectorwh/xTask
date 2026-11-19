@@ -306,6 +306,131 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
     return host, int(config.get("port", 9010) or 9010)
 
 
+# 各服务的二进制相对路径（相对于 service_home）
+# 发布包解压后为扁平结构：bin/ + conf/ + lib/ 在 service_home 下
+CTR_SERVICE_BINARY_PATHS = {
+    "9n_predictor": "bin/9n_predictor_server",
+    "9n_proxy": "bin/9n_proxy",
+    "9n_featureserver": "bin/9n_feature_server",
+    "9n_remoteps": "bin/9n_remoteps",
+}
+
+# 各服务的 home 目录配置键（ctr_config.json / task YAML 中）
+CTR_SERVICE_HOME_KEYS = {
+    "9n_predictor": "ctr_home",
+    "9n_proxy": "proxy_home",
+    "9n_featureserver": "featureserver_home",
+    "9n_remoteps": "remoteps_home",
+}
+
+
+def _get_service_download_url(config, svc, defaults=None):
+    """解析服务的发布包下载 URL。
+
+    优先级：task YAML 的 {base_name}_download_url > 服务定义中的 download_url。
+    支持 task YAML 便捷覆盖，无需重写整个 allinone_services 列表。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        str: 下载 URL，空字符串表示不下载
+    """
+    base_name = svc.get("base_name", svc.get("name", ""))
+
+    # task YAML 便捷覆盖：{base_name}_download_url
+    override_key = f"{base_name}_download_url"
+    override_url = config.get(override_key)
+    if override_url is not None:
+        return str(override_url).strip()
+
+    # 服务定义中的 download_url（ctr_config.json 或 task YAML 的 allinone_services）
+    return str(svc.get("download_url", "") or "").strip()
+
+
+def _get_service_home(config, svc, defaults=None):
+    """解析服务的 home 目录路径。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        str: 服务 home 目录绝对路径（容器内）
+    """
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+    base_name = svc.get("base_name", svc.get("name", ""))
+    home_key = CTR_SERVICE_HOME_KEYS.get(base_name, f"{base_name}_home")
+    default_home = defaults.get(home_key, f"/workspace/{base_name}")
+    return config.get(home_key, default_home)
+
+
+def generate_ctr_download_command(config, svc, defaults=None):
+    """生成 CTR 服务发布包下载+解压命令。
+
+    下载 .tgz 发布包到服务 home 目录并解压，替代镜像预置二进制或
+    容器内编译。幂等设计：二进制已存在时跳过下载（类似编译跳过逻辑）。
+
+    发布包结构约定：解压后在 service_home 下生成 bin/、conf/、lib/ 等
+    目录（扁平结构），二进制位于 {service_home}/{binary_rel_path}。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict（含 name/base_name 等）
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        str: 下载命令字符串；download_url 为空时返回空字符串
+    """
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+
+    download_url = _get_service_download_url(config, svc, defaults)
+    if not download_url:
+        return ""
+
+    base_name = svc.get("base_name", svc.get("name", ""))
+    service_home = _get_service_home(config, svc, defaults)
+    binary_rel = CTR_SERVICE_BINARY_PATHS.get(base_name, f"bin/{base_name}")
+    binary_path = f"{service_home}/{binary_rel}"
+
+    # 代理设置（内网 OSS 可能需要代理）
+    https_proxy = (
+        config.get("https_proxy_url")
+        or defaults.get("https_proxy_url", "")
+    )
+    http_proxy = (
+        config.get("http_proxy_url")
+        or defaults.get("http_proxy_url", "")
+    )
+    proxy_env = ""
+    if https_proxy:
+        proxy_env += f"export https_proxy={https_proxy}; "
+    if http_proxy:
+        proxy_env += f"export http_proxy={http_proxy}; "
+
+    tgz_path = f"/tmp/{base_name}_release.tgz"
+
+    # 幂等：二进制已存在则跳过；否则下载+解压+清理
+    return (
+        f"if [ -f '{binary_path}' ]; then "
+        f"echo 'Binary already exists at {binary_path}, skipping download.'; "
+        f"else "
+        f"mkdir -p {service_home} && "
+        f"{proxy_env}"
+        f"wget --no-verbose -O {tgz_path} '{download_url}' && "
+        f"cd {service_home} && "
+        f"tar xzf {tgz_path} && "
+        f"rm -f {tgz_path} && "
+        f"echo 'Downloaded and extracted {download_url} to {service_home}'; "
+        f"fi"
+    )
+
+
 def _build_script_params(config):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
@@ -330,6 +455,21 @@ def _build_script_params(config):
         "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
     )
 
+    # predictor_bins_path: 编译模式为 "output"（bazel 产物目录），
+    # 下载模式为 ""（发布包解压到 ctr_home 下，bin/ 直接在其下）。
+    # 用户可通过 task YAML 的 predictor_bins_path 显式覆盖。
+    predictor_svc = _find_service_by_name(config, defaults, "9n_predictor")
+    predictor_download_url = (
+        _get_service_download_url(config, predictor_svc, defaults)
+        if predictor_svc else ""
+    )
+    if "predictor_bins_path" in config:
+        predictor_bins_path = config.get("predictor_bins_path")
+    elif predictor_download_url:
+        predictor_bins_path = ""
+    else:
+        predictor_bins_path = defaults.get("predictor_bins_path", "output")
+
     return {
         "PORT": port,
         "MODEL_PATH": model_path,
@@ -345,11 +485,30 @@ def _build_script_params(config):
         "VISIBLE_DEVICES": visible_devices,
         # 编译产物目录：{ctr_home}/output/ 下含 bin/9n_predictor_server
         # 和 conf/（无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定）
-        "PREDICTOR_BINS_PATH": config.get(
-            "predictor_bins_path",
-            defaults.get("predictor_bins_path", "output"),
-        ),
+        # 下载模式为空：二进制在 {ctr_home}/bin/9n_predictor_server
+        "PREDICTOR_BINS_PATH": predictor_bins_path,
     }
+
+
+def _find_service_by_name(config, defaults, target_name):
+    """在 ctr_config.json 默认值或 task YAML 覆盖中查找指定服务定义。
+
+    Args:
+        config: 任务配置（task_config）
+        defaults: ctr_config.json 默认值字典
+        target_name: 目标服务名（如 "9n_predictor"）
+
+    Returns:
+        dict or None: 服务条目，未找到返回 None
+    """
+    services = defaults.get("allinone_services") or []
+    task_services = config.get("allinone_services")
+    if task_services:
+        services = task_services
+    for svc in services:
+        if svc.get("name") == target_name:
+            return dict(svc)
+    return None
 
 
 def _build_service_script_params(config, svc, defaults=None):
@@ -384,6 +543,11 @@ def _build_service_script_params(config, svc, defaults=None):
     if base_name == "9n_proxy":
         params["PROXY_HOME"] = config.get(
             "proxy_home", defaults.get("proxy_home", "/workspace/9n_proxy")
+        )
+        # MODEL_ID: routing.json/timeout.json 中模型路由的目标模型名，
+        # 与 predictor 的 dict.conf 模型 ID 保持一致
+        params["MODEL_ID"] = config.get(
+            "served_model_name", config.get("model_id", "")
         )
     elif base_name == "9n_featureserver":
         params["FEATURESERVER_HOME"] = config.get(
@@ -722,9 +886,17 @@ def generate_ctr_serv_commands(
     """生成 CTR allinone 各服务启动命令。
 
     CTR allinone 部署在同一宿主机上以独立容器运行多个服务：
-    - 9n_predictor: 容器内编译 + 模板脚本启动（compile=true）
-    - 9n_proxy: 模板脚本启动（script_template，gflags heredoc + nohup）
-    - 9n_featureserver / 9n_remoteps: 使用配置的 startup_command
+    - 9n_predictor: 容器内编译 + 模板脚本启动（compile=true），或
+      下载发布包（download_url 非空时优先于 compile）+ 模板脚本启动
+    - 9n_proxy: 模板脚本启动（script_template，gflags heredoc + nohup），
+      可选下载发布包（download_url）
+    - 9n_featureserver / 9n_remoteps: 使用配置的 startup_command 或
+      script_template，可选下载发布包（download_url）
+
+    发布包下载（download_url 非空）：
+    - 生成 download_cmd 字段，由 scheduler 在服务启动前执行
+    - predictor 的 download_url 优先于 compile（互斥），跳过容器内编译
+    - 各服务二进制路径由 CTR_SERVICE_BINARY_PATHS 映射
 
     扩展参数（gflags 覆盖）按服务隔离：
     - predictor: serving_extensiable_param（向后兼容）
@@ -740,6 +912,7 @@ def generate_ctr_serv_commands(
         list[dict]: 各服务启动信息，每项含:
             - name: 服务名
             - startup_cmd: 启动命令字符串
+            - download_cmd: 发布包下载命令字符串（无下载 URL 时为空字符串）
             - compile: 是否需要容器内编译
             - port: 服务端口
             - ready_endpoint: 就绪探测端点
@@ -757,7 +930,8 @@ def generate_ctr_serv_commands(
         logging.error("output_file_path is required for ctr serv commands.")
         return []
 
-    services = get_allinone_services(task_config)
+    defaults = _load_ctr_config_defaults()
+    services = get_allinone_services(task_config, defaults)
     if not services:
         logging.error("No CTR allinone services configured.")
         return []
@@ -812,10 +986,16 @@ def generate_ctr_serv_commands(
             )
             return []
 
+        # 发布包下载命令（download_url 为空时返回空字符串，不下载）
+        download_cmd = generate_ctr_download_command(
+            task_config, svc, defaults
+        )
+
         commands.append({
             "name": name,
             "startup_cmd": startup_cmd,
-            "compile": compile_needed,
+            "download_cmd": download_cmd,
+            "compile": compile_needed and not download_cmd,
             "port": int(svc.get("port", 9010)),
             "ready_endpoint": svc.get("ready_endpoint", "brpc_metrics"),
             "image_name": svc.get("image_name", ""),

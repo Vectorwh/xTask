@@ -86,17 +86,11 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --jdbg_data_dir=./jdbg
 --jdbg_enable_flag=false
 
-#ducc
---enable_ucc=true
---ducc_application=jdos_custom-eaframework-read
---conf_ucc_readtoken=ce562a9708f34a4e9c13b1a3a010c11b
---ducc_name_space=xingyun_deploy_services
---conf_ucc_config=fs-fundscale-unified
---ducc_profile=prod_default
---conf_ducc_key=feature_config
+#ducc（本地 allinone 部署关闭 DUCC，通过 enable_fs_hot_update 读取本地 fs_config.json）
+--enable_ucc=false
 
-# ducc特征配置key
---onefs_conf_ucc_key=onefs_config
+# ducc特征配置key（enable_ucc=false 时不使用）
+#--onefs_conf_ucc_key=onefs_config
 # 读取本地fs_config，优先级高于ducc
 --enable_fs_hot_update=true
 # A_B为item侧交叉实体时，B必须为item侧，A由此参数控制来自common还是item

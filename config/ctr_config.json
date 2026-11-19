@@ -41,6 +41,7 @@
                 "gpus": "all",
                 "shm_size": "8g",
                 "compile": true,
+                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-predictor/R2.13/9n_predictor_server_npu_R2.13.19.tgz",
                 "optional": false
             },
             {
@@ -52,6 +53,7 @@
                 "gpus": "",
                 "shm_size": "4g",
                 "compile": false,
+                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-proxy/9n_proxy_server_R2.3.7.tgz",
                 "optional": false
             },
             {
@@ -63,6 +65,7 @@
                 "gpus": "",
                 "shm_size": "4g",
                 "compile": false,
+                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-feature/R2.4/onefs_r2.4.7.tgz",
                 "optional": false
             },
             {
@@ -74,6 +77,7 @@
                 "gpus": "",
                 "shm_size": "4g",
                 "compile": false,
+                "download_url": "https://tensorflow-public-repo.s3-internal.cn-north-1.jdcloud-oss.com/ps_online/9n_predictor_ps_R2.3.0_bf16.tgz",
                 "optional": true,
                 "enable_key": "enable_remoteps",
                 "shard_count": 1

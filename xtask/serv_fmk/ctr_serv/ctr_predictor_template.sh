@@ -85,18 +85,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --jsf_alias=pred-fundscale-unirank-ht-8layer-v6-2-test
 --server_cluster=ht
 --use_cluster_limiter=false
-# ducc config
---enable_ucc=true
---ducc_application=jdos_custom-eaframework-read
---conf_ucc_readtoken=ce562a9708f34a4e9c13b1a3a010c11b
---ducc_name_space=xingyun_deploy_services
---conf_ucc_config=pred-fundscale-unified
---ducc_profile=prod_default
---ducc_protocol=http
---ducc_refresh_ms=50000
-
-# rate limiter config
---conf_ucc_ratelimit_key=predictor_rate_limit
+# ducc config（本地 allinone 部署关闭 DUCC，回退本地 conf 文件）
+--enable_ucc=false
 --conf_path=./conf
 --conf_ratelimit_file=ratelimit.json
 --permits_percentage=0.4
@@ -214,6 +204,18 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
     <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
 </configuration>
 JSF_EOF
+
+# 2.5 ratelimit.json（enable_ucc=false 时本地限流配置，对齐 9n-proxy conf/ratelimit.json 格式）
+cat > ./conf/ratelimit.json << 'RL_EOF'
+{
+    "rate_limit_conf_map": {
+        "default": {
+            "undef_limit_qps": 1000,
+            "model_qps_list": []
+        }
+    }
+}
+RL_EOF
 
 # 3. 扩展参数（serving_extensiable_param 透传到 gflags 文件）
 # 已存在的参数用 sed 原地更新（避免与上方 heredoc 基础配置重复），
