@@ -2054,13 +2054,39 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         cmd = ctr.generate_ctr_download_command(
             {}, svc, defaults=self._defaults()
         )
-        # find 查找二进制名
-        self.assertIn("find /workspace/9n-predictor -name '9n_predictor_server'", cmd)
-        # 嵌套 pkg/bin/ 上移逻辑
-        self.assertIn("basename", cmd)
-        self.assertIn("mv \"$pkg\"/*", cmd)
+        # find 定位深度 2 的 bin 目录（嵌套 pkg/bin/ 结构）
+        self.assertIn(
+            "find /workspace/9n-predictor -mindepth 2 -maxdepth 2 -name bin -type d",
+            cmd,
+        )
+        # find -exec 将 pkg/ 内容上移到 service_home
+        self.assertIn("-exec sh -c", cmd)
+        self.assertIn("dirname", cmd)
+        self.assertIn("mv \\$d/*", cmd)
         # 二进制直接在 service_home 下时创建 bin/ 移入
         self.assertIn("mkdir -p /workspace/9n-predictor/bin && mv", cmd)
+
+    def test_flatten_cmd_escapes_shell_vars_for_container(self):
+        r"""扁平化命令中的 shell 变量必须转义（\$），避免宿主机 shell 提前展开。
+
+        背景：exec_in_container 通过 sh -c "<cmd>" + shell=True 执行，
+        双引号内的 $var 会被宿主机 shell 展开为空，导致容器内
+        [ = '...' ] 报 unary operator expected。
+        """
+        svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # 容器内 shell 变量以 \$ 形式存在（宿主机 double-quote 中 \$ → $）
+        self.assertIn("\\$d", cmd)
+        self.assertIn("\\$1", cmd)
+        self.assertIn("\\$(dirname", cmd)
+        # 不应出现未转义的 "$var" 模式（双引号包裹的 shell 变量）
+        self.assertNotIn('"$', cmd)
+        # 不应出现旧实现中的 $found / $bdir / $pkg
+        self.assertNotIn("$found", cmd)
+        self.assertNotIn("$bdir", cmd)
+        self.assertNotIn("$pkg", cmd)
 
     def test_verify_cmd_present_after_flatten(self):
         """下载命令包含校验逻辑（扁平化后二进制仍不存在则报错退出）。"""

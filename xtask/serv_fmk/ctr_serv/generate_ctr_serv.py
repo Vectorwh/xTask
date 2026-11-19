@@ -452,23 +452,25 @@ def generate_ctr_download_command(config, svc, defaults=None):
     # 扁平化处理：部分发布包解压后含顶层目录（如
     # 9n_proxy_server_R2.3.7/bin/9n_proxy），需将嵌套目录内容上移到
     # service_home 使二进制路径符合预期 {service_home}/{binary_rel}。
-    # 安全约束：仅从 service_home 的子目录上移，不影响 service_home
-    # 本身或其父目录。
+    #
+    # 重要：本命令通过 exec_in_container 的 sh -c "<cmd>" 执行
+    # （shell=True），因此：
+    #   1. 不能使用双引号——会破坏外层 sh -c "..." 的引号配对
+    #   2. 容器内 shell 变量/命令替换的 $ 必须写成 \$ ——外层
+    #      double-quote 中 \$ 转义为 $，避免宿主 shell 提前展开
+    #   3. find -exec 的 {} 写成 {} （f-string 中无需转义），
+    #      \; 写成 \; 保持字面量
     flatten_cmd = (
-        f"if [ ! -f '{binary_path}' ]; then "
-        f"found=$(find {service_home} -name '{binary_name}' -type f 2>/dev/null | head -1); "
-        f"if [ -n \"$found\" ]; then "
-        f"bdir=$(dirname \"$found\"); "
         # 情况 1：二进制直接在 service_home 下（无 bin/ 目录）→ 创建 bin/ 移入
-        f"if [ \"$bdir\" = '{service_home}' ]; then "
-        f"mkdir -p {service_home}/bin && mv \"$found\" {service_home}/bin/; "
-        # 情况 2：二进制在嵌套 pkg/bin/ 下 → 将 pkg/ 内容上移到 service_home
-        f"elif [ \"$(basename \"$bdir\")\" = 'bin' ] && [ \"$bdir\" != '{service_home}/bin' ]; then "
-        f"pkg=$(dirname \"$bdir\"); "
-        f"mv \"$pkg\"/* {service_home}/ 2>/dev/null || true; "
-        f"rmdir \"$pkg\" 2>/dev/null || true; "
+        f"if [ ! -f '{binary_path}' ] && [ -f '{service_home}/{binary_name}' ]; then "
+        f"mkdir -p {service_home}/bin && mv {service_home}/{binary_name} {service_home}/bin/; "
         f"fi; "
-        f"fi; "
+        # 情况 2：二进制在嵌套 pkg/bin/ 下（深度 2 的 bin 目录）→
+        # find 定位后将 pkg/ 全部内容上移到 service_home
+        f"if [ ! -f '{binary_path}' ]; then "
+        f"find {service_home} -mindepth 2 -maxdepth 2 -name bin -type d "
+        f"-exec sh -c 'd=\\$(dirname \\$1); mv \\$d/* {service_home}/ 2>/dev/null || true; "
+        f"rmdir \\$d 2>/dev/null || true' _ {{}} \\; 2>/dev/null || true; "
         f"fi"
     )
 
