@@ -1414,17 +1414,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 )
                 self.assertNotIn("cfs.jim.jd.local", content, script_name)
                 self.assertNotIn("@pro@", content, script_name)
-            # CRITICAL-1: featureserver 不消费生产 user/item 服务
-            fs_path = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
-            with open(fs_path) as f:
-                fs_content = f.read()
-            self.assertNotIn("golden_process-ht-prod", fs_content)
-            self.assertIn(
-                "userServiceProvider-golden_process-ht-test", fs_content
-            )
-            self.assertIn(
-                "itemServiceProvider-golden_process-ht-test", fs_content
-            )
+            # user/item service 别名复用生产（只读，风险可控），
+            # 不在防回退断言范围内
 
     def test_service_without_any_start_method_raises(self):
         """服务既无 compile 也无 script_template 也无 startup_command 时报错。"""

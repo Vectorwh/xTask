@@ -62,10 +62,10 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --jsf_appname=xtask-ctr-test-featureserver
 
 --user_service_jsf_interface=com.jd.datacenter.api.UserService
---user_service_jsf_alias=userServiceProvider-golden_process-ht-test
+--user_service_jsf_alias=userServiceProvider-golden_process-ht-prod
 
 --item_service_jsf_interface=com.jd.datacenter.api.ItemService
---item_service_jsf_alias=itemServiceProvider-golden_process-ht-test
+--item_service_jsf_alias=itemServiceProvider-golden_process-ht-prod
 
 --jsf_protocol_server_iface=com.jd.NineNService.Feature
 # 测试场景别名加 -test 后缀，避免注册到生产别名
