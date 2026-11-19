@@ -815,6 +815,28 @@ class GetAllinoneServicesTests(unittest.TestCase):
             services[1]["startup_command"], "rps --idx=1 --total=2"
         )
 
+    def test_shard_startup_command_shell_variable_preserved(self):
+        """回归测试：${shard_index} 等 shell 变量引用不被占位符替换误伤。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 2,
+             "startup_command": "rps --idx={shard_index} "
+                                "--var=${shard_index} --n={shard_count}"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
+        )
+        # {shard_index} 占位符被替换，${shard_index} shell 变量保留
+        self.assertEqual(
+            services[0]["startup_command"],
+            "rps --idx=0 --var=${shard_index} --n=2"
+        )
+        self.assertEqual(
+            services[1]["startup_command"],
+            "rps --idx=1 --var=${shard_index} --n=2"
+        )
+
     def test_shard_count_1_no_expansion(self):
         """shard_count=1（默认）不展开，name 无后缀。"""
         services_def = [
@@ -1132,9 +1154,43 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(proxy_script) as f:
                 content = f.read()
         self.assertIn("/custom/proxy/home", content)
-        self.assertNotIn("{PROXY_HOME}", content)
+        # ${PROXY_HOME} 是 shell 变量引用会被保留，只断言独立占位符已替换
+        self.assertNotRegex(content, r'(?<!\$)\{PROXY_HOME\}')
         self.assertIn("--port=9110", content)
         self.assertNotIn("{PORT}", content)
+
+    def test_proxy_shell_variable_preserved(self):
+        """回归测试：${PROXY_HOME} 等 shell 变量引用不被占位符替换误伤。
+
+        旧 bug：str.replace 全局替换 {PROXY_HOME} 时把
+        PROXY_BIN="${PROXY_HOME}/bin/9n_proxy" 中的 {PROXY_HOME} 也替换了，
+        $ 残留导致 PROXY_BIN="$/custom/proxy/home/bin/9n_proxy"，
+        生产报错 ERROR: proxy binary not found。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010,
+                       "proxy_home": "/custom/proxy/home"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            with open(proxy_script) as f:
+                content = f.read()
+        # 占位符替换：PROXY_HOME 赋值行被替换为实际路径
+        self.assertIn('PROXY_HOME="/custom/proxy/home"', content)
+        # shell 变量引用保留：${PROXY_HOME} 不被替换
+        self.assertIn('PROXY_BIN="${PROXY_HOME}/bin/9n_proxy"', content)
+        # bug 症状：$ 残留导致路径前缀 $/
+        self.assertNotIn('$/custom', content)
+        self.assertNotIn('$/workspace', content)
 
     def test_proxy_local_conf_files_generated(self):
         """enable_ucc=false 时 proxy 脚本生成本地 routing/timeout/ratelimit conf。"""
@@ -1276,7 +1332,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(fs_script) as f:
                 content = f.read()
         self.assertIn("/custom/fs/home", content)
-        self.assertNotIn("{FEATURESERVER_HOME}", content)
+        # ${FEATURESERVER_HOME} 是 shell 变量引用会被保留，只断言独立占位符已替换
+        self.assertNotRegex(content, r'(?<!\$)\{FEATURESERVER_HOME\}')
         self.assertIn("--port=22690", content)
         self.assertNotIn("{PORT}", content)
 

@@ -250,11 +250,14 @@ def get_allinone_services(config, defaults=None):
             shard["shard_count"] = shard_count
             shard["base_name"] = base_name
             if startup_tpl:
-                shard["startup_command"] = (
-                    startup_tpl
-                    .replace("{shard_index}", str(idx))
-                    .replace("{shard_count}", str(shard_count))
+                # 同 generate_ctr_script：负向断言避免误替换 ${shard_index}
+                expanded_cmd = re.sub(
+                    r"(?<!\$)\{shard_index\}", str(idx), startup_tpl
                 )
+                expanded_cmd = re.sub(
+                    r"(?<!\$)\{shard_count\}", str(shard_count), expanded_cmd
+                )
+                shard["startup_command"] = expanded_cmd
             expanded.append(shard)
 
     # 校验 name/port 唯一性（展开后）
@@ -602,7 +605,12 @@ def generate_ctr_script(
 
     script_content = template
     for key, value in params.items():
-        script_content = script_content.replace(f"{{{key}}}", str(value))
+        # 用负向断言避免误替换 shell 变量 ${VAR} 中的 {VAR}：
+        # 模板中 PROXY_BIN="${PROXY_HOME}/bin/..." 的 {PROXY_HOME} 是 shell
+        # 变量引用，不应被 Python 占位符替换（否则 $ 残留导致路径错误）。
+        script_content = re.sub(
+            rf"(?<!\$)\{{{re.escape(key)}\}}", lambda m: str(value), script_content
+        )
 
     # 插入扩展参数（serving_extensiable_param 透传到 gflags 文件）
     # 已存在的参数用 sed 原地更新（避免与 heredoc 基础配置重复），
