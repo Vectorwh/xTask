@@ -461,16 +461,20 @@ def generate_ctr_download_command(config, svc, defaults=None):
     #   3. find -exec 的 {} 写成 {} （f-string 中无需转义），
     #      \; 写成 \; 保持字面量
     flatten_cmd = (
-        # 情况 1：二进制直接在 service_home 下（无 bin/ 目录）→ 创建 bin/ 移入
+        # 情况 1：二进制在嵌套目录中（pkg/bin/binary 或 pkg/binary）→
+        # find 按二进制名定位，将包含目录（bin/ 的父目录或直接父目录）
+        # 的全部内容上移到 service_home
+        f"if [ ! -f '{binary_path}' ]; then "
+        f"find {service_home} -mindepth 2 -name {binary_name} -type f "
+        f"-exec sh -c 'p=\\$(dirname \\$1); "
+        f"if [ \\$(basename \\$p) = bin ]; then p=\\$(dirname \\$p); fi; "
+        f"mv \\$p/* {service_home}/ 2>/dev/null || true; "
+        f"rmdir \\$p 2>/dev/null || true' _ {{}} \\; 2>/dev/null || true; "
+        f"fi; "
+        # 情况 2：二进制直接在 service_home 下（无 bin/ 目录，可能由
+        # 情况 1 的 pkg/binary 结构上移产生）→ 创建 bin/ 移入
         f"if [ ! -f '{binary_path}' ] && [ -f '{service_home}/{binary_name}' ]; then "
         f"mkdir -p {service_home}/bin && mv {service_home}/{binary_name} {service_home}/bin/; "
-        f"fi; "
-        # 情况 2：二进制在嵌套 pkg/bin/ 下（深度 2 的 bin 目录）→
-        # find 定位后将 pkg/ 全部内容上移到 service_home
-        f"if [ ! -f '{binary_path}' ]; then "
-        f"find {service_home} -mindepth 2 -maxdepth 2 -name bin -type d "
-        f"-exec sh -c 'd=\\$(dirname \\$1); mv \\$d/* {service_home}/ 2>/dev/null || true; "
-        f"rmdir \\$d 2>/dev/null || true' _ {{}} \\; 2>/dev/null || true; "
         f"fi"
     )
 

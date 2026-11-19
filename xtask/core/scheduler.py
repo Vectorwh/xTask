@@ -2952,11 +2952,12 @@ def _prepare_runtime_dependencies(context):
                 timeout=600,
             )
             if not download_result.success:
-                detail = (
-                    download_result.stderr
-                    or download_result.stdout
-                    or "unknown error"
-                )
+                parts = []
+                if download_result.stdout and download_result.stdout.strip():
+                    parts.append(f"stdout: {download_result.stdout.strip()}")
+                if download_result.stderr and download_result.stderr.strip():
+                    parts.append(f"stderr: {download_result.stderr.strip()}")
+                detail = "; ".join(parts) or "unknown error"
                 _fail_stage(
                     context,
                     f"CTR service {name} release package download "

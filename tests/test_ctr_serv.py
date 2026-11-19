@@ -2054,17 +2054,34 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         cmd = ctr.generate_ctr_download_command(
             {}, svc, defaults=self._defaults()
         )
-        # find 定位深度 2 的 bin 目录（嵌套 pkg/bin/ 结构）
+        # find 按二进制名定位（处理 pkg/bin/binary 和 pkg/binary 两种结构）
         self.assertIn(
-            "find /workspace/9n-predictor -mindepth 2 -maxdepth 2 -name bin -type d",
+            "find /workspace/9n-predictor -mindepth 2 -name 9n_predictor_server -type f",
             cmd,
         )
-        # find -exec 将 pkg/ 内容上移到 service_home
+        # find -exec 将包含目录内容上移到 service_home
         self.assertIn("-exec sh -c", cmd)
         self.assertIn("dirname", cmd)
-        self.assertIn("mv \\$d/*", cmd)
+        self.assertIn("mv \\$p/*", cmd)
         # 二进制直接在 service_home 下时创建 bin/ 移入
         self.assertIn("mkdir -p /workspace/9n-predictor/bin && mv", cmd)
+
+    def test_flatten_cmd_handles_pkg_without_bin_subdir(self):
+        """扁平化逻辑处理 pkg/binary（无 bin/ 子目录）结构。
+
+        当二进制直接在包根目录（不在 bin/ 下）时，basename 判断
+        不等于 bin，直接将包根内容上移，再由后续 if 移入 bin/。
+        """
+        svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # basename 判断：如果父目录是 bin/ 则再取上一级（包根目录）
+        self.assertIn("\\$(basename \\$p) = bin", cmd)
+        # 扁平化（情况 1）在根级移入（情况 2）之前执行
+        flatten_pos = cmd.index("find /workspace/9n-predictor -mindepth 2")
+        mkdir_pos = cmd.index("mkdir -p /workspace/9n-predictor/bin")
+        self.assertLess(flatten_pos, mkdir_pos)
 
     def test_flatten_cmd_escapes_shell_vars_for_container(self):
         r"""扁平化命令中的 shell 变量必须转义（\$），避免宿主机 shell 提前展开。
@@ -2078,15 +2095,17 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
             {}, svc, defaults=self._defaults()
         )
         # 容器内 shell 变量以 \$ 形式存在（宿主机 double-quote 中 \$ → $）
-        self.assertIn("\\$d", cmd)
+        self.assertIn("\\$p", cmd)
         self.assertIn("\\$1", cmd)
         self.assertIn("\\$(dirname", cmd)
+        self.assertIn("\\$(basename", cmd)
         # 不应出现未转义的 "$var" 模式（双引号包裹的 shell 变量）
         self.assertNotIn('"$', cmd)
-        # 不应出现旧实现中的 $found / $bdir / $pkg
+        # 不应出现旧实现中的 $found / $bdir / $pkg / $d
         self.assertNotIn("$found", cmd)
         self.assertNotIn("$bdir", cmd)
         self.assertNotIn("$pkg", cmd)
+        self.assertNotIn("$d", cmd)
 
     def test_verify_cmd_present_after_flatten(self):
         """下载命令包含校验逻辑（扁平化后二进制仍不存在则报错退出）。"""
