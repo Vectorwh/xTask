@@ -60,11 +60,11 @@ def resolve_hardware_type(config, defaults=None):
 
 
 def resolve_ctr_image_name(config, defaults=None):
-    """按 hardware_type 从顶层配置解析硬件相关镜像名。
+    """按 hardware_type 从顶层配置解析镜像名。
 
-    9n_predictor 是唯一依赖宿主机硬件（gpu/npu/cpu）的服务，其
-    image_name 在配置中留空，由本函数根据 hardware_type 从顶层
-    gpu_image_name / cpu_image_name / npu_image_name 选择。
+    所有 CTR allinone 服务统一使用按 hardware_type 选择的镜像，
+    各服务 image_name 在配置中留空，由本函数根据 hardware_type
+    从顶层 gpu_image_name / cpu_image_name / npu_image_name 选择。
 
     Args:
         config: 任务配置（task_config）或引擎配置
@@ -175,8 +175,8 @@ def get_allinone_services(config, defaults=None):
     """解析 allinone 服务列表，过滤可选服务，展开分片。
 
     CTR allinone 部署在同一宿主机上以独立容器运行 9n_predictor、
-    9n_proxy、9n_featureserver、9n_remoteps 等服务。各服务使用不同
-    镜像，需分别配置端口和启动参数。
+    9n_proxy、9n_featureserver、9n_remoteps 等服务。所有服务统一
+    使用按 hardware_type 选择的镜像，需分别配置端口和启动参数。
 
     optional=true 的服务（如 9n_remoteps）由 task YAML 通过 enable_key
     控制是否部署，缺省不部署。
@@ -269,13 +269,11 @@ def get_allinone_services(config, defaults=None):
             f"Duplicate service ports in allinone_services: {ports}"
         )
 
-    # 硬件相关服务（predictor）：image_name 留空时按 hardware_type
-    # 从顶层 gpu_image_name / cpu_image_name / npu_image_name 解析。
-    # 其余服务（proxy/featureserver/remoteps）镜像与硬件无关，直接使用
-    # 配置中的 image_name。
+    # 所有 CTR 服务统一按 hardware_type 从顶层 gpu_image_name /
+    # cpu_image_name / npu_image_name 选择镜像，不再按服务细分。
+    # 服务级 image_name 非空时优先使用（向后兼容显式覆盖）。
     for svc in expanded:
-        if (not svc.get("image_name")
-                and svc.get("base_name", svc.get("name")) == "9n_predictor"):
+        if not svc.get("image_name"):
             svc["image_name"] = resolve_ctr_image_name(config, defaults)
 
     return expanded

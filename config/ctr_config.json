@@ -4,7 +4,7 @@
         "image_home": "9n-predictor",
         "gpu_image_name": "openeuler-cuda12.8-torch2.10-dev-20261008",
         "cpu_image_name": "openeuler24.03-cpu-dev",
-        "npu_image_name": "openeuler24.03-cann-dev",
+        "npu_image_name": "openeuler24.03-cann9.0.0-dev",
         "enable_proxy": true,
         "https_proxy_url": "http://bamboo-proxy.jd.com:80",
         "http_proxy_url": "http://bamboo-proxy.jd.com:80",
@@ -27,7 +27,6 @@
         "allinone_services": [
             {
                 "name": "9n_predictor",
-                "image_name": "",
                 "port": 9010,
                 "startup_command": "",
                 "ready_endpoint": "brpc_metrics",
@@ -38,7 +37,6 @@
             },
             {
                 "name": "9n_proxy",
-                "image_name": "openeuler24.03-cpu-dev",
                 "port": 9110,
                 "script_template": "ctr_proxy_template.sh",
                 "ready_endpoint": "brpc_metrics",
@@ -49,7 +47,6 @@
             },
             {
                 "name": "9n_featureserver",
-                "image_name": "openeuler24.03-cpu-dev",
                 "port": 22690,
                 "script_template": "ctr_featureserver_template.sh",
                 "ready_endpoint": "brpc_metrics",
@@ -60,7 +57,6 @@
             },
             {
                 "name": "9n_remoteps",
-                "image_name": "openeuler24.03-cpu-dev",
                 "port": 8010,
                 "script_template": "ctr_remoteps_template.sh",
                 "ready_endpoint": "brpc_metrics",

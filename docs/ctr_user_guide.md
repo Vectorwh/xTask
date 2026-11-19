@@ -7,18 +7,19 @@
 
 ### 1.1 镜像
 
-CTR allinone 部署在同一宿主机上以独立容器运行多个服务，各服务使用不同镜像：
+CTR allinone 部署在同一宿主机上以独立容器运行多个服务，**所有服务统一使用同一种镜像**，
+按启动机器 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择：
 
 | 服务 | 镜像 | 端口 | 说明 |
 | --- | --- | --- | --- |
 | 9n_predictor | 按 `hardware_type` 从 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择 | 9010 | 主容器，唯一依赖宿主机硬件的服务 |
-| 9n_proxy | `openeuler24.03-cpu-dev` | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
-| 9n_featureserver | `openeuler24.03-cpu-dev` | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
-| 9n_remoteps | `openeuler24.03-cpu-dev` | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
+| 9n_proxy | 同上 | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
+| 9n_featureserver | 同上 | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
+| 9n_remoteps | 同上 | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
 
-predictor 的 `image_name` 在 `config/ctr_config.json` 中留空，由代码按 `hardware_type`
-从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 解析；其余服务镜像直接在
-`allinone_services` 数组中配置，task YAML 可覆盖。
+各服务的 `image_name` 在 `config/ctr_config.json` 中默认留空，由代码按 `hardware_type`
+从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 统一解析；某服务需要独立镜像时，
+可在 `allinone_services` 数组中为该服务显式设置 `image_name` 覆盖（task YAML 同理）。
 
 ### 1.2 9n-predictor 发布包
 
@@ -95,7 +96,7 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
 | `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
 | `port` | 否 | gRPC 服务端口，默认 9010（ctr_config.json `default_port`） |
-| `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定 predictor 镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
+| `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定所有 CTR 服务镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
 | `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
@@ -170,7 +171,7 @@ CTR allinone 在同一宿主机上以独立容器运行多个服务（9n_predict
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `name` | 是 | 服务名，用于容器命名和日志标识 |
-| `image_name` | 是* | 容器镜像名（不含 image_home 前缀）；predictor 留空（`""`），由代码按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 解析 |
+| `image_name` | 否 | 容器镜像名（不含 image_home 前缀）；默认留空，由代码按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 统一解析；非空时优先使用该值（显式覆盖） |
 | `port` | 是 | 服务端口，各服务必须唯一 |
 | `startup_command` | 是* | 启动命令（`script_template` 的服务可留空） |
 | `script_template` | 否 | 启动脚本模板名（位于 `xtask/serv_fmk/ctr_serv/`），如 `ctr_proxy_template.sh`；设置后从模板生成启动脚本（gflags heredoc + nohup），忽略 `startup_command` |
@@ -223,21 +224,20 @@ predictor 固定使用 `ctr_predictor_template.sh` 模板。
 enable_remoteps: true
 benchmark_target_service: 9n_proxy
 allinone_services:
+  # 所有服务的 image_name 默认留空，统一按 hardware_type
+  # 从顶层 gpu_image_name / cpu_image_name / npu_image_name 解析；
+  # 需要独立镜像时为该服务显式设置 image_name 覆盖。
   - name: 9n_predictor
-    image_name: ""              # 留空，按 hardware_type 从顶层 gpu/cpu/npu_image_name 解析
     port: 9010
     gpus: all
     shm_size: 8g
   - name: 9n_proxy
-    image_name: openeuler24.03-cpu-dev
     port: 9110
     script_template: ctr_proxy_template.sh
   - name: 9n_featureserver
-    image_name: openeuler24.03-cpu-dev
     port: 22690
     script_template: ctr_featureserver_template.sh
   - name: 9n_remoteps
-    image_name: openeuler24.03-cpu-dev
     port: 8010
     script_template: ctr_remoteps_template.sh
     shard_count: 4          # 部署 4 个分片容器，端口 8010~8013，ps_id=0~3, ps_count=4
@@ -261,9 +261,9 @@ benchmark 请求可发到不同服务：
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `image_home` | `9n-predictor` | 镜像名前缀 |
-| `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件 predictor 镜像 |
-| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 硬件 predictor 镜像 |
-| `npu_image_name` | `openeuler24.03-cann-dev` | NPU 硬件 predictor 镜像 |
+| `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件镜像（所有 CTR 服务统一使用） |
+| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 硬件镜像（所有 CTR 服务统一使用） |
+| `npu_image_name` | `openeuler24.03-cann-dev` | NPU 硬件镜像（所有 CTR 服务统一使用） |
 | `default_port` | 9010 | 默认 gRPC 端口 |
 | `ctr_home` | `/workspace/9n-predictor` | 容器内发布包路径 |
 | `predictor_bins_path` | `""` | predictor 二进制子路径（空 = bin/ 在 ctr_home 下） |
@@ -385,7 +385,7 @@ benchmark:
 CTR service 9n_proxy failed to start within 601 seconds (port 9011).
 ```
 排查方向：
-- 该服务镜像不存在（检查 `allinone_services` 中的 `image_name`）
+- 该服务镜像不存在（检查 `hardware_type` 对应的顶层镜像名，或 `allinone_services` 中显式覆盖的 `image_name`）
 - 端口被占用（分片服务端口范围与其他服务冲突时启动前会报 ValueError）
 - `startup_command` 配置错误（PLACEHOLDER 未替换为真实启动命令）
 

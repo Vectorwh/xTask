@@ -11,10 +11,10 @@ CTR 引擎对齐 9n-predictor `docker/openeuler24.03-cuda12.8-torch2.10` 镜像�
 run.sh 启动流程，在 xTask 中实现端到端的"下载安装包 → 启动 → 基准测试 → 结果处理"能力。
 
 CTR 采用 **allinone 多容器部署**：同一宿主机上以独立容器分别运行 9n_predictor、
-9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。各服务使用不同镜像：
-predictor 按 `hardware_type` 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name`
-选择镜像，作为主容器兼容 SSH 挂载/GPU/NPU 推断逻辑；proxy/featureserver/remoteps
-统一使用 `openeuler24.03-cpu-dev`。
+9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。**所有服务统一使用
+同一种镜像**：按启动机器 `hardware_type` 从顶层 `gpu_image_name`/`cpu_image_name`/
+`npu_image_name` 选择，predictor 作为主容器兼容 SSH 挂载/GPU/NPU 推断逻辑；
+服务级 `image_name` 非空时优先使用（显式覆盖）。
 
 与 xLLM 等引擎的关键差异：
 
@@ -70,8 +70,8 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 │                                                                  │
 │  1. 解析 allinone 服务列表（可选过滤 + 分片展开）                 │
 │  2. 为每服务创建独立容器（predictor 为主容器）                    │
-│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / NPU（按 hardware_type 选镜像）│
-│     ├─ 9n_proxy / 9n_featureserver: 各自镜像 + 端口               │
+│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / NPU（主容器）                 │
+│     ├─ 9n_proxy / 9n_featureserver: 统一镜像 + 端口               │
 │     └─ 9n_remoteps-{0..N-1}: 分片容器，端口递增                   │
 │  3. 发布包下载（download_url 非空的服务，wget + tar 解压）        │
 │  4. 依次在各服务容器中执行启动命令                                │
@@ -105,7 +105,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 | `get_allinone_services` | 解析 allinone 服务列表：可选服务过滤（enable_key）→ 分片展开（shard_count > 1 时生成 `{base}-{idx}` 条目，端口递增，startup_command 占位符替换）→ name/port 唯一性校验 |
 | `get_ctr_benchmark_endpoint` | 按 `benchmark_target_service` 返回 (host, port)：精确匹配 → 分片回退（`{target}-0`）→ 回退 9n_predictor |
 | `generate_ctr_download_command` | 生成发布包下载命令：`wget` .tgz → `tar xzf` 解压到 service_home；二进制已存在时跳过下载（幂等）；支持 http_proxy/https_proxy 代理设置；download_url 为空时返回空字符串 |
-| `resolve_ctr_image_name` | 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析 predictor 镜像名（仅 predictor 生效，其余服务用各自 image_name） |
+| `resolve_ctr_image_name` | 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析镜像名（所有 CTR allinone 服务统一使用；服务级 image_name 非空时优先） |
 | `generate_ctr_script` | 生成服务启动脚本（泛化版）：接受 `template_name`（默认 `ctr_predictor_template.sh`）、`params`（占位符字典）、`extensiable_param`（gflags 扩展参数）；占位符替换 + sed 注入扩展参数 + 写文件 chmod 755 |
 | `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/BIN_PATH（ctr_home + predictor_bins_path 拼接，predictor_bins_path 默认空串时 BIN_PATH 即 ctr_home）/PREDICTOR_BINS_PATH |
 | `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认 `/workspace/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认 `/workspace/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认 `/workspace/9n_remoteps`） |
@@ -233,7 +233,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 | `_prepare_single_host_client_container` | CTR 分流：`engine_type == "ctr"` 时调用 `_prepare_ctr_allinone_containers` |
 | `_start_and_wait_service` | CTR 分流：CTR 恒走 allinone 路径，`state["ctr_allinone_containers"]` 缺失时 fail，否则调用 `_start_ctr_allinone_services` |
 | 下载阶段 | `_prepare_runtime_dependencies`：遍历 allinone 服务，`download_url` 非空时在对应容器执行 `generate_ctr_download_command`（wget + tar 解压，超时 600 秒），下载失败即 fail |
-| 容器配置生成 | 每个服务的 `--gpus`/`--shm-size` 由 `_prepare_ctr_allinone_containers` 从服务级 svc dict 读取并覆盖 engine_config（顶层不再配置 gpus/shm_size）；`--security-opt seccomp=unconfined` 顶层配置对所有容器生效；`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；predictor 镜像由 `get_container_config` 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 选择；其余服务按各自 allinone_services 配置 |
+| 容器配置生成 | 每个服务的 `--gpus`/`--shm-size` 由 `_prepare_ctr_allinone_containers` 从服务级 svc dict 读取并覆盖 engine_config（顶层不再配置 gpus/shm_size）；`--security-opt seccomp=unconfined` 顶层配置对所有容器生效；`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；所有服务镜像由 `get_allinone_services` 统一按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析（服务级 image_name 非空时优先） |
 | benchmark 分发 | `benchmark_type == "ctr_bench"` → `generate_ctr_bench_script` |
 | `_cleanup_scheduler` | CTR 清理：遍历 `state["ctr_allinone_containers"]` 中所有容器依次停止删除 |
 | 结果处理 | `result_postprocess` / `acc_result_postprocess` → `ctr_bench_post_process` / `ctr_bench_acc_post_process` |

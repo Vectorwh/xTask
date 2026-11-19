@@ -754,7 +754,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
                     "startup_command": "cmd"}]
         services = ctr.get_allinone_services(
             {"allinone_services": custom},
-            defaults={"allinone_services": self.DEFAULT_SERVICES},
+            defaults={"allinone_services": self.DEFAULT_SERVICES,
+                      "gpu_image_name": "pred-gpu-img"},
         )
         self.assertEqual(len(services), 1)
         self.assertEqual(services[0]["name"], "custom_svc")
@@ -774,7 +775,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
              "startup_command": "rps --shard={shard_index}"},
         ]
         services = ctr.get_allinone_services(
-            {}, defaults={"allinone_services": services_def}
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
         )
         names = [s["name"] for s in services]
         self.assertEqual(
@@ -789,7 +791,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
              "shard_count": 4, "startup_command": "rps"},
         ]
         services = ctr.get_allinone_services(
-            {}, defaults={"allinone_services": services_def}
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
         )
         ports = [s["port"] for s in services]
         self.assertEqual(ports, [9013, 9014, 9015, 9016])
@@ -802,7 +805,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
              "startup_command": "rps --idx={shard_index} --total={shard_count}"},
         ]
         services = ctr.get_allinone_services(
-            {}, defaults={"allinone_services": services_def}
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
         )
         self.assertEqual(
             services[0]["startup_command"], "rps --idx=0 --total=2"
@@ -832,7 +836,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
              "shard_count": 2, "startup_command": "rps"},
         ]
         services = ctr.get_allinone_services(
-            {}, defaults={"allinone_services": services_def}
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
         )
         for idx, svc in enumerate(services):
             self.assertEqual(svc["shard_index"], idx)
@@ -875,7 +880,8 @@ class GetAllinoneServicesTests(unittest.TestCase):
         ]
         services = ctr.get_allinone_services(
             {"enable_remoteps": True},
-            defaults={"allinone_services": services_def},
+            defaults={"allinone_services": services_def,
+                      "gpu_image_name": "pred-gpu-img"},
         )
         self.assertEqual(len(services), 3)
         self.assertEqual(services[1]["name"], "9n_remoteps-0")
@@ -887,6 +893,7 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
 
     DEFAULTS = {
         "benchmark_target_service": "9n_predictor",
+        "gpu_image_name": "pred-gpu-img",
         "allinone_services": [
             {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
             {"name": "9n_proxy", "port": 9011, "optional": False},
@@ -924,6 +931,7 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
         """目标服务被分片展开后，回退到首个分片端口。"""
         defaults = {
             "benchmark_target_service": "9n_predictor",
+            "gpu_image_name": "pred-gpu-img",
             "allinone_services": [
                 {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
                 {"name": "9n_remoteps", "port": 9020, "optional": False,
@@ -953,11 +961,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
              "gpus": "all", "shm_size": "8g", "optional": False},
             {"name": "9n_proxy", "port": 9110,
              "script_template": "ctr_proxy_template.sh",
-             "image_name": "proxy-img",
+             "image_name": "",
              "gpus": "", "shm_size": "4g", "optional": False},
             {"name": "9n_featureserver", "port": 22690,
              "script_template": "ctr_featureserver_template.sh",
-             "image_name": "fs-img",
+             "image_name": "",
              "gpus": "", "shm_size": "4g", "optional": False},
         ],
     }
@@ -985,8 +993,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn(
             "bash start_ctr_9n_predictor.sh", commands[0]["startup_cmd"]
         )
-        # predictor image_name 为空 → 按 hardware_type=gpu 解析为 gpu_image_name
+        # 所有服务 image_name 为空 → 统一按 hardware_type=gpu 解析
         self.assertEqual(commands[0]["image_name"], "pred-gpu-img")
+        self.assertEqual(commands[1]["image_name"], "pred-gpu-img")
+        self.assertEqual(commands[2]["image_name"], "pred-gpu-img")
         self.assertEqual(commands[0]["port"], 9010)
         # proxy uses proxy template script
         self.assertIn(
