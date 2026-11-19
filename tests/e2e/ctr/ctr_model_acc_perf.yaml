@@ -18,9 +18,10 @@ benchmark:
     request_count: 1000             # 默认 1000
     batch_size: 1
     concurrency: 1                  # 并发数，默认 1
-# 生产配置已内置在 ctr_serv_template.sh heredoc 中，
-# 此处仅覆盖测试特定参数（JSF 别名加 -test 后缀，避免注册到生产别名）
-serving_extensiable_param:
-  platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+# 生产配置已内置在 ctr_predictor_template.sh heredoc 中，
+# JSF 别名模板已加 -test 后缀（pred-fundscale-unirank-ht-8layer-v6-2-test），
+# 无需额外覆盖。如需自定义别名，通过 serving_extensiable_param 覆盖：
+# serving_extensiable_param:
+#   platform: my-custom-alias-test
+#   jsf_protocol_server_alias: my-custom-alias-test
+#   jsf_alias: my-custom-alias-test

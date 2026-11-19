@@ -1,0 +1,127 @@
+#!/bin/bash
+# 9n_remoteps 服务启动脚本
+# 由 xtask/serv_fmk/ctr_serv/generate_ctr_serv.py 自动生成
+#
+# gflags 配置对齐生产 ps-fundscale-unified 典型配置。
+# 分片参数：-ps_id={SHARD_INDEX}、-ps_count={SHARD_COUNT}，
+# 由分片展开机制自动替换（shard_count>1 时每分片独立容器）。
+# 测试场景 platform 默认加 -test 后缀，避免注册到生产别名；
+# 可通过 9n_remoteps_extensiable_param 覆盖任意 gflags 参数。
+#
+# 就绪检测：HTTP GET /brpc_metrics 返回 200（brpc 内置端点）
+
+set -e
+
+# 二进制路径：remoteps 镜像内安装路径，通过 REMOTEPS_HOME 配置
+REMOTEPS_HOME="{REMOTEPS_HOME}"
+REMOTEPS_BIN="${REMOTEPS_HOME}/bin/9n_remoteps"
+
+if [ ! -f "${REMOTEPS_BIN}" ]; then
+    echo "ERROR: remoteps binary not found: ${REMOTEPS_BIN}"
+    exit 1
+fi
+
+# 运行时目录即脚本当前目录（xTask outputs 任务目录），
+# 由 scheduler 的 "cd {output_dir}; bash start_ctr_remoteps-{idx}.sh" 保证。
+GFLAG_FILE="./conf/9n_remoteps.gflags"
+
+# 1. 清理旧运行时目录（对齐 predictor/proxy/featureserver 模板）
+elements=("./logs" "./jsf" "./conf")
+for element in "${elements[@]}"; do
+  if [ -d "$element" ]; then
+    rm -rf "$element"
+  fi
+done
+mkdir -p ./logs ./jsf ./conf
+
+# 2. 生成 9n_remoteps.gflags（对齐生产 ps-fundscale-unified 典型配置）
+# 分片参数 ps_id/ps_count 由模板占位符替换：
+#   shard_count=1 时 ps_id=0, ps_count=1（单分片即完整 PS）
+#   shard_count=N 时每分片 ps_id=idx, ps_count=N
+cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
+-port={PORT}
+-num_threads=32
+-log_dir=./logs
+-logbufsecs=0
+-logtostderr=false
+-use_multi_inference=false
+-jsf_consumer_file=./conf/jsf-consumer.xml
+-jsf_support=true
+
+-jsf_iface=com.jd.NineNService.Predictor
+# 测试场景别名加 -test 后缀，避免注册到生产别名
+-platform=pred-gp-g36281m115486-ht-test
+
+-compass_log_ratio=1000
+-compass_writer=true
+-compass_null_sid=true
+-compass_writer_fix=true
+-compass_file_suffix=ps_compass
+-version_manager_conf_path=./conf/version_manager.conf
+-normal_guard=false
+-version_placeholder=VER
+
+-ps_id={SHARD_INDEX}
+-ps_count={SHARD_COUNT}
+
+-append_file_name=false
+-jimdb_space_id=15181
+-jimdb_token=2855592146199021307
+-jimdb_cfs_url=cfs.jim.jd.local
+-parallel_control=16
+-signal_api_user=9n_model
+-signal_api_token=288f4eb1
+-build_model_version=202203251352
+
+--jsf_appid=1725015
+--jsf_appname=jdos_ps-fundscale-unified
+
+# 业务域名，用于拼接 redis 存储的 key，格式： business_domain:model_name
+--business_domain=pred-fundscale-unified@pro@1786198555
+--server_cluster=ht
+--ps_multi_model=true
+
+--ps_unique_key=true
+--ps_timeout_ms=20
+--ps_sub_threads_num=3
+GFLAGS_EOF
+
+# 2.1 jsf-consumer.xml（对齐 predictor/proxy/featureserver 模板）
+cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
+    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+</configuration>
+JSF_EOF
+
+# 2.2 version_manager.conf 占位（remoteps 启动需要，内容由 DUCC 或镜像预置）
+if [ ! -f ./conf/version_manager.conf ]; then
+    echo '{}' > ./conf/version_manager.conf
+fi
+
+# 3. 扩展参数注入（9n_remoteps_extensiable_param 覆盖 gflags）
+# 已存在的参数用 sed 原地更新，不存在的追加到末尾
+$CTR_EXTENSIABLE_GFLAGS
+
+# 4. 后台启动 9n_remoteps（对齐 predictor/proxy/featureserver 模板）
+# scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
+# 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
+echo "Starting 9n_remoteps on port {PORT} (ps_id={SHARD_INDEX}, ps_count={SHARD_COUNT})..."
+cd "${REMOTEPS_HOME}"
+nohup "${REMOTEPS_BIN}" --flagfile="${GFLAG_FILE}" \
+    > ./logs/9n_remoteps.log 2>&1 &
+REMOTEPS_PID=$!
+echo "${REMOTEPS_PID}" > ./logs/9n_remoteps.pid
+echo "9n_remoteps started in background (PID: ${REMOTEPS_PID})"
+echo "Log: ./logs/9n_remoteps.log"
+
+# 短暂等待后检查进程是否立即退出（配置错误/端口占用等）
+sleep 2
+if ! kill -0 "${REMOTEPS_PID}" 2>/dev/null; then
+    echo "ERROR: 9n_remoteps exited immediately (PID ${REMOTEPS_PID})."
+    echo "=== Last 50 lines of log ==="
+    tail -n 50 ./logs/9n_remoteps.log 2>/dev/null || echo "(no log output)"
+    exit 1
+fi
+echo "Startup script completed, waiting for /brpc_metrics readiness..."

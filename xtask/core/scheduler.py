@@ -1915,6 +1915,156 @@ def _try_archive_text_video_execution(context):
         logging.error(result["archive_error"], exc_info=True)
 
 
+def _prepare_ctr_allinone_containers(context):
+    """为 CTR allinone 的每个服务创建独立容器。
+
+    CTR allinone 在同一宿主机上以独立容器运行 9n_predictor、9n_proxy、
+    9n_featureserver、9n_remoteps（可选）等服务。各服务使用不同镜像，
+    需分别创建容器并配置端口/GPU/共享内存。
+
+    predictor（compile=true）作为主容器，兼容现有编译/启动逻辑，
+    同时存入 state["container_config"]/["container_manager"]。
+
+    所有容器存入 state["ctr_allinone_containers"]：
+        {service_name: {"container_config": ..., "container_manager": ...}}
+    """
+    state = context.state
+    task_config = state["task_config"]
+    engine_config = state["engine_config"]
+
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import get_allinone_services
+
+    try:
+        services = get_allinone_services(task_config)
+    except ValueError as exc:
+        _fail_stage(context, f"CTR allinone config error: {exc}")
+        return
+
+    if not services:
+        _fail_stage(context, "No CTR allinone services configured")
+        return
+
+    allinone_containers = {}
+    timestamp = int(time.time())
+    case_name = task_config.get("case_name", "")
+    base_name = case_name if case_name else "ctr-task"
+
+    for svc in services:
+        name = svc.get("name", "")
+        svc_port = int(svc.get("port", 9010))
+
+        # 构建本服务专属 engine_config：覆盖镜像/GPU/shm/端口
+        svc_engine_config = dict(engine_config)
+        svc_engine_config["container_image"] = svc.get("image_name", "")
+        svc_engine_config["gpus"] = svc.get("gpus", "") or None
+        svc_engine_config["shm_size"] = svc.get("shm_size", "4g")
+        svc_engine_config["ports"] = {f"{svc_port}/tcp": svc_port}
+
+        # task_config 副本：移除 gpus/shm_size，让 engine_config 的服务级值生效
+        svc_task_config = dict(task_config)
+        svc_task_config.pop("gpus", None)
+        svc_task_config.pop("shm_size", None)
+
+        container_config = ContainerConfigBuilder.create_container_config(
+            svc_engine_config, svc_task_config, context.task_yaml_path
+        )
+        # 容器名加服务后缀，确保各服务容器唯一
+        container_config.container_name = f"{base_name}-{name}-{timestamp}"
+
+        container_manager = ContainerManager(
+            container_config, logging.getLogger()
+        )
+
+        if not container_manager.check_runtime_available():
+            _fail_stage(
+                context,
+                f"Container runtime {container_config.runtime} not available "
+                f"for CTR service {name}",
+            )
+            return
+
+        image_url = (
+            f"{container_config.image_home}:{container_config.image_name}"
+        )
+        if not container_manager.image_exists(image_url):
+            logging.info(
+                "CTR service %s: image %s not found, pulling...",
+                name, image_url,
+            )
+            if not container_manager.pull_image(image_url):
+                _fail_stage(
+                    context,
+                    f"Failed to pull image {image_url} for CTR service {name}",
+                )
+                return
+
+        if container_manager.container_exists(
+            container_config.container_name
+        ):
+            if container_manager.container_is_running(
+                container_config.container_name
+            ):
+                logging.info(
+                    "CTR service %s: container %s already running",
+                    name, container_config.container_name,
+                )
+            else:
+                logging.info(
+                    "CTR service %s: starting existing container %s",
+                    name, container_config.container_name,
+                )
+                if not container_manager.start_container(
+                    container_config.container_name
+                ):
+                    _fail_stage(
+                        context,
+                        f"Failed to start container for CTR service {name}",
+                    )
+                    return
+        else:
+            logging.info(
+                "CTR service %s: creating container %s",
+                name, container_config.container_name,
+            )
+            success, container_id = container_manager.create_container()
+            if not success:
+                _fail_stage(
+                    context,
+                    f"Failed to create container for CTR service {name}: "
+                    f"{container_id}",
+                )
+                return
+
+        if not container_manager.wait_for_container(
+            container_config.container_name, timeout=60
+        ):
+            _fail_stage(
+                context,
+                f"Container {container_config.container_name} for CTR "
+                f"service {name} failed to start within timeout",
+            )
+            return
+
+        allinone_containers[name] = {
+            "container_config": container_config,
+            "container_manager": container_manager,
+        }
+
+        # predictor（compile=true）作为主容器，兼容现有编译/启动逻辑
+        if svc.get("compile"):
+            state["container_config"] = container_config
+            state["container_manager"] = container_manager
+            context.result["container_id"] = container_config.container_name
+
+    state["ctr_allinone_containers"] = allinone_containers
+    state["init_entries"] = os.listdir(context.output_file_path)
+    logging.info(
+        "CTR allinone: %d containers prepared (%s)",
+        len(allinone_containers),
+        ", ".join(allinone_containers.keys()),
+    )
+
+
 def _is_vbench_task(task_config):
     return str((task_config.get("benchmark") or {}).get("benchmark_type", "")).lower() == "vbench"
 
@@ -2141,6 +2291,12 @@ def _prepare_single_host_client_container(context):
     state = context.state
     task_config = state["task_config"]
     engine_config = state["engine_config"]
+
+    # CTR 引擎：allinone 多容器部署，每个服务独立容器
+    if engine_config.get("engine_type") == "ctr":
+        _prepare_ctr_allinone_containers(context)
+        return
+
     container_config = ContainerConfigBuilder.create_container_config(
         engine_config, task_config, context.task_yaml_path
     )
@@ -3330,6 +3486,101 @@ def _cleanup_gedit_services(context):
                 )
 
 
+def _start_ctr_allinone_services(context):
+    """CTR allinone：依次启动各服务容器并等待就绪。
+
+    startup_cmd 为 list[dict]（由 generate_ctr_serv_commands 生成），
+    每项含 name/startup_cmd/compile/port/ready_endpoint 等。按服务顺序
+    在各自容器中执行启动命令，然后统一等待所有服务就绪。
+    """
+    state = context.state
+    task_config = state["task_config"]
+    engine_config = state["engine_config"]
+    allinone_containers = state["ctr_allinone_containers"]
+    service_commands = state["startup_cmd"]
+
+    # 依次在各服务容器中执行启动命令
+    for svc_cmd in service_commands:
+        name = svc_cmd.get("name", "")
+        startup_cmd = svc_cmd.get("startup_cmd", "")
+        entry = allinone_containers.get(name)
+        if entry is None:
+            _fail_stage(
+                context,
+                f"CTR allinone: no container found for service {name}",
+            )
+            return
+
+        svc_manager = entry["container_manager"]
+        svc_config = entry["container_config"]
+        logging.info(
+            "CTR allinone: starting service %s in container %s",
+            name, svc_config.container_name,
+        )
+        startup_result = svc_manager.exec_in_container(
+            svc_config.container_name,
+            startup_cmd,
+            timeout=engine_config.get("startup_timeout", 300),
+        )
+        if not startup_result.success:
+            context.result["message"] = (
+                f"CTR service {name} startup failed: {startup_result.stderr}"
+            )
+            logging.error(context.result["message"])
+        else:
+            logging.debug(
+                "CTR service %s startup output: %s",
+                name, startup_result.stderr,
+            )
+
+    # 等待所有服务就绪
+    logging.info("Waiting for all CTR allinone services to start...")
+    engine_config_key = f"{state['engine'].upper()}_CONFIG"
+    serving_wait_time = (
+        task_config.get("serving_wait_time")
+        if task_config.get("serving_wait_time")
+        else state["config_data"].get(engine_config_key, {}).get(
+            "serving_wait_time", 30
+        )
+    )
+    time.sleep(serving_wait_time)
+
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import wait_ctr_serv_start
+
+    serv_started = wait_ctr_serv_start(
+        task_config, serving_wait_time, context.output_file_path
+    )
+    if not serv_started:
+        logging.error("CTR allinone services startup failed.")
+    else:
+        logging.info("All CTR allinone services are ready.")
+
+    # 健康检查：对 benchmark 目标服务做 brpc_metrics 探测
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        get_ctr_benchmark_endpoint,
+    )
+
+    host, port = get_ctr_benchmark_endpoint(task_config)
+    check_cmd = f"curl -i http://{host}:{port}/brpc_metrics"
+    # 在主容器（predictor）中执行健康检查
+    main_manager = state["container_manager"]
+    main_config = state["container_config"]
+    health_result = main_manager.exec_in_container(
+        main_config.container_name, check_cmd, timeout=30
+    )
+    state["health_result"] = health_result
+    state["service_healthy"] = (
+        health_result.success and "ok" in health_result.stdout.lower()
+    )
+    if state["service_healthy"]:
+        logging.info("CTR allinone benchmark target is healthy")
+    else:
+        context.result["message"] = (
+            f"CTR allinone health check failed: {health_result.stderr}"
+        )
+        logging.error(context.result["message"])
+
+
 def _start_and_wait_service(context):
     state = context.state
     if state.get("external_service"):
@@ -3355,6 +3606,13 @@ def _start_and_wait_service(context):
 
     task_config = state["task_config"]
     engine_config = state["engine_config"]
+
+    # CTR allinone：多容器依次启动各服务
+    allinone_containers = state.get("ctr_allinone_containers")
+    if state["engine"] == "ctr" and allinone_containers:
+        _start_ctr_allinone_services(context)
+        return
+
     container_config = state["container_config"]
     container_manager = state["container_manager"]
     startup_cmd = state["startup_cmd"]
@@ -5722,8 +5980,27 @@ def _cleanup_scheduler(context):
     )
     if should_clean and container_manager is not None:
         if is_ctr_engine:
+            # CTR allinone：清理所有服务容器。
             # CTR 引擎无 xLLM SHM 对象，也不使用 NPU HBM；直接清理容器即可。
-            container_manager.cleanup()
+            allinone_containers = context.state.get(
+                "ctr_allinone_containers"
+            ) or {}
+            cleaned_ids = set()
+            for svc_entry in allinone_containers.values():
+                svc_manager = svc_entry.get("container_manager")
+                if svc_manager is None or id(svc_manager) in cleaned_ids:
+                    continue
+                try:
+                    svc_manager.cleanup()
+                except Exception:
+                    logging.error(
+                        "Failed to cleanup CTR allinone container",
+                        exc_info=True,
+                    )
+                cleaned_ids.add(id(svc_manager))
+            # 兜底：主容器若不在 allinone 列表中（异常路径），单独清理
+            if id(container_manager) not in cleaned_ids:
+                container_manager.cleanup()
             return
         # Single-host path: xLLM runs --ipc=host, so its POSIX SHM objects
         # live in the host /dev/shm and are created by root (the container

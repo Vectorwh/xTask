@@ -530,7 +530,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("sed -i", content)
 
     def test_gflags_heredoc_contains_production_config(self):
-        """gflags heredoc 对齐生产 pred-gp-golden-process-rank 配置。"""
+        """gflags heredoc 对齐生产 pred-fundscale-unified 典型配置。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -541,13 +541,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 生产关键参数（jsf/ducc/jimdb/ps/cuda_graph 等）
+            # 生产关键参数（jsf/ducc/jimdb/ps/cuda_graph/onnx 等）
             self.assertIn(
-                "-platform=pred-gp-golden-process-rank-cross-v3-ol-lf",
+                "-platform=pred-fundscale-unirank-ht-8layer-v6-2-test",
                 content,
             )
             self.assertIn(
-                "--jsf_alias=pred-gp-golden-process-rank-cross-v3-ol-lf",
+                "--jsf_alias=pred-fundscale-unirank-ht-8layer-v6-2-test",
                 content,
             )
             self.assertIn(
@@ -556,17 +556,25 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertIn("--enable_ucc=true", content)
             self.assertIn(
-                "--ducc_application=jdos_pred-golden-process-rank", content
+                "--ducc_application=jdos_custom-eaframework-read", content
             )
+            self.assertIn("--conf_ucc_config=pred-fundscale-unified", content)
             self.assertIn("--jimdb_space_id=15181", content)
             self.assertIn("--ps_multi_model=true", content)
-            # 单机测试场景 enable_vvm=false（生产多机 PS+VM 架构才开启）
+            # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
+            # 可通过 serving_extensiable_param 覆盖为 true）
             self.assertIn("--enable_vvm=false", content)
             self.assertIn("--enable_cuda_graph=true", content)
-            self.assertIn("--batch_bucket=100", content)
+            self.assertIn("--batch_bucket=1", content)
             self.assertIn(
-                "--business_domain=pred-golden-process-rank@pro", content
+                "--business_domain=pred-fundscale-unified@pro@1786198555",
+                content,
             )
+            # ONNX 推理参数（典型配置新增）
+            self.assertIn("--enable_onnx=true", content)
+            self.assertIn("--onnx_instance_num=4", content)
+            self.assertIn("--max_seq_len=4000", content)
+            self.assertIn("--enable_flatten_batch_size=true", content)
             # 日志目录使用当前目录 ./logs（非生产 /export/Logs）
             self.assertIn("-log_dir=./logs", content)
             self.assertIn("-num_threads=16", content)
@@ -672,31 +680,696 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("cp -a /mnt/ctr-conf", content)
 
 
+class GetAllinoneServicesTests(unittest.TestCase):
+    """get_allinone_services 单元测试。"""
+
+    DEFAULT_SERVICES = [
+        {"name": "9n_predictor", "port": 9010, "compile": True,
+         "startup_command": "", "optional": False},
+        {"name": "9n_proxy", "port": 9011, "compile": False,
+         "startup_command": "proxy_cmd", "optional": False},
+        {"name": "9n_featureserver", "port": 9012, "compile": False,
+         "startup_command": "fs_cmd", "optional": False},
+        {"name": "9n_remoteps", "port": 9013, "compile": False,
+         "startup_command": "rps_cmd", "optional": True,
+         "enable_key": "enable_remoteps"},
+    ]
+
+    def test_optional_service_skipped_by_default(self):
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertNotIn("9n_remoteps", names)
+        self.assertEqual(len(services), 3)
+
+    def test_optional_service_enabled_by_config(self):
+        services = ctr.get_allinone_services(
+            {"enable_remoteps": True},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_remoteps", names)
+        self.assertEqual(len(services), 4)
+
+    def test_duplicate_names_raise(self):
+        bad = [
+            {"name": "svc", "port": 9010},
+            {"name": "svc", "port": 9011},
+        ]
+        with self.assertRaises(ValueError):
+            ctr.get_allinone_services(
+                {}, defaults={"allinone_services": bad}
+            )
+
+    def test_duplicate_ports_raise(self):
+        bad = [
+            {"name": "a", "port": 9010},
+            {"name": "b", "port": 9010},
+        ]
+        with self.assertRaises(ValueError):
+            ctr.get_allinone_services(
+                {}, defaults={"allinone_services": bad}
+            )
+
+    def test_task_config_overrides_service_list(self):
+        custom = [{"name": "custom_svc", "port": 9999,
+                    "startup_command": "cmd"}]
+        services = ctr.get_allinone_services(
+            {"allinone_services": custom},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0]["name"], "custom_svc")
+
+    def test_empty_services_returns_empty_list(self):
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": []}
+        )
+        self.assertEqual(services, [])
+
+    def test_shard_count_expands_into_multiple_entries(self):
+        """shard_count > 1 时按分片数展开为多个服务条目。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 3,
+             "startup_command": "rps --shard={shard_index}"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(
+            names, ["9n_predictor", "9n_remoteps-0", "9n_remoteps-1",
+                    "9n_remoteps-2"]
+        )
+
+    def test_shard_ports_increment_from_base(self):
+        """分片端口从 base_port 起递增。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 4, "startup_command": "rps"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        ports = [s["port"] for s in services]
+        self.assertEqual(ports, [9013, 9014, 9015, 9016])
+
+    def test_shard_startup_command_placeholder_substituted(self):
+        """startup_command 中 {shard_index}/{shard_count} 被替换。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 2,
+             "startup_command": "rps --idx={shard_index} --total={shard_count}"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        self.assertEqual(
+            services[0]["startup_command"], "rps --idx=0 --total=2"
+        )
+        self.assertEqual(
+            services[1]["startup_command"], "rps --idx=1 --total=2"
+        )
+
+    def test_shard_count_1_no_expansion(self):
+        """shard_count=1（默认）不展开，name 无后缀。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0]["name"], "9n_predictor")
+        self.assertEqual(services[0]["shard_index"], 0)
+        self.assertEqual(services[0]["shard_count"], 1)
+        self.assertEqual(services[0]["base_name"], "9n_predictor")
+
+    def test_shard_entries_carry_index_count_base_name(self):
+        """展开后的分片条目附带 shard_index/shard_count/base_name。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 2, "startup_command": "rps"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        for idx, svc in enumerate(services):
+            self.assertEqual(svc["shard_index"], idx)
+            self.assertEqual(svc["shard_count"], 2)
+            self.assertEqual(svc["base_name"], "9n_remoteps")
+
+    def test_shard_port_conflict_with_other_service_raises(self):
+        """分片端口范围与其他服务端口冲突时报错。"""
+        bad = [
+            {"name": "9n_featureserver", "port": 9014, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": False,
+             "shard_count": 3, "startup_command": "rps"},
+        ]
+        with self.assertRaises(ValueError):
+            ctr.get_allinone_services(
+                {}, defaults={"allinone_services": bad}
+            )
+
+    def test_optional_sharded_service_skipped_when_disabled(self):
+        """可选分片服务未启用时整体跳过，不展开。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": True,
+             "enable_key": "enable_remoteps", "shard_count": 4,
+             "startup_command": "rps"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0]["name"], "9n_predictor")
+
+    def test_optional_sharded_service_expanded_when_enabled(self):
+        """可选分片服务启用后按 shard_count 展开。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": True,
+             "enable_key": "enable_remoteps", "shard_count": 2,
+             "startup_command": "rps --idx={shard_index}"},
+        ]
+        services = ctr.get_allinone_services(
+            {"enable_remoteps": True},
+            defaults={"allinone_services": services_def},
+        )
+        self.assertEqual(len(services), 3)
+        self.assertEqual(services[1]["name"], "9n_remoteps-0")
+        self.assertEqual(services[2]["name"], "9n_remoteps-1")
+
+
+class GetCtrBenchmarkEndpointTests(unittest.TestCase):
+    """get_ctr_benchmark_endpoint 单元测试。"""
+
+    DEFAULTS = {
+        "benchmark_target_service": "9n_predictor",
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_proxy", "port": 9011, "optional": False},
+        ],
+    }
+
+    def test_default_target_predictor(self):
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {}, defaults=self.DEFAULTS
+        )
+        self.assertEqual(host, "127.0.0.1")
+        self.assertEqual(port, 9010)
+
+    def test_target_proxy(self):
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"benchmark_target_service": "9n_proxy"},
+            defaults=self.DEFAULTS,
+        )
+        self.assertEqual(port, 9011)
+
+    def test_fallback_when_target_not_enabled(self):
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"benchmark_target_service": "9n_nonexistent"},
+            defaults=self.DEFAULTS,
+        )
+        self.assertEqual(port, 9010)
+
+    def test_host_0_0_0_0_normalized(self):
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"host_addr": "0.0.0.0"}, defaults=self.DEFAULTS
+        )
+        self.assertEqual(host, "127.0.0.1")
+
+    def test_sharded_target_falls_back_to_first_shard(self):
+        """目标服务被分片展开后，回退到首个分片端口。"""
+        defaults = {
+            "benchmark_target_service": "9n_predictor",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_remoteps", "port": 9020, "optional": False,
+                 "shard_count": 3, "startup_command": "rps"},
+            ],
+        }
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"benchmark_target_service": "9n_remoteps"},
+            defaults=defaults,
+        )
+        self.assertEqual(port, 9020)
+
+
 class GenerateCtrServCommandsTests(unittest.TestCase):
-    def test_returns_command_string(self):
+    """generate_ctr_serv_commands 单元测试（allinone 模式）。"""
+
+    MOCK_DEFAULTS = {
+        "ctr_home": "/workspace/9n-predictor",
+        "predictor_bins_path": "output",
+        "compile_version": "2.18",
+        "compile_mode": "release",
+        "force_compile": False,
+        "proxy_home": "/workspace/9n_proxy",
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010, "compile": True,
+             "startup_command": "", "image_name": "pred-img",
+             "gpus": "all", "shm_size": "8g", "optional": False},
+            {"name": "9n_proxy", "port": 9110, "compile": False,
+             "script_template": "ctr_proxy_template.sh",
+             "image_name": "proxy-img",
+             "gpus": "", "shm_size": "4g", "optional": False},
+            {"name": "9n_featureserver", "port": 22690, "compile": False,
+             "script_template": "ctr_featureserver_template.sh",
+             "image_name": "fs-img",
+             "gpus": "", "shm_size": "4g", "optional": False},
+        ],
+    }
+
+    def test_returns_allinone_commands_list(self):
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
                 "path_mapping_in_container",
                 side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
             ):
-                cmd = ctr.generate_ctr_serv_commands(
+                commands = ctr.generate_ctr_serv_commands(
                     task_config, {}, output_file_path=tmp
                 )
-        self.assertIn("bash start_ctr_serv.sh", cmd)
-        self.assertTrue(cmd.endswith(";"))
+        self.assertIsInstance(commands, list)
+        self.assertEqual(len(commands), 3)
+        names = [c["name"] for c in commands]
+        self.assertEqual(names, ["9n_predictor", "9n_proxy",
+                                 "9n_featureserver"])
+        # predictor uses predictor template script
+        self.assertIn(
+            "bash start_ctr_9n_predictor.sh", commands[0]["startup_cmd"]
+        )
+        self.assertTrue(commands[0]["compile"])
+        self.assertEqual(commands[0]["port"], 9010)
+        # proxy uses proxy template script
+        self.assertIn(
+            "bash start_ctr_9n_proxy.sh", commands[1]["startup_cmd"]
+        )
+        self.assertFalse(commands[1]["compile"])
+        self.assertEqual(commands[1]["port"], 9110)
+        # featureserver uses featureserver template script
+        self.assertIn(
+            "bash start_ctr_9n_featureserver.sh", commands[2]["startup_cmd"]
+        )
+        self.assertFalse(commands[2]["compile"])
+        self.assertEqual(commands[2]["port"], 22690)
 
-    def test_instance_not_supported_returns_empty(self):
+    def test_instance_not_supported_returns_empty_list(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cmd = ctr.generate_ctr_serv_commands(
-                {}, {}, output_file_path=tmp, instance=0
-            )
-        self.assertEqual(cmd, "")
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                cmd = ctr.generate_ctr_serv_commands(
+                    {}, {}, output_file_path=tmp, instance=0
+                )
+        self.assertEqual(cmd, [])
 
-    def test_missing_output_path_returns_empty(self):
-        cmd = ctr.generate_ctr_serv_commands({}, {}, output_file_path=None)
-        self.assertEqual(cmd, "")
+    def test_missing_output_path_returns_empty_list(self):
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            cmd = ctr.generate_ctr_serv_commands(
+                {}, {}, output_file_path=None
+            )
+        self.assertEqual(cmd, [])
+
+    def test_optional_service_excluded(self):
+        """remoteps 可选服务未启用时不生成命令。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+                "startup_command": "rps_cmd", "optional": True,
+                "enable_key": "enable_remoteps"}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        self.assertEqual(len(commands), 3)
+
+    def test_optional_service_included_when_enabled(self):
+        """remoteps 可选服务启用时生成命令。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+                "startup_command": "rps_cmd", "optional": True,
+                "enable_key": "enable_remoteps"}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010,
+                       "enable_remoteps": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(commands[3]["name"], "9n_remoteps")
+
+    def test_sharded_service_generates_command_per_shard(self):
+        """分片服务按 shard_count 生成多条启动命令。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+                "startup_command": "rps --idx={shard_index}",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 2}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+        # predictor + proxy + featureserver + 2 shards = 5 commands
+        self.assertEqual(len(commands), 5)
+        shard_cmds = commands[3:]
+        self.assertEqual(shard_cmds[0]["name"], "9n_remoteps-0")
+        self.assertEqual(shard_cmds[0]["port"], 9013)
+        self.assertEqual(shard_cmds[0]["startup_cmd"], "rps --idx=0")
+        self.assertEqual(shard_cmds[1]["name"], "9n_remoteps-1")
+        self.assertEqual(shard_cmds[1]["port"], 9014)
+        self.assertEqual(shard_cmds[1]["startup_cmd"], "rps --idx=1")
+
+    def test_proxy_template_params_substituted(self):
+        """proxy 模板脚本的 PORT/PROXY_HOME 占位符被替换。"""
+        task_config = {"hardware_type": "gpu", "port": 9010,
+                       "proxy_home": "/custom/proxy/home"}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            # 读取生成的 proxy 脚本验证占位符替换
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            self.assertTrue(os.path.exists(proxy_script))
+            with open(proxy_script) as f:
+                content = f.read()
+        self.assertIn("/custom/proxy/home", content)
+        self.assertNotIn("{PROXY_HOME}", content)
+        self.assertIn("--port=9110", content)
+        self.assertNotIn("{PORT}", content)
+
+    def test_proxy_extensiable_param_isolated_from_predictor(self):
+        """proxy 使用 9n_proxy_extensiable_param，不受 serving_extensiable_param 影响。"""
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            # predictor 专用参数
+            "serving_extensiable_param": {
+                "platform": "pred-test-alias",
+                "jsf_alias": "pred-test-alias",
+            },
+            # proxy 专用参数
+            "9n_proxy_extensiable_param": {
+                "jsf_alias": "proxy-test-alias",
+                "total_timeout_ms": 200,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            with open(proxy_script) as f:
+                proxy_content = f.read()
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+        # proxy 脚本含 proxy 专用参数，不含 predictor 专用参数
+        self.assertIn("proxy-test-alias", proxy_content)
+        self.assertIn("total_timeout_ms=200", proxy_content)
+        self.assertNotIn("pred-test-alias", proxy_content)
+        self.assertNotIn("platform=pred", proxy_content)
+        # predictor 脚本含 predictor 专用参数
+        self.assertIn("pred-test-alias", pred_content)
+
+    def test_featureserver_template_params_substituted(self):
+        """featureserver 模板脚本的 PORT/FEATURESERVER_HOME 占位符被替换。"""
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "featureserver_home": "/custom/fs/home",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            fs_script = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            self.assertTrue(os.path.exists(fs_script))
+            with open(fs_script) as f:
+                content = f.read()
+        self.assertIn("/custom/fs/home", content)
+        self.assertNotIn("{FEATURESERVER_HOME}", content)
+        self.assertIn("--port=22690", content)
+        self.assertNotIn("{PORT}", content)
+
+    def test_featureserver_extensiable_param_isolated(self):
+        """featureserver 使用 9n_featureserver_extensiable_param，与其他服务隔离。"""
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "serving_extensiable_param": {
+                "platform": "pred-test-alias",
+            },
+            "9n_proxy_extensiable_param": {
+                "jsf_alias": "proxy-test-alias",
+            },
+            "9n_featureserver_extensiable_param": {
+                "platform": "fs-test-alias",
+                "limit_qps": 1000,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            fs_script = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            with open(fs_script) as f:
+                fs_content = f.read()
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+        # featureserver 脚本含自己的参数，不含其他服务的
+        self.assertIn("fs-test-alias", fs_content)
+        self.assertIn("limit_qps=1000", fs_content)
+        self.assertNotIn("pred-test-alias", fs_content)
+        self.assertNotIn("proxy-test-alias", fs_content)
+        # predictor 脚本含 predictor 专用参数
+        self.assertIn("pred-test-alias", pred_content)
+
+    def test_remoteps_template_shard_params_substituted(self):
+        """remoteps 模板分片展开后 ps_id/ps_count 按分片替换。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010, "compile": False,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 3}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            # 3 base services + 3 shards = 6 commands
+            self.assertEqual(len(commands), 6)
+            shard_cmds = commands[3:]
+            for idx, cmd in enumerate(shard_cmds):
+                self.assertEqual(cmd["name"], f"9n_remoteps-{idx}")
+                self.assertEqual(cmd["port"], 8010 + idx)
+                script_name = f"start_ctr_9n_remoteps-{idx}.sh"
+                self.assertIn(f"bash {script_name}", cmd["startup_cmd"])
+                # 验证每个分片脚本的 ps_id/ps_count
+                script_path = os.path.join(tmp, script_name)
+                self.assertTrue(os.path.exists(script_path))
+                with open(script_path) as f:
+                    content = f.read()
+                self.assertIn(f"-ps_id={idx}", content)
+                self.assertIn("-ps_count=3", content)
+                self.assertNotIn("{SHARD_INDEX}", content)
+                self.assertNotIn("{SHARD_COUNT}", content)
+                self.assertNotIn("{PORT}", content)
+                self.assertIn(f"-port={8010 + idx}", content)
+                self.assertIn("/workspace/9n_remoteps", content)
+
+    def test_service_without_any_start_method_raises(self):
+        """服务既无 compile 也无 script_template 也无 startup_command 时报错。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = [
+            {"name": "bad_svc", "port": 9999, "compile": False,
+             "image_name": "img", "optional": False},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    {}, {}, output_file_path=tmp
+                )
+        self.assertEqual(commands, [])
+
+
+class BuildServiceScriptParamsTests(unittest.TestCase):
+    """_build_service_script_params 单元测试。"""
+
+    def test_proxy_params_include_port_and_home(self):
+        svc = {"name": "9n_proxy", "port": 9110, "base_name": "9n_proxy",
+               "shard_index": 0, "shard_count": 1}
+        params = ctr._build_service_script_params(
+            {}, svc, defaults={"proxy_home": "/workspace/9n_proxy"}
+        )
+        self.assertEqual(params["PORT"], 9110)
+        self.assertEqual(params["PROXY_HOME"], "/workspace/9n_proxy")
+        self.assertEqual(params["SHARD_INDEX"], 0)
+        self.assertEqual(params["SHARD_COUNT"], 1)
+
+    def test_proxy_home_from_task_config_overrides_default(self):
+        svc = {"name": "9n_proxy", "port": 9110, "base_name": "9n_proxy"}
+        params = ctr._build_service_script_params(
+            {"proxy_home": "/custom/home"}, svc,
+            defaults={"proxy_home": "/workspace/9n_proxy"},
+        )
+        self.assertEqual(params["PROXY_HOME"], "/custom/home")
+
+    def test_featureserver_params_include_port_and_home(self):
+        svc = {"name": "9n_featureserver", "port": 22690,
+               "base_name": "9n_featureserver",
+               "shard_index": 0, "shard_count": 1}
+        params = ctr._build_service_script_params(
+            {}, svc,
+            defaults={"featureserver_home": "/workspace/9n_feature_server"},
+        )
+        self.assertEqual(params["PORT"], 22690)
+        self.assertEqual(
+            params["FEATURESERVER_HOME"], "/workspace/9n_feature_server"
+        )
+        self.assertEqual(params["SHARD_INDEX"], 0)
+        self.assertEqual(params["SHARD_COUNT"], 1)
+
+    def test_featureserver_home_from_task_config_overrides_default(self):
+        svc = {"name": "9n_featureserver", "port": 22690,
+               "base_name": "9n_featureserver"}
+        params = ctr._build_service_script_params(
+            {"featureserver_home": "/custom/fs"}, svc,
+            defaults={"featureserver_home": "/workspace/9n_feature_server"},
+        )
+        self.assertEqual(params["FEATURESERVER_HOME"], "/custom/fs")
+
+    def test_remoteps_params_include_port_home_and_shard(self):
+        svc = {"name": "9n_remoteps-1", "port": 8011,
+               "base_name": "9n_remoteps",
+               "shard_index": 1, "shard_count": 4}
+        params = ctr._build_service_script_params(
+            {}, svc,
+            defaults={"remoteps_home": "/workspace/9n_remoteps"},
+        )
+        self.assertEqual(params["PORT"], 8011)
+        self.assertEqual(
+            params["REMOTEPS_HOME"], "/workspace/9n_remoteps"
+        )
+        self.assertEqual(params["SHARD_INDEX"], 1)
+        self.assertEqual(params["SHARD_COUNT"], 4)
+
+    def test_remoteps_home_from_task_config_overrides_default(self):
+        svc = {"name": "9n_remoteps", "port": 8010,
+               "base_name": "9n_remoteps"}
+        params = ctr._build_service_script_params(
+            {"remoteps_home": "/custom/rps"}, svc,
+            defaults={"remoteps_home": "/workspace/9n_remoteps"},
+        )
+        self.assertEqual(params["REMOTEPS_HOME"], "/custom/rps")
+
+    def test_unknown_service_only_has_port_and_shard(self):
+        svc = {"name": "custom_svc", "port": 9999,
+               "base_name": "custom_svc",
+               "shard_index": 0, "shard_count": 1}
+        params = ctr._build_service_script_params(
+            {}, svc, defaults={}
+        )
+        self.assertEqual(params["PORT"], 9999)
+        self.assertEqual(params["SHARD_INDEX"], 0)
+        self.assertEqual(params["SHARD_COUNT"], 1)
+        self.assertNotIn("PROXY_HOME", params)
+        self.assertNotIn("FEATURESERVER_HOME", params)
+        self.assertNotIn("REMOTEPS_HOME", params)
+
+    def test_shard_params_default_when_missing(self):
+        """svc 无 shard 字段时默认 shard_index=0, shard_count=1。"""
+        svc = {"name": "9n_proxy", "port": 9110, "base_name": "9n_proxy"}
+        params = ctr._build_service_script_params({}, svc, defaults={})
+        self.assertEqual(params["SHARD_INDEX"], 0)
+        self.assertEqual(params["SHARD_COUNT"], 1)
 
 
 class CheckCtrServReadyTests(unittest.TestCase):
@@ -729,6 +1402,15 @@ class CheckCtrServReadyTests(unittest.TestCase):
 
 
 class WaitCtrServStartTests(unittest.TestCase):
+    """wait_ctr_serv_start 单元测试（allinone 多服务就绪检测）。"""
+
+    MOCK_SERVICES = [
+        {"name": "9n_predictor", "port": 9010,
+         "ready_endpoint": "brpc_metrics"},
+        {"name": "9n_proxy", "port": 9011,
+         "ready_endpoint": "brpc_metrics"},
+    ]
+
     def _task_config(self, **overrides):
         config = {
             "host_addr": "127.0.0.1",
@@ -739,25 +1421,36 @@ class WaitCtrServStartTests(unittest.TestCase):
         config.update(overrides)
         return config
 
-    def test_ready_immediately_without_double_wait(self):
-        """就绪探测立即开始，不再重复初始等待（scheduler 已 sleep）。
+    def test_all_services_ready_immediately(self):
+        """所有服务立即就绪，不重复初始等待（scheduler 已 sleep）。
 
         scheduler 在调用 wait_serv_start 前已 sleep serving_wait_time，
         wait_ctr_serv_start 不应再次 sleep，避免双重等待。
         """
         with mock.patch.object(ctr.time, "sleep") as mock_sleep, \
                 mock.patch.object(
+                    ctr, "get_allinone_services",
+                    return_value=self.MOCK_SERVICES,
+                ), \
+                mock.patch.object(
                     ctr, "check_ctr_serv_ready", return_value=True
                 ) as mock_check:
             result = ctr.wait_ctr_serv_start(self._task_config(), 2, "/tmp")
         self.assertTrue(result)
-        # 不应发生初始 sleep（scheduler 已等待）
         mock_sleep.assert_not_called()
-        mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
+        # 2 个服务各检查一次
+        self.assertEqual(mock_check.call_count, 2)
+        mock_check.assert_any_call("127.0.0.1", 9010, "brpc_metrics")
+        mock_check.assert_any_call("127.0.0.1", 9011, "brpc_metrics")
 
     def test_ready_after_retries(self):
-        side_effects = [False, False, True]
+        """部分服务重试后就绪。"""
+        side_effects = [False, True, False, True]  # predictor 2次, proxy 2次
         with mock.patch.object(ctr.time, "sleep"), \
+                mock.patch.object(
+                    ctr, "get_allinone_services",
+                    return_value=self.MOCK_SERVICES,
+                ), \
                 mock.patch.object(
                     ctr, "check_ctr_serv_ready", side_effect=side_effects
                 ):
@@ -765,6 +1458,7 @@ class WaitCtrServStartTests(unittest.TestCase):
         self.assertTrue(result)
 
     def test_timeout_returns_false(self):
+        """某服务超时未就绪返回 False。"""
         config = self._task_config(serving_ready_timeout=30)
 
         class FakeClock:
@@ -777,7 +1471,13 @@ class WaitCtrServStartTests(unittest.TestCase):
 
         clock = FakeClock()
         with mock.patch.object(ctr.time, "sleep"), \
-                mock.patch.object(ctr.time, "time", side_effect=clock.time), \
+                mock.patch.object(
+                    ctr.time, "time", side_effect=clock.time
+                ), \
+                mock.patch.object(
+                    ctr, "get_allinone_services",
+                    return_value=self.MOCK_SERVICES,
+                ), \
                 mock.patch.object(
                     ctr, "check_ctr_serv_ready", return_value=False
                 ):
@@ -788,10 +1488,22 @@ class WaitCtrServStartTests(unittest.TestCase):
         config = self._task_config(host_addr="0.0.0.0")
         with mock.patch.object(ctr.time, "sleep"), \
                 mock.patch.object(
+                    ctr, "get_allinone_services",
+                    return_value=self.MOCK_SERVICES,
+                ), \
+                mock.patch.object(
                     ctr, "check_ctr_serv_ready", return_value=True
                 ) as mock_check:
             ctr.wait_ctr_serv_start(config, 0, "/tmp")
-        mock_check.assert_called_once_with("127.0.0.1", 9010, "brpc_metrics")
+        for call in mock_check.call_args_list:
+            self.assertEqual(call[0][0], "127.0.0.1")
+
+    def test_no_services_returns_false(self):
+        with mock.patch.object(
+            ctr, "get_allinone_services", return_value=[]
+        ):
+            result = ctr.wait_ctr_serv_start(self._task_config(), 0, "/tmp")
+        self.assertFalse(result)
 
 
 class GenerateCtrCompileCommandTests(unittest.TestCase):

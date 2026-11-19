@@ -55,6 +55,19 @@ class GetCtrBenchParamsTests(unittest.TestCase):
         )
         self.assertEqual(params["host_addr"], "127.0.0.1")
 
+    def test_benchmark_target_proxy_port(self):
+        """benchmark_target_service=9n_proxy 时端口切换到 proxy 端口。"""
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.generate_ctr_serv."
+            "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9011),
+        ):
+            params = gen._get_ctr_bench_params(
+                self._task_config(benchmark_target_service="9n_proxy")
+            )
+        self.assertEqual(params["port"], 9011)
+        self.assertEqual(params["host_addr"], "127.0.0.1")
+
 
 class GenerateCtrBenchScriptTests(unittest.TestCase):
     def _task_config(self, metrics=("acc", "perf")):

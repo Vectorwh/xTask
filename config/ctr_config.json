@@ -26,6 +26,58 @@
         "compile_mode": "release",
         "compile_timeout": 3600,
         "force_compile": false,
-        "predictor_bazel_output_base": "/root/.cache/bazel/predictor-output-base"
+        "predictor_bazel_output_base": "/root/.cache/bazel/predictor-output-base",
+        "proxy_home": "/workspace/9n_proxy",
+        "featureserver_home": "/workspace/9n_feature_server",
+        "remoteps_home": "/workspace/9n_remoteps",
+        "benchmark_target_service": "9n_predictor",
+        "allinone_services": [
+            {
+                "name": "9n_predictor",
+                "image_name": "PLACEHOLDER_PREDICTOR_IMAGE",
+                "port": 9010,
+                "startup_command": "",
+                "ready_endpoint": "brpc_metrics",
+                "gpus": "all",
+                "shm_size": "8g",
+                "compile": true,
+                "optional": false
+            },
+            {
+                "name": "9n_proxy",
+                "image_name": "PLACEHOLDER_PROXY_IMAGE",
+                "port": 9110,
+                "script_template": "ctr_proxy_template.sh",
+                "ready_endpoint": "brpc_metrics",
+                "gpus": "",
+                "shm_size": "4g",
+                "compile": false,
+                "optional": false
+            },
+            {
+                "name": "9n_featureserver",
+                "image_name": "PLACEHOLDER_FEATURESERVER_IMAGE",
+                "port": 22690,
+                "script_template": "ctr_featureserver_template.sh",
+                "ready_endpoint": "brpc_metrics",
+                "gpus": "",
+                "shm_size": "4g",
+                "compile": false,
+                "optional": false
+            },
+            {
+                "name": "9n_remoteps",
+                "image_name": "PLACEHOLDER_REMOTEPS_IMAGE",
+                "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "ready_endpoint": "brpc_metrics",
+                "gpus": "",
+                "shm_size": "4g",
+                "compile": false,
+                "optional": true,
+                "enable_key": "enable_remoteps",
+                "shard_count": 1
+            }
+        ]
     }
 }

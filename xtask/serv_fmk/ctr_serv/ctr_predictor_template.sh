@@ -51,18 +51,16 @@ mkdir -p ./logs ./jsf ./ducc_data
 # 2. 生成 conf 配置文件（内容抄自 ctr-regression-test conf 目录）
 mkdir -p ./conf
 
-# 2.1 9n_predictor_server.gflags（对齐生产 pred-gp-golden-process-rank 配置）
+# 2.1 9n_predictor_server.gflags（对齐生产 pred-fundscale-unified 典型配置）
 cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -port={PORT}
--logtostderr=false
--minloglevel=0
--alsologtostderr=false
--stderrthreshold=3
 -dict_conf=./conf/dict.conf
 -processor_conf=./conf/processor_set.conf
 -num_threads=16
 -log_dir=./logs
 -logbufsecs=0
+-logtostderr=false
+-minloglevel=0
 -use_multi_inference=false
 -jsf_consumer_file=./conf/jsf-consumer.xml
 -jsf_support=true
@@ -72,7 +70,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -compass_null_sid=true
 -compass_writer_fix=true
 # 如需修改jsf别名请删除该分组,并在九数重新部署
--platform=pred-gp-golden-process-rank-cross-v3-ol-lf
+# 测试场景别名加 -test 后缀，避免注册到生产别名
+-platform=pred-fundscale-unirank-ht-8layer-v6-2-test
 -tf_warmup_data_nums=10
 -async_threads=4
 -max_slice_num=10
@@ -81,18 +80,18 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # jsf service
 -support_jsf_telnet=true
 -jsf_protocol_server_iface=com.jd.NineNService.Predictor
--jsf_protocol_server_alias=pred-gp-golden-process-rank-cross-v3-ol-lf
+-jsf_protocol_server_alias=pred-fundscale-unirank-ht-8layer-v6-2-test
 -jsf_protocol_server_port={PORT}
---jsf_alias=pred-gp-golden-process-rank-cross-v3-ol-lf
---server_cluster=lf
+--jsf_alias=pred-fundscale-unirank-ht-8layer-v6-2-test
+--server_cluster=ht
 --use_cluster_limiter=false
 # ducc config
 --enable_ucc=true
---ducc_application=jdos_pred-golden-process-rank
---conf_ucc_readtoken=69e7723d5051438fb441f5a7050d2374
+--ducc_application=jdos_custom-eaframework-read
+--conf_ucc_readtoken=ce562a9708f34a4e9c13b1a3a010c11b
 --ducc_name_space=xingyun_deploy_services
---conf_ucc_config=pred-golden-process-rank
---ducc_profile=prod
+--conf_ucc_config=pred-fundscale-unified
+--ducc_profile=prod_default
 --ducc_protocol=http
 --ducc_refresh_ms=50000
 
@@ -108,25 +107,25 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 -jdbg_enable_flag=false
 
---jsf_appid=1509468
---jsf_appname=jdos_pred-golden-process-rank
+--jsf_appid=1724386
+--jsf_appname=jdos_pred-fundscale-unified
 
 --batch_size=100
---max_concurrency=256
+--max_concurrency=32
 --extend_common_feature_support=true
 --model_memory_cost_ratio=1.0
 --model_loading_parallel_max=1
 --async_threads=8
 
 # batch_bucket表示gpu推理的分桶数，对于proxy分片场景，配置为单个片大小，对于4合1或item本地化部署，配置为最大打分数量和降级打分数量例如：1000,200
---batch_bucket=100
+--batch_bucket=1
 # 大部分模型开启cuda_graph会有性能提升，少部分模型可能无法开启或者开启后性能下降，需要根据预发测试结果配置
 --enable_cuda_graph=true
 # 机器数量少的情况下可以按照分片数量酌情提高，不建议超过16
---per_device_stream_count=8
+--per_device_stream_count=9
 
 #增加这一行，代表业务域，会和模型拼接到一起用于redis存储的key，这个业务域在vm和ps里都要设置，并且值要保持一致
---business_domain=pred-golden-process-rank@pro
+--business_domain=pred-fundscale-unified@pro@1786198555
 
 # 这个默认可以配置false，现在没有ragged tensor需要复制的
 --extend_common_ragged_tensor=false
@@ -138,7 +137,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --jimdb_token=2855592146199021307
 --jimdb_cfs_url=cfs.jim.jd.local
 --ps_multi_model=true
-# enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭
+# enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
+# allinone 部署 remoteps 时可通过 serving_extensiable_param 覆盖为 true
 --enable_vvm=false
 
 --model_loading_parallel_max=1
@@ -146,7 +146,7 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 查询ps进行key去重
 --ps_unique_key=true
 # 查询ps超时时间，单位:毫秒
---ps_timeout_ms=20
+--ps_timeout_ms=200
 # 查询ps并发线程数
 --ps_sub_threads_num=3
 
@@ -162,7 +162,23 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --enable_replace_xla_infer_engine_to_ge_infer_engine={ENABLE_GE_INFER_ENGINE}
 --op_precision_mode_ini_file=./conf/implmode.ini
 --fusion_switch_file=./conf/fusionSwitch.cfg
---ai_core_num=8|16
+
+--enable_onnx=true
+--enable_warmup=false
+--enable_flatten_batch_size=true
+--ge_onnx_use_batch_dim_as_sequence_dim=true
+--xla_warmup_nums=10
+--stream_execute_timeout_ms=5000
+--ai_core_num=12|24
+--max_seq_len=4000
+--onnx_instance_num=4
+--onnx_intra_op_num_threads=16
+#--ps_enable_cache=true
+#--ps_max_cache_size=100000000
+
+--release_backup_resource=true
+--npu_mem_alloc_policy=3
+--ps_inverse_index_capacity=131072
 
 GFLAGS_EOF
 

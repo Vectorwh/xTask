@@ -196,7 +196,7 @@ TaskConfig（`base_task.py`）是任务的运行时配置，由 YAML 加载后�
 
 统一入口：`serv_common.wait_serv_start(engine, ...)` 按引擎名分发就绪检测。
 
-启动脚本通过模板替换生成（如 `xllm_single_card_template.sh`、`ctr_serv_template.sh`），
+启动脚本通过模板替换生成（如 `xllm_single_card_template.sh`、`ctr_predictor_template.sh`），
 写入 `outputs/<case_name>/` 后在容器内 `bash` 执行。
 
 ### 5.2 基准测试层 (benchmarks/)

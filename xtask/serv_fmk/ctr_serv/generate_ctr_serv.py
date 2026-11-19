@@ -149,6 +149,163 @@ def _load_ctr_config_defaults():
     return defaults
 
 
+def get_allinone_services(config, defaults=None):
+    """解析 allinone 服务列表，过滤可选服务，展开分片。
+
+    CTR allinone 部署在同一宿主机上以独立容器运行 9n_predictor、
+    9n_proxy、9n_featureserver、9n_remoteps 等服务。各服务使用不同
+    镜像，需分别配置端口和启动参数。
+
+    optional=true 的服务（如 9n_remoteps）由 task YAML 通过 enable_key
+    控制是否部署，缺省不部署。
+
+    分片展开（shard_count > 1）：
+    - 每个分片生成独立的服务条目，name 为 ``{base_name}-{shard_index}``
+    - 端口从 base_port 起递增：base_port + shard_index
+    - startup_command 中的 ``{shard_index}`` / ``{shard_count}`` 占位符
+      替换为实际值
+    - 展开后各条目附带 shard_index / shard_count / base_name 字段
+
+    Args:
+        config: 任务配置（task_config）
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        list[dict]: 启用的服务列表（分片已展开），每项含
+        name/image_name/port/startup_command/ready_endpoint/
+        gpus/shm_size/compile/optional/shard_index/shard_count/base_name
+
+    Raises:
+        ValueError: 服务 name 或 port 重复
+    """
+    defaults = defaults if defaults is not None else _load_ctr_config_defaults()
+    services = defaults.get("allinone_services") or []
+
+    # task YAML 可通过 allinone_services 覆盖默认服务列表
+    task_services = config.get("allinone_services")
+    if task_services:
+        services = task_services
+
+    enabled = []
+    for svc in services:
+        svc = dict(svc)  # shallow copy，避免修改默认配置
+        if svc.get("optional"):
+            enable_key = svc.get("enable_key") or f"enable_{svc.get('name', '')}"
+            if not config.get(enable_key, False):
+                logging.info(
+                    "CTR allinone: optional service %s skipped "
+                    "(%s not enabled in task config)",
+                    svc.get("name"), enable_key,
+                )
+                continue
+        enabled.append(svc)
+
+    # 分片展开：shard_count > 1 的服务按分片数生成多个条目
+    expanded = []
+    for svc in enabled:
+        shard_count = int(svc.get("shard_count", 1) or 1)
+        base_name = svc.get("name", "")
+        base_port = int(svc.get("port", 9010))
+        startup_tpl = svc.get("startup_command", "")
+
+        if shard_count <= 1:
+            svc.setdefault("shard_index", 0)
+            svc.setdefault("shard_count", 1)
+            svc.setdefault("base_name", base_name)
+            expanded.append(svc)
+            continue
+
+        logging.info(
+            "CTR allinone: expanding service %s into %d shards "
+            "(ports %d-%d)",
+            base_name, shard_count, base_port, base_port + shard_count - 1,
+        )
+        for idx in range(shard_count):
+            shard = dict(svc)
+            shard["name"] = f"{base_name}-{idx}"
+            shard["port"] = base_port + idx
+            shard["shard_index"] = idx
+            shard["shard_count"] = shard_count
+            shard["base_name"] = base_name
+            if startup_tpl:
+                shard["startup_command"] = (
+                    startup_tpl
+                    .replace("{shard_index}", str(idx))
+                    .replace("{shard_count}", str(shard_count))
+                )
+            expanded.append(shard)
+
+    # 校验 name/port 唯一性（展开后）
+    names = [s.get("name", "") for s in expanded]
+    ports = [s.get("port") for s in expanded]
+    if len(names) != len(set(names)):
+        raise ValueError(
+            f"Duplicate service names in allinone_services: {names}"
+        )
+    if len(ports) != len(set(ports)):
+        raise ValueError(
+            f"Duplicate service ports in allinone_services: {ports}"
+        )
+
+    return expanded
+
+
+def get_ctr_benchmark_endpoint(config, defaults=None):
+    """根据 benchmark_target_service 返回 benchmark 请求目标 (host, port)。
+
+    CTR allinone 部署支持将 benchmark 请求发到 9n_proxy（经代理转发）
+    或直连 9n_predictor，由 benchmark_target_service 配置控制。
+
+    若目标服务被分片展开（name 变为 ``{base}-{idx}``），回退到首个
+    分片 ``{target}-0`` 的端口。
+
+    Args:
+        config: 任务配置（task_config）
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        (host, port) 元组
+    """
+    defaults = defaults if defaults is not None else _load_ctr_config_defaults()
+    target = (
+        config.get("benchmark_target_service")
+        or defaults.get("benchmark_target_service", "9n_predictor")
+    )
+
+    host = config.get("host_addr", "127.0.0.1")
+    if host in ("0.0.0.0", None, ""):
+        host = "127.0.0.1"
+
+    services = get_allinone_services(config, defaults)
+
+    # 1. 精确匹配服务名
+    for svc in services:
+        if svc.get("name") == target:
+            return host, int(svc.get("port", 9010))
+
+    # 2. 分片服务回退：目标被展开为 {target}-{idx}，取首个分片
+    first_shard_name = f"{target}-0"
+    for svc in services:
+        if svc.get("name") == first_shard_name:
+            logging.warning(
+                "benchmark_target_service %r is sharded, "
+                "using first shard %s (port %s)",
+                target, first_shard_name, svc.get("port"),
+            )
+            return host, int(svc.get("port", 9010))
+
+    # 3. 回退到 9n_predictor
+    logging.warning(
+        "benchmark_target_service %r not in enabled services, "
+        "falling back to 9n_predictor", target,
+    )
+    for svc in services:
+        if svc.get("name") == "9n_predictor":
+            return host, int(svc.get("port", 9010))
+
+    return host, int(config.get("port", 9010) or 9010)
+
+
 def _build_script_params(config):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
@@ -193,6 +350,53 @@ def _build_script_params(config):
             defaults.get("predictor_bins_path", "output"),
         ),
     }
+
+
+def _build_service_script_params(config, svc, defaults=None):
+    """构建非 predictor 服务的模板替换参数（按服务 base_name 分发）。
+
+    predictor 使用 _build_script_params（含 MODEL_PATH/HARDWARE_TYPE 等），
+    其余服务（proxy/featureserver/remoteps）的占位符集不同，按需构建。
+
+    所有服务均包含分片参数 SHARD_INDEX/SHARD_COUNT（从 svc 的
+    shard_index/shard_count 字段读取，由 get_allinone_services 分片
+    展开后填充），供模板中的 -ps_id/-ps_count 等分片 gflags 使用。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 单个服务条目（allinone_services 展开后的 dict）
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        dict: 模板占位符参数
+    """
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+    base_name = svc.get("base_name", svc.get("name", ""))
+    port = int(svc.get("port", 9010))
+
+    params = {
+        "PORT": port,
+        "SHARD_INDEX": int(svc.get("shard_index", 0)),
+        "SHARD_COUNT": int(svc.get("shard_count", 1)),
+    }
+
+    if base_name == "9n_proxy":
+        params["PROXY_HOME"] = config.get(
+            "proxy_home", defaults.get("proxy_home", "/workspace/9n_proxy")
+        )
+    elif base_name == "9n_featureserver":
+        params["FEATURESERVER_HOME"] = config.get(
+            "featureserver_home",
+            defaults.get("featureserver_home", "/workspace/9n_feature_server"),
+        )
+    elif base_name == "9n_remoteps":
+        params["REMOTEPS_HOME"] = config.get(
+            "remoteps_home",
+            defaults.get("remoteps_home", "/workspace/9n_remoteps"),
+        )
+
+    return params
 
 
 def generate_ctr_compile_command(config):
@@ -445,19 +649,33 @@ def wait_ctr_compile(container_manager, container_name, timeout=3600,
 
 
 def generate_ctr_script(
-    config, output_file_path, output_file="start_ctr_serv.sh"
+    config, output_file_path, output_file="start_ctr_serv.sh",
+    template_name="ctr_predictor_template.sh", params=None,
+    extensiable_param=None,
 ):
     """生成 CTR 服务启动脚本。
+
+    Args:
+        config: 任务配置
+        output_file_path: 脚本输出目录
+        output_file: 输出脚本文件名
+        template_name: 模板文件名（位于 xtask/serv_fmk/ctr_serv/）
+        params: 模板占位符参数字典；None 时用 _build_script_params 构建
+        extensiable_param: gflags 扩展参数字典；None 时从 config 的
+            serving_extensiable_param 读取
 
     Returns:
         (output_file_name, container_mapped_output_path)
     """
     from xtask.utils.container_manager import path_mapping_in_container
 
-    params = _build_script_params(config)
+    if params is None:
+        params = _build_script_params(config)
+    if extensiable_param is None:
+        extensiable_param = config.get("serving_extensiable_param", {}) or {}
 
     template_path = os.path.join(
-        "xtask/serv_fmk/ctr_serv/", "ctr_serv_template.sh"
+        "xtask/serv_fmk/ctr_serv/", template_name
     )
     with open(template_path, "r", encoding="utf-8") as f:
         template = f.read()
@@ -470,7 +688,6 @@ def generate_ctr_script(
     # 已存在的参数用 sed 原地更新（避免与 heredoc 基础配置重复），
     # 不存在的参数追加到末尾。gflags 同 key 重复行取最后值，
     # 但重复行易造成混淆，原地更新更清晰。
-    extensiable_param = config.get("serving_extensiable_param", {}) or {}
     if extensiable_param:
         extense_lines = []
         for key, value in extensiable_param.items():
@@ -502,7 +719,16 @@ def generate_ctr_script(
 def generate_ctr_serv_commands(
     task_config, framework_config, output_file_path=None, instance=None
 ):
-    """生成 CTR 服务启动命令。
+    """生成 CTR allinone 各服务启动命令。
+
+    CTR allinone 部署在同一宿主机上以独立容器运行多个服务：
+    - 9n_predictor: 容器内编译 + 模板脚本启动（compile=true）
+    - 9n_proxy: 模板脚本启动（script_template，gflags heredoc + nohup）
+    - 9n_featureserver / 9n_remoteps: 使用配置的 startup_command
+
+    扩展参数（gflags 覆盖）按服务隔离：
+    - predictor: serving_extensiable_param（向后兼容）
+    - 其余模板服务: {base_name}_extensiable_param（如 9n_proxy_extensiable_param）
 
     Args:
         task_config: 任务 YAML 配置
@@ -511,26 +737,93 @@ def generate_ctr_serv_commands(
         instance: 预留多机实例参数（当前 CTR 仅支持单机）
 
     Returns:
-        启动命令字符串
+        list[dict]: 各服务启动信息，每项含:
+            - name: 服务名
+            - startup_cmd: 启动命令字符串
+            - compile: 是否需要容器内编译
+            - port: 服务端口
+            - ready_endpoint: 就绪探测端点
+            - image_name: 容器镜像名
+            - gpus: GPU 配置
+            - shm_size: 共享内存大小
     """
     if instance is not None:
         logging.error(
             "CTR multi-host (deployment.instances) is not supported yet."
         )
-        return ""
+        return []
 
     if not output_file_path:
         logging.error("output_file_path is required for ctr serv commands.")
-        return ""
+        return []
 
-    start_serv_script, script_path = generate_ctr_script(
-        task_config, output_file_path
-    )
-    if not start_serv_script:
-        logging.error("generate ctr serv script failed.")
-        return ""
+    services = get_allinone_services(task_config)
+    if not services:
+        logging.error("No CTR allinone services configured.")
+        return []
 
-    return f"cd {script_path}; bash {start_serv_script};"
+    commands = []
+    for svc in services:
+        name = svc.get("name", "")
+        startup_command = svc.get("startup_command", "")
+        compile_needed = bool(svc.get("compile", False))
+        script_template = svc.get("script_template", "")
+
+        if compile_needed and not startup_command:
+            # predictor 服务：使用 predictor 模板生成启动脚本
+            start_serv_script, script_path = generate_ctr_script(
+                task_config, output_file_path,
+                output_file=f"start_ctr_{name}.sh",
+            )
+            if not start_serv_script:
+                logging.error(
+                    "generate ctr script failed for service %s.", name
+                )
+                return []
+            startup_cmd = f"cd {script_path}; bash {start_serv_script};"
+        elif script_template:
+            # 模板服务（如 proxy）：使用指定模板生成启动脚本
+            # 扩展参数按服务隔离：{base_name}_extensiable_param
+            base_name = svc.get("base_name", name)
+            ext_param_key = f"{base_name}_extensiable_param"
+            extensiable_param = task_config.get(ext_param_key) or {}
+
+            params = _build_service_script_params(task_config, svc)
+            start_serv_script, script_path = generate_ctr_script(
+                task_config, output_file_path,
+                output_file=f"start_ctr_{name}.sh",
+                template_name=script_template,
+                params=params,
+                extensiable_param=extensiable_param,
+            )
+            if not start_serv_script:
+                logging.error(
+                    "generate ctr script failed for service %s "
+                    "(template %s).", name, script_template,
+                )
+                return []
+            startup_cmd = f"cd {script_path}; bash {start_serv_script};"
+        elif startup_command:
+            startup_cmd = startup_command
+        else:
+            logging.error(
+                "Service %s has no startup_command, compile, or "
+                "script_template.", name
+            )
+            return []
+
+        commands.append({
+            "name": name,
+            "startup_cmd": startup_cmd,
+            "compile": compile_needed,
+            "port": int(svc.get("port", 9010)),
+            "ready_endpoint": svc.get("ready_endpoint", "brpc_metrics"),
+            "image_name": svc.get("image_name", ""),
+            "gpus": svc.get("gpus", ""),
+            "shm_size": svc.get("shm_size", "4g"),
+        })
+
+    return commands
 
 
 def check_ctr_serv_ready(host, port, endpoint="brpc_metrics", timeout=5):
@@ -564,11 +857,10 @@ def check_ctr_serv_ready(host, port, endpoint="brpc_metrics", timeout=5):
 def wait_ctr_serv_start(
     task_config, serving_wait_time, output_file_path, log_file=None
 ):
-    """等待 CTR 服务启动就绪。
+    """等待 CTR allinone 所有服务启动就绪。
 
-    通过轮询 brpc_metrics 端点检测服务就绪，超时由
-    serving_ready_timeout（默认 601 秒，对齐 ctr-regression-test
-    的 max_launching_time）控制。
+    遍历所有启用的服务，依次轮询各自端口的就绪探测端点。
+    所有服务就绪才返回 True。
 
     初始等待由 scheduler 完成（调用前已 sleep serving_wait_time），
     本函数直接开始就绪探测，避免双重等待。
@@ -580,13 +872,16 @@ def wait_ctr_serv_start(
         log_file: 日志文件（未使用，保留接口一致性）
 
     Returns:
-        bool: 服务是否就绪
+        bool: 所有服务是否就绪
     """
+    services = get_allinone_services(task_config)
+    if not services:
+        logging.error("No CTR allinone services to wait for.")
+        return False
+
     host = task_config.get("host_addr", "0.0.0.0")
     if host == "0.0.0.0":
         host = "127.0.0.1"
-    port = int(task_config.get("port", 9010) or 9010)
-    endpoint = task_config.get("brpc_metrics_endpoint", "brpc_metrics")
     ready_timeout = int(
         task_config.get("serving_ready_timeout")
         or task_config.get("serving_timeout")
@@ -594,29 +889,39 @@ def wait_ctr_serv_start(
     )
     check_interval = int(task_config.get("ready_check_interval", 10) or 10)
 
-    # 初始等待由 scheduler 完成（scheduler 在调用 wait_serv_start 前
-    # 已 sleep serving_wait_time），此处直接开始就绪探测，避免双重等待。
-    # 快速预检：服务可能已经就绪
-    if check_ctr_serv_ready(host, port, endpoint):
-        return True
+    # 依次等待每个服务就绪
+    for svc in services:
+        name = svc.get("name", "")
+        port = int(svc.get("port", 9010))
+        endpoint = svc.get("ready_endpoint", "brpc_metrics")
 
-    start_time = time.time()
-    while time.time() - start_time < ready_timeout:
+        logging.info("Waiting for CTR service %s on port %s...", name, port)
+
+        # 快速预检：服务可能已经就绪
         if check_ctr_serv_ready(host, port, endpoint):
-            logging.info("CTR service started successfully.")
-            return True
-        elapsed = int(time.time() - start_time)
-        logging.info(
-            "CTR server launching, waited %ss/%ss, retry in %ss...",
-            elapsed,
-            ready_timeout,
-            check_interval,
-        )
-        time.sleep(check_interval)
+            logging.info("CTR service %s is ready.", name)
+            continue
 
-    logging.error(
-        "CTR service failed to start within %s seconds (port %s).",
-        ready_timeout,
-        port,
-    )
-    return False
+        start_time = time.time()
+        ready = False
+        while time.time() - start_time < ready_timeout:
+            if check_ctr_serv_ready(host, port, endpoint):
+                logging.info("CTR service %s started successfully.", name)
+                ready = True
+                break
+            elapsed = int(time.time() - start_time)
+            logging.info(
+                "CTR service %s launching, waited %ss/%ss, retry in %ss...",
+                name, elapsed, ready_timeout, check_interval,
+            )
+            time.sleep(check_interval)
+
+        if not ready:
+            logging.error(
+                "CTR service %s failed to start within %s seconds (port %s).",
+                name, ready_timeout, port,
+            )
+            return False
+
+    logging.info("All CTR allinone services are ready.")
+    return True

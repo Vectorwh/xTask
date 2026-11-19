@@ -1,0 +1,173 @@
+#!/bin/bash
+# 9n_proxy 服务启动脚本
+# 由 xtask/serv_fmk/ctr_serv/generate_ctr_serv.py 自动生成
+#
+# gflags 配置对齐生产 proxy-fundscale-unified 典型配置。
+# 测试场景 JSF 别名默认加 -test 后缀，避免注册到生产别名；
+# 可通过 serving_extensiable_param 覆盖任意 gflags 参数。
+#
+# 就绪检测：HTTP GET /brpc_metrics 返回 200（brpc 内置端点）
+
+set -e
+
+# 二进制路径：proxy 镜像内安装路径，通过 PROXY_HOME 配置
+PROXY_HOME="{PROXY_HOME}"
+PROXY_BIN="${PROXY_HOME}/bin/9n_proxy"
+
+if [ ! -f "${PROXY_BIN}" ]; then
+    echo "ERROR: proxy binary not found: ${PROXY_BIN}"
+    exit 1
+fi
+
+# 运行时目录即脚本当前目录（xTask outputs 任务目录），
+# 由 scheduler 的 "cd {output_dir}; bash start_ctr_proxy.sh" 保证。
+GFLAG_FILE="./conf/9n_proxy.gflags"
+
+# 1. 清理旧运行时目录（对齐 predictor 模板）
+elements=("./logs" "./jsf" "./conf")
+for element in "${elements[@]}"; do
+  if [ -d "$element" ]; then
+    rm -rf "$element"
+  fi
+done
+mkdir -p ./logs ./jsf ./conf
+
+# 2. 生成 9n_proxy.gflags（对齐生产 proxy-fundscale-unified 典型配置）
+cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
+################################################################################
+# env
+--server_cluster=ht
+--server_env=test
+
+################################################################################
+# server
+--port={PORT}
+--num_threads_proxy=8
+--max_concurrency_proxy=100
+--idle_timeout_sec=-1
+--logoff_ms=2000
+
+# object pool
+--object_pool_low_capacity=16
+--object_pool_medium_capacity=512
+--object_pool_high_capacity=2048
+
+# thread pool for jimdb
+--num_threadpool=4
+
+################################################################################
+# static conf
+--conf_path=./conf
+--conf_timeout_file=timeout.json
+--routing_file=routing.json
+
+--enable_ucc=true
+--ducc_application=jdos_custom-eaframework-read
+--conf_ucc_readtoken=ce562a9708f34a4e9c13b1a3a010c11b
+--ducc_name_space=xingyun_deploy_services
+--conf_ucc_config=proxy-fundscale-unified
+--ducc_profile=prod_default
+--ducc_protocol=http
+--ducc_refresh_ms=50000
+
+--conf_ucc_ratelimit_key=proxy_ratelimit
+--conf_ucc_timeout_key=proxy_timeout
+--conf_ucc_inc_routing_key=proxy_routing_ht
+--conf_ucc_dump_key=ucc_proxy_dump_key
+--conf_ucc_shard_key=proxy_shard
+
+################################################################################
+# qps rate limit
+--permits_percentage=0.95
+--default_qps_benchmark=1000
+--undef_qps_benchmark=1000
+
+# timeout ms & retry
+--total_timeout_ms=100
+--max_retry=1
+
+# jsf common setting
+--jsf_consumer_file=./jsf-consumer.xml
+--jsf_iface=com.jd.NineNService.Proxy
+# 测试场景别名加 -test 后缀，避免注册到生产别名
+--jsf_alias=proxy-fundscale-unirank-ht-test
+# brpc jsf related
+--jsf_protocol_server_iface=com.jd.NineNService.Proxy
+--jsf_protocol_server_alias=proxy-fundscale-unirank-ht-test
+--jsf_protocol_server_port={PORT}
+--support_jsf_telnet=true
+
+# jsf fserving
+--jsf_featureserver_service=com.jd.NineNService.Feature
+
+# jsf featuredump
+--jsf_featuredump_service=com.jd.NineNService.Feature
+--jsf_featuredump_alias=fd_feature_default
+
+# jsf predictor
+--jsf_predictor_service=com.jd.NineNService.Predictor
+
+--jsf_appid=1725449
+--jsf_appname=jdos_proxy-fundscale-unified
+################################################################################
+
+# logging
+--proxy_minloglevel=0
+--logtostderr=0
+--log_dir=./logs
+
+# dump request
+--dump_req_proto=false
+--dump_dir_req_proto=./req_proto
+--dump_req_json=false
+--dump_dir_req_json=./req_json
+--dump_resp_proto=false
+--dump_dir_resp_proto=./resp_proto
+--dump_resp_json=false
+--dump_dir_resp_json=./resp_json
+
+--bvar_monitor_window_size=10
+--max_retry=0
+--use_cluster_limiter=true
+
+# debug 参数，开启后会将请求 dump 在 Logs 目录下
+--enable_dbg=false
+
+--bvar_max_dump_multi_dimension_metric_number=100000
+--bvar_max_multi_dimension_metric_number=100000
+GFLAGS_EOF
+
+# 2.1 jsf-consumer.xml（对齐 predictor 模板）
+cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
+    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./" />
+</configuration>
+JSF_EOF
+
+# 3. 扩展参数注入（serving_extensiable_param 覆盖 gflags）
+# 已存在的参数用 sed 原地更新，不存在的追加到末尾
+$CTR_EXTENSIABLE_GFLAGS
+
+# 4. 后台启动 9n_proxy（对齐 predictor 模板：nohup + PID + 立即退出检查）
+# scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
+# 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
+echo "Starting 9n_proxy on port {PORT}..."
+cd "${PROXY_HOME}"
+nohup "${PROXY_BIN}" --flagfile="${GFLAG_FILE}" \
+    > ./logs/9n_proxy.log 2>&1 &
+PROXY_PID=$!
+echo "${PROXY_PID}" > ./logs/9n_proxy.pid
+echo "9n_proxy started in background (PID: ${PROXY_PID})"
+echo "Log: ./logs/9n_proxy.log"
+
+# 短暂等待后检查进程是否立即退出（配置错误/端口占用等）
+sleep 2
+if ! kill -0 "${PROXY_PID}" 2>/dev/null; then
+    echo "ERROR: 9n_proxy exited immediately (PID ${PROXY_PID})."
+    echo "=== Last 50 lines of log ==="
+    tail -n 50 ./logs/9n_proxy.log 2>/dev/null || echo "(no log output)"
+    exit 1
+fi
+echo "Startup script completed, waiting for /brpc_metrics readiness..."

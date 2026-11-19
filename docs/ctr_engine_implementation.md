@@ -10,17 +10,22 @@
 CTR 引擎对齐 9n-predictor `docker/openeuler24.03-cuda12.8-torch2.10` 镜像构建逻辑和
 run.sh 启动流程，在 xTask 中实现端到端的"编译 → 启动 → 基准测试 → 结果处理"能力。
 
+CTR 采用 **allinone 多容器部署**：同一宿主机上以独立容器分别运行 9n_predictor、
+9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。各服务使用不同镜像，
+predictor（compile=true）作为主容器兼容编译/SSH 挂载/GPU 推断逻辑。
+
 与 xLLM 等引擎的关键差异：
 
 | 维度 | xLLM | CTR (9n_predictor) |
 | --- | --- | --- |
 | 服务端 | Python 进程 | C++ 二进制（bazel 编译） |
+| 部署形态 | 单容器 | allinone 多容器（每服务独立容器） |
 | 配置方式 | CLI 参数 | gflags 文件 + dict.conf (JSON) |
 | 模型注册 | `--served-model-name` | dict.conf JSON 数组 |
-| 依赖准备 | download_xllm.sh | 容器内 bazel 编译 |
-| 就绪检测 | HTTP /health | HTTP /brpc_metrics 返回 200 |
+| 依赖准备 | download_xllm.sh | 容器内 bazel 编译（仅 predictor） |
+| 就绪检测 | HTTP /health | HTTP /brpc_metrics 返回 200（逐服务轮询） |
 | 基准测试 | AISBench / EvalScope | ctr_bench（gRPC + TFRecord 分数 diff） |
-| 多机 | 支持 | 仅单机 |
+| 多机 | 支持 | 仅单机（allinone 同宿主机） |
 
 **自包含设计**：CTR 基准测试不挂载、不 clone ctr-regression-test 仓库。9n_model_proto
 通过容器内 git clone 获取；aipaas PredictResult / TF SequenceExample proto 内联到
@@ -31,10 +36,13 @@ PredictorClient / parse_pbtxt / score_diff）内联到模板文件。
 
 ```text
 xtask/
-├── core/scheduler.py                        # CTR 分发：容器配置、编译、启动、就绪、benchmark
+├── core/scheduler.py                        # CTR 分发：allinone 多容器创建/编译/启动/就绪/benchmark/清理
 ├── serv_fmk/ctr_serv/
-│   ├── generate_ctr_serv.py                 # 编译命令生成、启动脚本生成、就绪检测
-│   └── ctr_serv_template.sh                 # 启动脚本模板（gflags heredoc + dict.conf + nohup）
+│   ├── generate_ctr_serv.py                 # allinone 服务解析+分片展开、编译命令生成、启动脚本生成、多服务就绪检测
+│   ├── ctr_predictor_template.sh             # predictor 启动脚本模板（gflags heredoc + dict.conf + nohup）
+│   ├── ctr_proxy_template.sh                # proxy 启动脚本模板（gflags heredoc + nohup）
+│   ├── ctr_featureserver_template.sh        # featureserver 启动脚本模板（gflags heredoc + nohup）
+│   └── ctr_remoteps_template.sh             # remoteps 启动脚本模板（gflags heredoc + ps_id/ps_count 分片 + nohup）
 └── benchmarks/ctr_bench/
     ├── generate_ctr_bench_script.py         # 基准测试脚本生成器（模板替换 + proto 复制 + shell 生成）
     ├── templates/ctr_bench_test.py.template # 测试脚本模板（内联全部业务逻辑）
@@ -58,11 +66,21 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 ┌─────────────────────────────────────────────────────────────────┐
 │ scheduler.run_scheduler                                          │
 │                                                                  │
-│  1. 创建容器（SSH 凭据挂载 / TERM / GIT_SSH_COMMAND / bazel 缓存）│
-│  2. 后台 bazel 编译（docker exec -d + 退出码文件轮询）            │
-│  3. 执行 start_ctr_serv.sh（gflags/dict.conf 生成 + nohup 启动）  │
-│  4. 轮询 /brpc_metrics 就绪                                      │
-│  5. 执行 run_ctr_test.sh                                         │
+│  1. 解析 allinone 服务列表（可选过滤 + 分片展开）                 │
+│  2. 为每服务创建独立容器（predictor 为编译主容器）                │
+│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / bazel 缓存              │
+│     ├─ 9n_proxy / 9n_featureserver: 各自镜像 + 端口               │
+│     └─ 9n_remoteps-{0..N-1}: 分片容器，端口递增                   │
+│  3. 后台 bazel 编译（仅 predictor 容器，docker exec -d + 轮询）   │
+│  4. 依次在各服务容器中执行启动命令                                │
+│     ├─ predictor: start_ctr_9n_predictor.sh（模板生成）           │
+│     ├─ proxy: start_ctr_9n_proxy.sh（模板生成）                    │
+│     ├─ featureserver: start_ctr_9n_featureserver.sh（模板生成）     │
+│     ├─ remoteps-{0..N-1}: start_ctr_9n_remoteps-{idx}.sh（模板生成）│
+│     └─ 其余服务: 配置的 startup_command                           │
+│  5. 逐服务轮询 /brpc_metrics 就绪                                │
+│  6. 健康检查（benchmark 目标服务 brpc_metrics 探测）              │
+│  7. 执行 run_ctr_test.sh                                         │
 │     ├─ SSH 凭据设置                                              │
 │     ├─ pip 依赖兜底（grpcio/protobuf/grpcio-tools）              │
 │     ├─ git clone 9n_model_proto                                  │
@@ -70,7 +88,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 │     └─ python3 ctr_bench_test.py                                 │
 │        ├─ acc: TFRecord → SequenceExample → gRPC → score diff    │
 │        └─ perf: 计时请求 → QPS / 延迟                             │
-│  6. 结果后处理（ctr_bench_postprocess.py）                       │
+│  8. 结果后处理（ctr_bench_postprocess.py）                       │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -82,23 +100,37 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 
 | 函数 | 职责 |
 | --- | --- |
+| `get_allinone_services` | 解析 allinone 服务列表：可选服务过滤（enable_key）→ 分片展开（shard_count > 1 时生成 `{base}-{idx}` 条目，端口递增，startup_command 占位符替换）→ name/port 唯一性校验 |
+| `get_ctr_benchmark_endpoint` | 按 `benchmark_target_service` 返回 (host, port)：精确匹配 → 分片回退（`{target}-0`）→ 回退 9n_predictor |
 | `generate_ctr_compile_command` | 生成容器内编译命令：SSH 凭据复制 → gitconfig → GIT_SSH_COMMAND → safe.directory → `./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}`（`gpu_flag`：gpu=1，npu/cpu=0）；产物已存在且未开 force_compile 时跳过 |
 | `generate_ctr_compile_background_command` | 后台编译版本：输出重定向到 `/tmp/ctr_compile.log`，退出码写入 `/tmp/ctr_compile.exit_code` |
 | `wait_ctr_compile` | 轮询退出码文件，每 30 秒打印日志尾部；超时后 pkill 终止编译进程 |
-| `generate_ctr_script` | 从 `ctr_serv_template.sh` 生成启动脚本：占位符替换 + serving_extensiable_param sed 注入 |
-| `generate_ctr_serv_commands` | 组装 `cd {output_dir}; bash start_ctr_serv.sh;` 命令 |
+| `generate_ctr_script` | 生成服务启动脚本（泛化版）：接受 `template_name`（默认 `ctr_predictor_template.sh`）、`params`（占位符字典）、`extensiable_param`（gflags 扩展参数）；占位符替换 + sed 注入扩展参数 + 写文件 chmod 755 |
+| `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/PREDICTOR_BINS_PATH |
+| `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认 `/workspace/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认 `/workspace/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认 `/workspace/9n_remoteps`） |
+| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`compile=true` 走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/compile/port/ready_endpoint/image_name/gpus/shm_size |
 | `check_ctr_serv_ready` | HTTP GET `/brpc_metrics`，返回 200 视为就绪 |
-| `wait_ctr_serv_start` | 轮询就绪检测，超时由 `serving_ready_timeout`（默认 601 秒）控制 |
+| `wait_ctr_serv_start` | 遍历所有启用服务，依次轮询各自端口的就绪探测端点，全部就绪才返回 True |
 | `update_gflag_file` / `update_dict_conf` | gflags 参数更新 / dict.conf 写入 + md5 校验文件（供单元测试和扩展使用） |
 
-### 4.2 ctr_serv_template.sh
+**分片展开规则**（`get_allinone_services` 内部）：
+
+- `shard_count <= 1`：不展开，条目附带 `shard_index=0`/`shard_count=1`/`base_name`
+- `shard_count > 1`：生成 N 个条目
+  - `name`：`{base_name}-{idx}`（如 `9n_remoteps-0`）
+  - `port`：`base_port + idx`（端口递增）
+  - `startup_command`：`{shard_index}` → idx，`{shard_count}` → N
+  - 展开后统一做 name/port 唯一性校验（分片端口范围与其他服务冲突时报错）
+- 可选服务先过滤再展开：`optional=true` 且 `enable_key` 未开启时整体跳过
+
+### 4.2 ctr_predictor_template.sh
 
 启动脚本模板，执行流程：
 
 1. **二进制检查**：验证 `{CTR_HOME}/output/bin/9n_predictor_server` 存在
 2. **清理旧运行时目录**：`./logs`、`./jsf`、`./ducc_data`、core 文件
 3. **生成 conf 配置**（heredoc 写入当前目录 `conf/`）：
-   - `9n_predictor_server.gflags`：对齐生产 pred-gp-golden-process-rank 配置（JSF/DUCC/限流/CUDA Graph 等），单机场景 `--enable_vvm=false`
+   - `9n_predictor_server.gflags`：对齐生产 pred-fundscale-unified 典型配置（JSF/DUCC/限流/CUDA Graph/ONNX 推理等），JSF 别名加 `-test` 后缀，单机场景 `--enable_vvm=false`（allinone 部署 remoteps 时可通过 `serving_extensiable_param` 覆盖为 `true`）
    - `processor_set.conf` / `processor.conf`：GeneralInference + TFModelProcessor
    - `jsf-consumer.xml`：JSF 日志和注册中心配置
 4. **扩展参数注入**：`serving_extensiable_param` 通过 sed 原地更新或追加到 gflags 文件
@@ -109,15 +141,100 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 模板占位符：`{PORT}`、`{MODEL_PATH}`、`{MODEL_ID}`、`{CTR_HOME}`、`{HARDWARE_TYPE}`、
 `{GPU_MODEL_GFLAG}`、`{ENABLE_GE_INFER_ENGINE}`、`{VISIBLE_DEVICES}`、`{PREDICTOR_BINS_PATH}`、`$CTR_EXTENSIABLE_GFLAGS`。
 
+### 4.2b ctr_proxy_template.sh
+
+9n_proxy 启动脚本模板，结构对齐 predictor 模板但更简单（无编译、无模型注册、无硬件分支）：
+
+1. **二进制检查**：验证 `{PROXY_HOME}/bin/9n_proxy` 存在
+2. **清理旧运行时目录**：`./logs`、`./jsf`、`./conf`
+3. **生成 conf/9n_proxy.gflags**（heredoc）：对齐生产 proxy-fundscale-unified 典型配置——
+   - env：`--server_cluster=ht`、`--server_env=test`
+   - server：`--port={PORT}`、线程池/并发/超时
+   - DUCC/UCC 配置管理：`--enable_ucc=true` + ducc_application/namespace/config
+   - JSF：`--jsf_alias=proxy-fundscale-unirank-ht-test`（测试场景加 `-test` 后缀）
+   - 限流/超时/重试：`--permits_percentage`、`--total_timeout_ms`、`--max_retry`
+   - 日志：`--log_dir=./logs`（容器内相对路径，非生产 `/export/Logs`）
+   - brpc bvar 监控：`--bvar_monitor_window_size` 等
+4. **生成 conf/jsf-consumer.xml**：JSF 日志和注册中心配置（对齐 predictor 模板）
+5. **扩展参数注入**：`9n_proxy_extensiable_param` 通过 sed 原地更新或追加到 gflags 文件
+6. **后台启动**：`nohup` 启动二进制（`--flagfile` 指向 gflags），PID 写入 `./logs/9n_proxy.pid`，sleep 2 后检查进程是否立即退出
+
+模板占位符：`{PORT}`、`{PROXY_HOME}`、`$CTR_EXTENSIABLE_GFLAGS`。
+
+**扩展参数隔离**：predictor 使用 `serving_extensiable_param`（向后兼容），proxy 使用
+`9n_proxy_extensiable_param`。两套参数独立注入各自 gflags 文件，避免 predictor 的
+JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
+`--jsf_alias`。
+
+### 4.2c ctr_featureserver_template.sh
+
+9n_feature_server 启动脚本模板，结构对齐 proxy 模板（无编译、无模型注册、无硬件分支）：
+
+1. **二进制检查**：验证 `{FEATURESERVER_HOME}/bin/9n_feature_server` 存在
+2. **清理旧运行时目录**：`./logs`、`./jsf`、`./conf`
+3. **生成 conf/9n_feature_server.gflags**（heredoc）：对齐生产 fs-fundscale-unified 典型配置——
+   - glog：`-log_dir=./logs`（容器内相对路径，非生产 `/export/Logs`）
+   - 服务配置：`--fs_config_path=./conf/fs_config.json`、`--onefg_dynamic_lib_path=./lib/libfg.so`
+   - JSF：`--jsf_appid=1724387`、`--jsf_appname=jdos_fs-fundscale-unified`；
+     user/item service 别名指向生产 golden_process（只读消费方）
+   - `--platform=fs-fundscale-unirank-combo-ht-test`（测试场景加 `-test` 后缀）
+   - DUCC/UCC：`--enable_ucc=true` + ducc_application/namespace/config
+   - 特征配置：`--enable_fs_hot_update=true`（本地 fs_config 优先于 DUCC）、
+     `--onefs_conf_ucc_key=onefs_config`
+   - 容错：`--tolerable_item_query_failed_shards=1`（防 item-service 偶发超时）
+   - brpc bvar 监控
+4. **生成 conf/jsf-consumer.xml**：JSF 日志和注册中心配置（对齐 predictor/proxy 模板）
+5. **生成 conf/fs_config.json 占位**：空 JSON `{}`，内容由 DUCC 或本地热更新填充；
+   容器内已有则跳过
+6. **扩展参数注入**：`9n_featureserver_extensiable_param` 通过 sed 原地更新或追加
+7. **后台启动**：`nohup` 启动二进制（`--flagfile`），PID 写入 `./logs/9n_feature_server.pid`，
+   sleep 2 后检查进程是否立即退出
+
+模板占位符：`{PORT}`、`{FEATURESERVER_HOME}`、`$CTR_EXTENSIABLE_GFLAGS`。
+
+### 4.2d ctr_remoteps_template.sh
+
+9n_remoteps 启动脚本模板，结构对齐 proxy/featureserver 模板，额外支持分片参数：
+
+1. **二进制检查**：验证 `{REMOTEPS_HOME}/bin/9n_remoteps` 存在
+2. **清理旧运行时目录**：`./logs`、`./jsf`、`./conf`
+3. **生成 conf/9n_remoteps.gflags**（heredoc）：对齐生产 ps-fundscale-unified 典型配置——
+   - glog：`-log_dir=./logs`
+   - 分片参数（核心）：`-ps_id={SHARD_INDEX}`、`-ps_count={SHARD_COUNT}`
+     - `shard_count=1` 时：`ps_id=0, ps_count=1`（单分片即完整 PS）
+     - `shard_count=N` 时：每分片 `ps_id=idx, ps_count=N`
+   - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=jdos_ps-fundscale-unified`
+   - `-platform=pred-gp-g36281m115486-ht-test`（测试场景加 `-test` 后缀）
+   - compass 监控：`-compass_writer=true`、`-compass_file_suffix=ps_compass`
+   - version manager：`-version_manager_conf_path=./conf/version_manager.conf`
+   - jimdb：`-jimdb_space_id=15181`、`-jimdb_token=...`、`-jimdb_cfs_url=cfs.jim.jd.local`
+   - `--business_domain=pred-fundscale-unified@pro@1786198555`（redis key 前缀）
+   - `--ps_multi_model=true`、`--ps_unique_key=true`、`--ps_timeout_ms=20`
+4. **生成 conf/jsf-consumer.xml**：JSF 日志和注册中心配置（对齐其他模板）
+5. **生成 conf/version_manager.conf 占位**：空 JSON `{}`，内容由 DUCC 或镜像预置
+6. **扩展参数注入**：`9n_remoteps_extensiable_param` 通过 sed 原地更新或追加
+7. **后台启动**：`nohup` 启动二进制（`--flagfile`），PID 写入 `./logs/9n_remoteps.pid`，
+   sleep 2 后检查进程是否立即退出
+
+模板占位符：`{PORT}`、`{REMOTEPS_HOME}`、`{SHARD_INDEX}`、`{SHARD_COUNT}`、`$CTR_EXTENSIABLE_GFLAGS`。
+
+**分片参数流转**：`get_allinone_services` 分片展开后 svc 携带 `shard_index`/`shard_count` →
+`_build_service_script_params` 转为 `SHARD_INDEX`/`SHARD_COUNT` 大写占位符参数 →
+`generate_ctr_script` 替换模板中的 `{SHARD_INDEX}`/`{SHARD_COUNT}` →
+每个分片生成独立的 `start_ctr_9n_remoteps-{idx}.sh`，gflags 中 `ps_id`/`ps_count` 各不相同。
+
 ### 4.3 scheduler.py CTR 分发
 
 | 位置 | 职责 |
 | --- | --- |
-| 容器配置生成 | `--gpus all`、`--shm-size=8g`、`--security-opt seccomp=unconfined`、`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`、`~/.gitconfig → /mnt/host-gitconfig:ro`；环境变量 `TERM=xterm`、`GIT_SSH_COMMAND`、`PREDICTOR_BAZEL_OUTPUT_BASE` |
-| 编译阶段 | `generate_ctr_compile_background_command` → `exec_in_container(detach=True)` → `wait_ctr_compile` 轮询 |
-| 启动阶段 | `generate_ctr_serv_commands` → `exec_in_container` 同步执行启动脚本（脚本内部 nohup 后台启动，立即返回） |
-| 就绪等待 | `wait_serv_start` → `wait_ctr_serv_start` 轮询 `/brpc_metrics` |
+| `_prepare_ctr_allinone_containers` | 为 allinone 每个服务创建独立容器：构建服务专属 engine_config（镜像/GPU/shm/端口）→ ContainerConfig + ContainerManager → 拉取镜像 → 创建/启动容器 → wait_for_container；容器命名 `{base_name}-{service_name}-{timestamp}`；predictor（compile=true）同时存入 `state["container_config"]/["container_manager"]` 作为主容器；所有容器存入 `state["ctr_allinone_containers"]` |
+| `_start_ctr_allinone_services` | 依次在各服务容器中执行启动命令（predictor 走模板脚本，其余走 startup_command）→ sleep serving_wait_time → `wait_ctr_serv_start` 逐服务就绪 → 健康检查（benchmark 目标服务 brpc_metrics 探测，在主容器中执行） |
+| `_prepare_single_host_client_container` | CTR 分流：`engine_type == "ctr"` 时调用 `_prepare_ctr_allinone_containers` |
+| `_start_and_wait_service` | CTR 分流：`state["ctr_allinone_containers"]` 存在时调用 `_start_ctr_allinone_services` |
+| 编译阶段 | `_prepare_runtime_dependencies`：仅 predictor 主容器执行 `generate_ctr_compile_background_command` → `exec_in_container(detach=True)` → `wait_ctr_compile` 轮询 |
+| 容器配置生成 | predictor 主容器：`--gpus all`、`--shm-size=8g`、`--security-opt seccomp=unconfined`、`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`、`~/.gitconfig → /mnt/host-gitconfig:ro`；环境变量 `TERM=xterm`、`GIT_SSH_COMMAND`、`PREDICTOR_BAZEL_OUTPUT_BASE`；其余服务按各自 allinone_services 配置 |
 | benchmark 分发 | `benchmark_type == "ctr_bench"` → `generate_ctr_bench_script` |
+| `_cleanup_scheduler` | CTR 清理：遍历 `state["ctr_allinone_containers"]` 中所有容器依次停止删除 |
 | 结果处理 | `result_postprocess` / `acc_result_postprocess` → `ctr_bench_post_process` / `ctr_bench_acc_post_process` |
 
 ## 5. 基准测试模块
@@ -135,7 +252,9 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 3. **`_build_shell_script`**：生成 `run_ctr_test.sh` 包装脚本
 
 参数提取 `_get_ctr_bench_params` 从 `task_config` 读取 `benchmark.acc` / `benchmark.perf`
-子配置，`host_addr` 为 `0.0.0.0` 时自动改为 `127.0.0.1`。
+子配置，`host_addr` 为 `0.0.0.0` 时自动改为 `127.0.0.1`。host/port 通过
+`get_ctr_benchmark_endpoint` 获取：按 `benchmark_target_service`（默认 `9n_predictor`，
+可配 `9n_proxy`）从 allinone 服务列表中查找对应端口，分片目标回退到首个分片。
 
 ### 5.2 run_ctr_test.sh 执行流程
 
@@ -248,13 +367,15 @@ set -e                          # Python 异常退出时 shell 退出码非 0
 脚本立即退出；scheduler 通过轮询 HTTP `/brpc_metrics` 返回 200 检测就绪。启动脚本 sleep 2
 后检查进程是否立即退出（配置错误/端口占用），失败时打印日志尾部。
 
-### 7.5 单机场景 enable_vvm=false
+### 7.5 enable_vvm 默认关闭，allinone remoteps 部署时覆盖
 
-**问题**：生产环境为多机 PS+VM 架构（`--enable_vvm=true`），单机测试场景开启会导致启动失败。
+**问题**：生产环境为多机 PS+VM 架构（`--enable_vvm=true`），单机无 PS 场景开启会导致
+启动失败。但 allinone 部署 remoteps 后，同宿主机已有 PS，`enable_vvm=true` 是合法配置。
 
-**方案**：gflags heredoc 中固定 `--enable_vvm=false`；dict.conf 模型注册项加
-`"update_interval": -1` 禁用热更新。测试场景通过 `serving_extensiable_param` 覆盖 JSF 别名
-（加 `-test` 后缀），避免注册到生产别名。
+**方案**：gflags heredoc 中默认 `--enable_vvm=false`（remoteps 可选、默认不部署时的
+安全值）；allinone 部署 remoteps 时通过 `serving_extensiable_param` 覆盖为 `true`。
+dict.conf 模型注册项加 `"update_interval": -1` 禁用热更新。所有模板 JSF 别名默认加
+`-test` 后缀（如 `pred-fundscale-unirank-ht-8layer-v6-2-test`），避免注册到生产别名。
 
 ### 7.6 SSH 凭据中转目录方案
 
@@ -265,17 +386,66 @@ set -e                          # Python 异常退出时 shell 退出码非 0
 `chown -R root:root` + `chmod 700/600` 修正权限。`GIT_SSH_COMMAND` 设置
 `StrictHostKeyChecking=no` 绕过主机密钥验证。
 
+### 7.7 allinone 多容器部署（predictor 主容器兼容方案）
+
+**问题**：CTR 生产架构由 predictor / proxy / featureserver / remoteps 多个服务组成，
+单容器无法模拟完整链路；但现有编译/SSH 挂载/模型挂载/GPU 推断逻辑均围绕单容器设计。
+
+**方案**：predictor（compile=true）作为主容器，同时存入 `state["container_config"]` /
+`state["container_manager"]`，兼容现有编译流程和健康检查执行点。其余服务各建独立容器，
+存入 `state["ctr_allinone_containers"]`。启动命令 `generate_ctr_serv_commands` 返回
+`list[dict]`，调度层按服务名映射到对应容器执行。环境变量通过 engine_config 继承给所有
+容器（bazel 相关变量对其余服务无影响）。清理阶段遍历所有容器。
+
+### 7.8 分片展开在服务列表解析层统一完成
+
+**问题**：9n_remoteps 需要按分片数部署多个实例，若在调度层、命令生成层、就绪检测层
+各自处理分片，会引入多处分支逻辑。
+
+**方案**：分片展开统一在 `get_allinone_services()` 中完成——`shard_count > 1` 时生成
+N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位符替换）。展开后的列表
+对所有下游（容器创建、命令生成、就绪检测、benchmark 端点）透明，调度层无需感知分片。
+唯一性校验在展开后执行，分片端口范围与其他服务冲突时提前报错。
+
+### 7.9 模板脚本体系 + 扩展参数按服务隔离
+
+**问题**：9n_proxy、9n_feature_server、9n_remoteps 都是 C++ 二进制，需要 gflags 配置文件
+才能启动（与 predictor 同为 brpc/gflags 架构）。若用静态 `startup_command`，gflags 内容
+不可配置；若复用 predictor 的 `serving_extensiable_param`，predictor 的 JSF 别名
+（`pred-fundscale-unirank-ht-8layer-v6-2-test`）会通过 sed 覆盖 proxy 的 `--jsf_alias`
+（`proxy-fundscale-unirank-ht-test`）、featureserver 的 `--platform`
+（`fs-fundscale-unirank-combo-ht-test`）或 remoteps 的 `-platform`
+（`pred-gp-g36281m115486-ht-test`），导致服务注册错误。
+
+**方案**：
+1. 为每个模板服务创建独立模板：`ctr_proxy_template.sh`（proxy-fundscale-unified 典型配置）、
+   `ctr_featureserver_template.sh`（fs-fundscale-unified 典型配置）、
+   `ctr_remoteps_template.sh`（ps-fundscale-unified 典型配置），gflags heredoc 对齐
+   生产配置，JSF 别名默认加 `-test` 后缀
+2. `generate_ctr_script` 泛化为接受 `template_name`/`params`/`extensiable_param`，
+   predictor 调用保持向后兼容（默认参数）
+3. 扩展参数按服务隔离：predictor 读 `serving_extensiable_param`，proxy 读
+   `9n_proxy_extensiable_param`，featureserver 读 `9n_featureserver_extensiable_param`，
+   remoteps 读 `9n_remoteps_extensiable_param`，互不干扰
+4. `_build_service_script_params` 按服务 base_name 分发占位符参数（proxy 额外含
+   `PROXY_HOME`，featureserver 额外含 `FEATURESERVER_HOME`，remoteps 额外含
+   `REMOTEPS_HOME`），所有服务统一含 `SHARD_INDEX`/`SHARD_COUNT`（从 svc 分片展开
+   结果读取），后续新增模板服务只需在此函数追加分支
+5. remoteps 分片 gflags（`-ps_id`/`-ps_count`）通过模板占位符 `{SHARD_INDEX}`/
+   `{SHARD_COUNT}` 自动替换，与 `get_allinone_services` 的分片展开机制无缝衔接
+
 ## 8. 测试覆盖
 
 | 测试文件 | 覆盖范围 |
 | --- | --- |
-| `tests/test_ctr_bench.py`（36 个测试） | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径 |
-| `tests/test_ctr_serv.py` | 编译命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入 |
-| `tests/test_task_scheduler.py` | CTR 容器配置、benchmark 分发、编译阶段集成 |
+| `tests/test_ctr_bench.py` | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径、benchmark_target_service 端口切换 |
+| `tests/test_ctr_serv.py` | 编译命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测 |
+| `tests/test_task_scheduler.py` | CTR 容器配置、allinone 多容器创建、benchmark 分发、编译阶段集成 |
+| `tests/test_execution_workflow.py` | CTR 工作流端到端（含 allinone 分流） |
 | `tests/test_container_manager.py` | 容器创建、exec_in_container、路径映射 |
 
 运行方式：
 
 ```bash
-python3.11 -m unittest tests.test_ctr_bench tests.test_ctr_serv -v
+python3.11 -m pytest tests/test_ctr_bench.py tests/test_ctr_serv.py tests/test_task_scheduler.py tests/test_execution_workflow.py -v
 ```

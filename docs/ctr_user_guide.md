@@ -7,9 +7,16 @@
 
 ### 1.1 镜像
 
-默认镜像 `9n-predictor:openeuler-cuda12.8-torch2.10-dev-20261008`，对应 9n-predictor
-`docker/openeuler24.03-cuda12.8-torch2.10` 镜像构建结果（CUDA 12.8 + TensorRT 11.2.1.2）。
-镜像名可在 `config/ctr_config.json` 的 `default_image_name` 中修改。
+CTR allinone 部署在同一宿主机上以独立容器运行多个服务，各服务使用不同镜像：
+
+| 服务 | 镜像 | 端口 | 说明 |
+| --- | --- | --- | --- |
+| 9n_predictor | `9n-predictor:openeuler-cuda12.8-torch2.10-dev-20261008` | 9010 | 主容器，容器内编译 + 模板脚本启动 |
+| 9n_proxy | `PLACEHOLDER_PROXY_IMAGE` | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
+| 9n_featureserver | `PLACEHOLDER_FEATURESERVER_IMAGE` | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
+| 9n_remoteps | `PLACEHOLDER_REMOTEPS_IMAGE` | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
+
+镜像名通过 `config/ctr_config.json` 的 `allinone_services` 数组配置，task YAML 可覆盖。
 
 ### 1.2 9n-predictor 仓库
 
@@ -63,10 +70,8 @@ benchmark:
     request_count: 1000
     batch_size: 1
     concurrency: 1
-serving_extensiable_param:
-  platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+# JSF 别名模板已加 -test 后缀，无需额外覆盖；
+# 如需自定义别名或覆盖其他 gflags，使用 serving_extensiable_param
 ```
 
 运行：
@@ -97,6 +102,15 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `compile_version` | 否 | compile.sh `-v` 参数，默认 "2.18" |
 | `compile_mode` | 否 | compile.sh `-m` 参数，默认 "release" |
 | `ctr_home` | 否 | 容器内 9n-predictor 仓库路径，默认 `/workspace/9n-predictor` |
+| `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
+| `benchmark_target_service` | 否 | benchmark 请求目标服务：`9n_predictor`（默认，直连）或 `9n_proxy`（经代理转发） |
+| `allinone_services` | 否 | 覆盖默认 allinone 服务列表（见 3.4） |
+| `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认 `/workspace/9n_proxy` |
+| `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认 `/workspace/9n_feature_server` |
+| `9n_proxy_extensiable_param` | 否 | proxy gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
+| `9n_featureserver_extensiable_param` | 否 | featureserver gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
+| `remoteps_home` | 否 | 容器内 remoteps 二进制根路径，默认 `/workspace/9n_remoteps` |
+| `9n_remoteps_extensiable_param` | 否 | remoteps gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
 
 ### 3.2 benchmark 字段
 
@@ -129,16 +143,115 @@ key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 
 
 ```yaml
 serving_extensiable_param:
-  # JSF 别名加 -test 后缀，避免注册到生产别名（重要！）
-  platform: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_protocol_server_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
-  jsf_alias: pred-gp-golden-process-rank-cross-v3-ol-lf-test
+  # 模板已内置 -test 后缀别名（pred-fundscale-unirank-ht-8layer-v6-2-test），
+  # 如需自定义别名再覆盖：
+  # platform: my-custom-alias-test
+  # jsf_protocol_server_alias: my-custom-alias-test
+  # jsf_alias: my-custom-alias-test
   # 其他 gflags 参数按需覆盖
   batch_size: 200
   enable_cuda_graph: false
+  # allinone 部署 remoteps 时启用 VVM
+  enable_vvm: true
 ```
 
-**注意**：测试环境务必覆盖 JSF 相关别名（加 `-test` 后缀），否则可能注册到生产别名。
+**注意**：模板 JSF 别名已加 `-test` 后缀，默认不会注册到生产别名。如自定义别名，
+务必也加 `-test` 后缀。
+
+### 3.4 allinone 服务配置
+
+CTR allinone 在同一宿主机上以独立容器运行多个服务（9n_predictor、9n_proxy、
+9n_featureserver、9n_remoteps）。默认服务列表在 `config/ctr_config.json` 的
+`allinone_services` 数组中定义，task YAML 可通过 `allinone_services` 字段整体覆盖。
+
+每个服务条目的字段：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `name` | 是 | 服务名，用于容器命名和日志标识 |
+| `image_name` | 是 | 容器镜像名（不含 image_home 前缀） |
+| `port` | 是 | 服务端口，各服务必须唯一 |
+| `startup_command` | 是* | 启动命令（`compile: true` 或 `script_template` 的服务可留空） |
+| `script_template` | 否 | 启动脚本模板名（位于 `xtask/serv_fmk/ctr_serv/`），如 `ctr_proxy_template.sh`；设置后从模板生成启动脚本（gflags heredoc + nohup），忽略 `startup_command` |
+| `ready_endpoint` | 否 | 就绪探测端点，默认 `brpc_metrics` |
+| `gpus` | 否 | docker run --gpus，默认空（不分配 GPU） |
+| `shm_size` | 否 | docker run --shm-size，默认 `4g` |
+| `compile` | 否 | `true` 时在容器内编译（仅 predictor），默认 false |
+| `optional` | 否 | `true` 时由 `enable_key` 控制是否部署，默认 false |
+| `enable_key` | 否 | 可选服务的开关字段名，默认 `enable_{name}` |
+| `shard_count` | 否 | 分片数，默认 1（不分片）；>1 时展开为多个容器（见下文） |
+
+**启动方式优先级**：`compile`（predictor 模板）> `script_template`（指定模板）> `startup_command`（静态命令）。
+
+**扩展参数（gflags 覆盖）按服务隔离**：
+
+模板生成的服务支持通过 task YAML 覆盖 gflags 参数，但各服务的扩展参数独立配置，
+避免 predictor 的参数误注入 proxy 的 gflags 文件：
+
+| 服务 | 扩展参数字段 | 说明 |
+| --- | --- | --- |
+| 9n_predictor | `serving_extensiable_param` | 向后兼容，覆盖 predictor gflags |
+| 9n_proxy | `9n_proxy_extensiable_param` | 覆盖 proxy gflags（如 JSF 别名、超时） |
+| 9n_featureserver | `9n_featureserver_extensiable_param` | 覆盖 featureserver gflags（如 platform 别名、限流） |
+| 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms） |
+| 其他模板服务 | `{base_name}_extensiable_param` | 按服务 base_name 命名 |
+
+示例——为 proxy 覆盖 JSF 别名和超时：
+
+```yaml
+9n_proxy_extensiable_param:
+  jsf_alias: proxy-my-test-alias
+  jsf_protocol_server_alias: proxy-my-test-alias
+  total_timeout_ms: 200
+```
+
+**9n_remoteps 分片部署**：
+
+9n_remoteps 支持按分片数部署多个实例。设置 `shard_count: N` 后：
+
+- 生成 N 个独立容器，命名 `{case_name}-9n_remoteps-{idx}-{timestamp}`
+- 端口从 `port` 起递增：`port` ~ `port + N - 1`
+- 模板中的分片 gflags 自动替换：`-ps_id={SHARD_INDEX}` → 分片序号，`-ps_count={SHARD_COUNT}` → 分片总数
+- 展开后的服务名变为 `{name}-{idx}`（如 `9n_remoteps-0`、`9n_remoteps-1`）
+- `startup_command` 中的 `{shard_index}` / `{shard_count}` 占位符替换为实际值（使用 startup_command 的场景）
+
+示例——部署 4 分片 remoteps 并将 benchmark 发到 proxy：
+
+```yaml
+enable_remoteps: true
+benchmark_target_service: 9n_proxy
+allinone_services:
+  - name: 9n_predictor
+    image_name: openeuler-cuda12.8-torch2.10-dev-20261008
+    port: 9010
+    compile: true
+    gpus: all
+    shm_size: 8g
+  - name: 9n_proxy
+    image_name: PLACEHOLDER_PROXY_IMAGE
+    port: 9110
+    script_template: ctr_proxy_template.sh
+  - name: 9n_featureserver
+    image_name: PLACEHOLDER_FEATURESERVER_IMAGE
+    port: 22690
+    script_template: ctr_featureserver_template.sh
+  - name: 9n_remoteps
+    image_name: PLACEHOLDER_REMOTEPS_IMAGE
+    port: 8010
+    script_template: ctr_remoteps_template.sh
+    shard_count: 4          # 部署 4 个分片容器，端口 8010~8013，ps_id=0~3, ps_count=4
+# proxy 专用 gflags 覆盖（与 predictor 的 serving_extensiable_param 隔离）
+9n_proxy_extensiable_param:
+  jsf_alias: proxy-fundscale-unirank-ht-test
+  jsf_protocol_server_alias: proxy-fundscale-unirank-ht-test
+```
+
+**benchmark_target_service**：
+
+benchmark 请求可发到不同服务：
+- `9n_predictor`（默认）：直连 predictor 端口
+- `9n_proxy`：经 proxy 转发，测试完整链路
+- 分片服务（如 `9n_remoteps`）：目标被分片展开后回退到首个分片 `{target}-0`
 
 ## 4. 默认配置（config/ctr_config.json）
 
@@ -163,6 +276,11 @@ serving_extensiable_param:
 | `brpc_metrics_endpoint` | `brpc_metrics` | 就绪探测端点 |
 | `ready_check_interval` | 10 | 就绪轮询间隔秒数 |
 | `predictor_bazel_output_base` | `/root/.cache/bazel/predictor-output-base` | bazel 编译缓存路径 |
+| `proxy_home` | `/workspace/9n_proxy` | 容器内 proxy 二进制根路径 |
+| `featureserver_home` | `/workspace/9n_feature_server` | 容器内 featureserver 二进制根路径 |
+| `remoteps_home` | `/workspace/9n_remoteps` | 容器内 remoteps 二进制根路径 |
+| `benchmark_target_service` | `9n_predictor` | benchmark 请求目标服务 |
+| `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4） |
 
 ## 5. 输出说明
 
@@ -170,11 +288,21 @@ serving_extensiable_param:
 
 | 文件/目录 | 说明 |
 | --- | --- |
-| `start_ctr_serv.sh` | 生成的服务启动脚本 |
-| `conf/9n_predictor_server.gflags` | gflags 配置（含 extensiable_param 覆盖） |
+| `start_ctr_9n_predictor.sh` | predictor 服务启动脚本（模板生成） |
+| `start_ctr_9n_proxy.sh` | proxy 服务启动脚本（模板生成） |
+| `start_ctr_9n_featureserver.sh` | featureserver 服务启动脚本（模板生成） |
+| `start_ctr_9n_remoteps-{idx}.sh` | remoteps 分片启动脚本（模板生成，启用时） |
+| `conf/9n_predictor_server.gflags` | predictor gflags 配置（含 extensiable_param 覆盖） |
+| `conf/9n_proxy.gflags` | proxy gflags 配置（含 9n_proxy_extensiable_param 覆盖） |
+| `conf/9n_feature_server.gflags` | featureserver gflags 配置（含 9n_featureserver_extensiable_param 覆盖） |
+| `conf/9n_remoteps.gflags` | remoteps gflags 配置（含 9n_remoteps_extensiable_param 覆盖，启用时） |
 | `conf/dict.conf` | 模型注册配置 |
-| `logs/9n_predictor_server.log` | 服务运行日志 |
-| `logs/9n_predictor_server.pid` | 服务进程 PID |
+| `logs/9n_predictor_server.log` | predictor 服务运行日志 |
+| `logs/9n_predictor_server.pid` | predictor 服务进程 PID |
+| `logs/9n_proxy.log` | proxy 服务运行日志 |
+| `logs/9n_proxy.pid` | proxy 服务进程 PID |
+| `logs/9n_feature_server.log` | featureserver 服务运行日志 |
+| `logs/9n_feature_server.pid` | featureserver 服务进程 PID |
 | `run_ctr_test.sh` | 生成的基准测试包装脚本 |
 | `ctr_bench_test.py` | 生成的基准测试 Python 脚本 |
 | `protos/` | 内联 proto 文件副本 |
@@ -252,3 +380,20 @@ benchmark:
     request_count: 1000
     batch_size: 1
 ```
+
+### allinone 某个服务未就绪
+
+`wait_ctr_serv_start` 依次轮询各服务端口，日志会显示哪个服务超时：
+```
+CTR service 9n_proxy failed to start within 601 seconds (port 9011).
+```
+排查方向：
+- 该服务镜像不存在（检查 `allinone_services` 中的 `image_name`）
+- 端口被占用（分片服务端口范围与其他服务冲突时启动前会报 ValueError）
+- `startup_command` 配置错误（PLACEHOLDER 未替换为真实启动命令）
+
+### 分片端口冲突
+
+分片展开后端口从 `port` 递增到 `port + shard_count - 1`，若该范围与其他服务端口
+重叠，`get_allinone_services` 会抛出 `Duplicate service ports` 错误。解决方式：
+调整 `port` 或 `shard_count` 使端口范围不重叠。

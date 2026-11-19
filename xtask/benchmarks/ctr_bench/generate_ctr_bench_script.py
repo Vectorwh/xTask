@@ -46,11 +46,18 @@ _INLINE_PROTO_FILES = [
 
 
 def _get_ctr_bench_params(task_config):
-    """从 task_config 提取 CTR 基准测试参数。"""
-    host_addr = task_config.get("host_addr", "127.0.0.1")
-    if host_addr in ("0.0.0.0", None, ""):
-        host_addr = "127.0.0.1"
-    port = int(task_config.get("port", 9010) or 9010)
+    """从 task_config 提取 CTR 基准测试参数。
+
+    allinone 部署时，根据 benchmark_target_service 从 allinone 服务列表
+    中选择目标端口（9n_proxy 或 9n_predictor）。
+    """
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        get_ctr_benchmark_endpoint,
+    )
+
+    # allinone 模式：根据 benchmark_target_service 选择目标 host/port
+    host_addr, port = get_ctr_benchmark_endpoint(task_config)
+
     model_path = task_config.get("model_path", "")
     model_id = task_config.get("served_model_name", "")
 
