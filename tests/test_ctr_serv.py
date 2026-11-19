@@ -2048,6 +2048,41 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # 二进制路径用 base_name 对应的 home 和 binary_rel
         self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
 
+    def test_flatten_cmd_present_for_nested_tarball(self):
+        """下载命令包含扁平化逻辑（处理嵌套目录结构的发布包）。"""
+        svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # find 查找二进制名
+        self.assertIn("find /workspace/9n-predictor -name '9n_predictor_server'", cmd)
+        # 嵌套 pkg/bin/ 上移逻辑
+        self.assertIn("basename", cmd)
+        self.assertIn("mv \"$pkg\"/*", cmd)
+        # 二进制直接在 service_home 下时创建 bin/ 移入
+        self.assertIn("mkdir -p /workspace/9n-predictor/bin && mv", cmd)
+
+    def test_verify_cmd_present_after_flatten(self):
+        """下载命令包含校验逻辑（扁平化后二进制仍不存在则报错退出）。"""
+        svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("ERROR: binary not found at", cmd)
+        self.assertIn("exit 1", cmd)
+        # 校验在 echo 'Downloaded' 之前
+        verify_pos = cmd.index("ERROR: binary not found at")
+        echo_pos = cmd.index("Downloaded and extracted")
+        self.assertLess(verify_pos, echo_pos)
+
+    def test_flatten_cmd_only_runs_when_binary_missing(self):
+        """扁平化逻辑仅在二进制不在预期路径时执行。"""
+        svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # flatten_cmd 以 if [ ! -f ... ] 开头，检查二进制不存在时才执行
+        self.assertIn("if [ ! -f '/workspace/9n-predictor/bin/9n_predictor_server' ]", cmd)
 
 
 if __name__ == "__main__":

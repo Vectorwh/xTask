@@ -447,7 +447,42 @@ def generate_ctr_download_command(config, svc, defaults=None):
 
     tgz_path = f"/tmp/{base_name}_release.tgz"
 
-    # 幂等：二进制已存在则跳过；否则下载+解压+清理
+    binary_name = binary_rel.rsplit("/", 1)[-1]
+
+    # 扁平化处理：部分发布包解压后含顶层目录（如
+    # 9n_proxy_server_R2.3.7/bin/9n_proxy），需将嵌套目录内容上移到
+    # service_home 使二进制路径符合预期 {service_home}/{binary_rel}。
+    # 安全约束：仅从 service_home 的子目录上移，不影响 service_home
+    # 本身或其父目录。
+    flatten_cmd = (
+        f"if [ ! -f '{binary_path}' ]; then "
+        f"found=$(find {service_home} -name '{binary_name}' -type f 2>/dev/null | head -1); "
+        f"if [ -n \"$found\" ]; then "
+        f"bdir=$(dirname \"$found\"); "
+        # 情况 1：二进制直接在 service_home 下（无 bin/ 目录）→ 创建 bin/ 移入
+        f"if [ \"$bdir\" = '{service_home}' ]; then "
+        f"mkdir -p {service_home}/bin && mv \"$found\" {service_home}/bin/; "
+        # 情况 2：二进制在嵌套 pkg/bin/ 下 → 将 pkg/ 内容上移到 service_home
+        f"elif [ \"$(basename \"$bdir\")\" = 'bin' ] && [ \"$bdir\" != '{service_home}/bin' ]; then "
+        f"pkg=$(dirname \"$bdir\"); "
+        f"mv \"$pkg\"/* {service_home}/ 2>/dev/null || true; "
+        f"rmdir \"$pkg\" 2>/dev/null || true; "
+        f"fi; "
+        f"fi; "
+        f"fi"
+    )
+
+    # 校验：扁平化后二进制仍不在预期路径则提前报错（列出实际目录结构
+    # 辅助排查），避免延迟到启动脚本才失败。
+    verify_cmd = (
+        f"if [ ! -f '{binary_path}' ]; then "
+        f"echo 'ERROR: binary not found at {binary_path} after extraction'; "
+        f"find {service_home} -maxdepth 3 2>/dev/null | head -30; "
+        f"exit 1; "
+        f"fi"
+    )
+
+    # 幂等：二进制已存在则跳过；否则下载+解压+扁平化+校验+清理
     return (
         f"if [ -f '{binary_path}' ]; then "
         f"echo 'Binary already exists at {binary_path}, skipping download.'; "
@@ -458,6 +493,8 @@ def generate_ctr_download_command(config, svc, defaults=None):
         f"cd {service_home} && "
         f"tar xzf {tgz_path} && "
         f"rm -f {tgz_path} && "
+        f"{flatten_cmd} && "
+        f"{verify_cmd} && "
         f"echo 'Downloaded and extracted {download_url} to {service_home}'; "
         f"fi"
     )
