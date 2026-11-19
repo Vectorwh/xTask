@@ -227,7 +227,7 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertIsNone(config.gpus)
 
     def test_ctr_engine_config_passthrough_gpus_shm_security(self):
-        """CTR_CONFIG 的 gpus/shm_size/security_opt 经 get_container_config 透传。"""
+        """get_container_config 支持 gpus/shm_size/security_opt 透传（CTR 默认配置顶层不再提供 gpus/shm_size，由服务级定义）。"""
         config_data = {
             "CTR_CONFIG": {
                 "image_home": "9n-predictor",

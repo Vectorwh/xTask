@@ -268,9 +268,7 @@ benchmark 请求可发到不同服务：
 | `ctr_home` | `/workspace/9n-predictor` | 容器内发布包路径 |
 | `predictor_bins_path` | `""` | predictor 二进制子路径（空 = bin/ 在 ctr_home 下） |
 | `hardware_type` | gpu | 默认硬件类型（gpu/npu/cpu） |
-| `gpus` | `all` | docker run --gpus |
-| `shm_size` | `8g` | docker run --shm-size |
-| `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt |
+| `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt，对所有容器生效 |
 | `serving_ready_timeout` | 601 | 就绪超时秒数 |
 | `brpc_metrics_endpoint` | `brpc_metrics` | 就绪探测端点 |
 | `ready_check_interval` | 10 | 就绪轮询间隔秒数 |

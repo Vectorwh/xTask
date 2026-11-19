@@ -155,10 +155,11 @@ class Json_Reader:
             "benchmark_timeout": cfg_data.get("benchmark_timeout", 7200),
             "network_mode": "host",
             "privileged": True,
-            # NVIDIA GPU / 共享内存 / 安全选项透传（对齐 9n-predictor run.sh）:
-            # gpus="all" -> docker run --gpus all（NVIDIA 容器，跳过 NPU 设备挂载）
-            # shm_size="8g" -> docker run --shm-size=8g
-            # security_opt=["seccomp=unconfined"] -> docker run --security-opt
+            # GPU / 共享内存 / 安全选项透传（通用能力，对齐 9n-predictor run.sh）:
+            # CTR allinone 模式下 gpus/shm_size 由各服务 allinone_services[]
+            # 条目定义，_prepare_ctr_allinone_containers 用服务级值覆盖
+            # engine_config，顶层不配置这两个键。
+            # security_opt 顶层定义，对所有容器生效。
             "shm_size": cfg_data.get("shm_size", ""),
             "gpus": cfg_data.get("gpus", ""),
             "security_opt": cfg_data.get("security_opt", []),

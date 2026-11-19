@@ -19,8 +19,6 @@
         "hardware_type": "gpu",
         "brpc_metrics_endpoint": "brpc_metrics",
         "ready_check_interval": 10,
-        "gpus": "all",
-        "shm_size": "8g",
         "security_opt": ["seccomp=unconfined"],
         "proxy_home": "/workspace/9n_proxy",
         "featureserver_home": "/workspace/9n_feature_server",

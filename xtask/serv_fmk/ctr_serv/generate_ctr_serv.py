@@ -672,8 +672,10 @@ def generate_ctr_serv_commands(
             - port: 服务端口
             - ready_endpoint: 就绪探测端点
             - image_name: 容器镜像名
-            - gpus: GPU 配置
-            - shm_size: 共享内存大小
+
+    注：gpus/shm_size 由各服务 allinone_services 条目定义，
+    scheduler 在 _prepare_ctr_allinone_containers 中直接从 svc dict
+    读取并构建容器配置，不经过本函数返回值透传。
     """
     if instance is not None:
         logging.error(
@@ -752,8 +754,6 @@ def generate_ctr_serv_commands(
             "port": int(svc.get("port", 9010)),
             "ready_endpoint": svc.get("ready_endpoint", "brpc_metrics"),
             "image_name": svc.get("image_name", ""),
-            "gpus": svc.get("gpus", ""),
-            "shm_size": svc.get("shm_size", "4g"),
         })
 
     return commands

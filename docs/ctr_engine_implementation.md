@@ -109,7 +109,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 | `generate_ctr_script` | 生成服务启动脚本（泛化版）：接受 `template_name`（默认 `ctr_predictor_template.sh`）、`params`（占位符字典）、`extensiable_param`（gflags 扩展参数）；占位符替换 + sed 注入扩展参数 + 写文件 chmod 755 |
 | `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/BIN_PATH（ctr_home + predictor_bins_path 拼接，predictor_bins_path 默认空串时 BIN_PATH 即 ctr_home）/PREDICTOR_BINS_PATH |
 | `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认 `/workspace/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认 `/workspace/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认 `/workspace/9n_remoteps`） |
-| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`9n_predictor`（无 startup_command 时）走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/download_cmd/port/ready_endpoint/image_name/gpus/shm_size |
+| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`9n_predictor`（无 startup_command 时）走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/download_cmd/port/ready_endpoint/image_name；gpus/shm_size 由 scheduler 直接从 svc dict 读取，不在本函数返回 |
 | `check_ctr_serv_ready` | HTTP GET `/brpc_metrics`，返回 200 视为就绪 |
 | `wait_ctr_serv_start` | 遍历所有启用服务，依次轮询各自端口的就绪探测端点，全部就绪才返回 True |
 | `update_gflag_file` / `update_dict_conf` | gflags 参数更新 / dict.conf 写入 + md5 校验文件（供单元测试和扩展使用） |
@@ -233,7 +233,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 | `_prepare_single_host_client_container` | CTR 分流：`engine_type == "ctr"` 时调用 `_prepare_ctr_allinone_containers` |
 | `_start_and_wait_service` | CTR 分流：CTR 恒走 allinone 路径，`state["ctr_allinone_containers"]` 缺失时 fail，否则调用 `_start_ctr_allinone_services` |
 | 下载阶段 | `_prepare_runtime_dependencies`：遍历 allinone 服务，`download_url` 非空时在对应容器执行 `generate_ctr_download_command`（wget + tar 解压，超时 600 秒），下载失败即 fail |
-| 容器配置生成 | predictor 主容器：`--gpus all`、`--shm-size=8g`、`--security-opt seccomp=unconfined`、`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；predictor 镜像由 `get_container_config` 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 选择；其余服务按各自 allinone_services 配置 |
+| 容器配置生成 | 每个服务的 `--gpus`/`--shm-size` 由 `_prepare_ctr_allinone_containers` 从服务级 svc dict 读取并覆盖 engine_config（顶层不再配置 gpus/shm_size）；`--security-opt seccomp=unconfined` 顶层配置对所有容器生效；`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；predictor 镜像由 `get_container_config` 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 选择；其余服务按各自 allinone_services 配置 |
 | benchmark 分发 | `benchmark_type == "ctr_bench"` → `generate_ctr_bench_script` |
 | `_cleanup_scheduler` | CTR 清理：遍历 `state["ctr_allinone_containers"]` 中所有容器依次停止删除 |
 | 结果处理 | `result_postprocess` / `acc_result_postprocess` → `ctr_bench_post_process` / `ctr_bench_acc_post_process` |
