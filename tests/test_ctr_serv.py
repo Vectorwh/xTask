@@ -368,7 +368,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
 
     def test_gflag_file_uses_relative_path(self):
-        """GFLAG_FILE 等路径相对于当前目录（outputs 任务目录，./conf/...）。"""
+        """GFLAG_FILE 等路径相对于服务专属 RUNTIME_DIR（./conf/...）。
+
+        allinone 多服务共享任务输出目录，各服务先 cd 到专属子目录
+        （如 ./9n_predictor），再以相对路径 ./conf/ 生成配置，
+        避免后启动服务 rm -rf ./conf 删掉先启动服务的配置。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -379,10 +384,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # GFLAG_FILE 使用 ./conf/ 相对路径（相对于 outputs 任务目录）
+            # 服务专属运行时子目录
+            self.assertIn('RUNTIME_DIR="./9n_predictor"', content)
+            self.assertIn('cd "${RUNTIME_DIR}"', content)
+            # GFLAG_FILE 使用 ./conf/ 相对路径（相对于 RUNTIME_DIR）
             self.assertIn('GFLAG_FILE="./conf/9n_predictor_server.gflags"', content)
             self.assertIn('DICT_CONF_FILE="./conf/dict.conf"', content)
-            # 不应 cd 到其他目录，运行时文件就在当前 outputs 目录
+            # 不应 cd 到发布包目录，运行时文件在 RUNTIME_DIR 内
             self.assertNotIn("SERVING_DIR", content)
 
     def test_predictor_bin_existence_check(self):
@@ -1267,6 +1275,148 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn("--enable_ucc=false", content)
         # 保留热更新开关
         self.assertIn("--enable_fs_hot_update=true", content)
+
+    def test_allinone_runtime_dir_isolation(self):
+        """allinone 各服务使用专属 RUNTIME_DIR，conf/logs 互不覆盖。
+
+        回归测试：4 个服务共享任务输出目录，旧模板都用相对路径 ./conf/
+        且启动时 rm -rf ./conf，后启动服务会删掉先启动服务的配置。
+        修复后各服务先 cd 到专属子目录再操作相对路径。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            scripts = {
+                "predictor": os.path.join(tmp, "start_ctr_9n_predictor.sh"),
+                "proxy": os.path.join(tmp, "start_ctr_9n_proxy.sh"),
+                "featureserver": os.path.join(
+                    tmp, "start_ctr_9n_featureserver.sh"
+                ),
+            }
+            contents = {}
+            for name, path in scripts.items():
+                with open(path) as f:
+                    contents[name] = f.read()
+        # 各服务有专属 RUNTIME_DIR 并 cd 进入
+        self.assertIn('RUNTIME_DIR="./9n_predictor"', contents["predictor"])
+        self.assertIn('RUNTIME_DIR="./9n_proxy"', contents["proxy"])
+        self.assertIn(
+            'RUNTIME_DIR="./9n_featureserver"', contents["featureserver"]
+        )
+        for content in contents.values():
+            self.assertIn('cd "${RUNTIME_DIR}"', content)
+        # 不再 cd 到发布包目录（否则二进制读发布包 conf 而非生成的 conf）
+        self.assertNotIn('cd "${PROXY_HOME}"', contents["proxy"])
+        self.assertNotIn(
+            'cd "${FEATURESERVER_HOME}"', contents["featureserver"]
+        )
+
+    def test_proxy_jsf_consumer_file_path_fixed(self):
+        """proxy gflags 的 jsf_consumer_file 指向 ./conf/jsf-consumer.xml。
+
+        回归测试：旧模板写 --jsf_consumer_file=./jsf-consumer.xml，
+        但文件实际生成在 ./conf/jsf-consumer.xml，路径不匹配。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            with open(proxy_script) as f:
+                content = f.read()
+        self.assertIn(
+            "--jsf_consumer_file=./conf/jsf-consumer.xml", content
+        )
+        self.assertNotIn(
+            "--jsf_consumer_file=./jsf-consumer.xml", content
+        )
+
+    def test_featureserver_libfg_absolute_path(self):
+        """featureserver 的 libfg.so 使用绝对路径。
+
+        cd 到 RUNTIME_DIR 后 ./lib/libfg.so 不再指向发布包，
+        需用 {FEATURESERVER_HOME}/lib/libfg.so 绝对路径。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            fs_script = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            with open(fs_script) as f:
+                content = f.read()
+        # 占位符替换后为绝对路径（MOCK_DEFAULTS 的 fs_home=/workspace/9n_feature_server）
+        self.assertIn(
+            "--onefg_dynamic_lib_path=/workspace/9n_feature_server/lib/libfg.so",
+            content,
+        )
+        self.assertNotIn("--onefg_dynamic_lib_path=./lib/libfg.so", content)
+
+    def test_remoteps_runtime_dir_with_shard_index(self):
+        """remoteps RUNTIME_DIR 带 SHARD_INDEX，多分片 gflags 互不覆盖。
+
+        各分片 ps_id 不同，RUNTIME_DIR 必须含分片索引；
+        同时不再 cd REMOTEPS_HOME。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 9013,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 2}]
+        )
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            # shard_count=2 生成两个脚本，RUNTIME_DIR 各含分片索引
+            script0 = os.path.join(tmp, "start_ctr_9n_remoteps-0.sh")
+            script1 = os.path.join(tmp, "start_ctr_9n_remoteps-1.sh")
+            with open(script0) as f:
+                content0 = f.read()
+            with open(script1) as f:
+                content1 = f.read()
+        self.assertIn('RUNTIME_DIR="./9n_remoteps-0"', content0)
+        self.assertIn('RUNTIME_DIR="./9n_remoteps-1"', content1)
+        self.assertIn('cd "${RUNTIME_DIR}"', content0)
+        # 不再 cd 到发布包目录
+        self.assertNotIn('cd "${REMOTEPS_HOME}"', content0)
 
     def test_proxy_extensiable_param_isolated_from_predictor(self):
         """proxy 使用 9n_proxy_extensiable_param，不受 serving_extensiable_param 影响。"""

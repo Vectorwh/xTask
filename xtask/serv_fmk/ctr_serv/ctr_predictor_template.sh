@@ -8,7 +8,7 @@
 #   镜像 ENV LD_LIBRARY_PATH 已含 gcc/torch/cudnn 库路径，此处追加保障
 #
 # conf 配置内容抄自 ctr-regression-test 9n_predictor_bins/gpu_bin/conf，
-# 启动时在当前目录（xTask outputs 任务目录）conf/ 下生成
+# 启动时在服务专属运行时子目录 conf/ 下生成
 
 set -e
 
@@ -22,10 +22,15 @@ if [ ! -f "${PREDICTOR_BIN}" ]; then
     exit 1
 fi
 
-# 运行时目录即脚本当前目录（xTask outputs 任务目录，如
-# /workspace/outputs/ctr_model_acc_perf），由 scheduler 的
-# "cd {output_dir}; bash start_ctr_serv.sh" 保证。
-# conf/logs 等运行时文件在此生成，不污染发布包目录。
+# 运行时目录：每个服务使用专属子目录，避免 allinone 多服务共享
+# 任务输出目录时 conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删
+# 掉先启动服务的配置）。scheduler startup_cmd 为
+# "cd {output_dir}; bash start_ctr_predictor.sh"，本脚本进入
+# ./9n_predictor/ 后所有相对路径（./conf ./logs 等）均服务内隔离。
+RUNTIME_DIR="./9n_predictor"
+mkdir -p "${RUNTIME_DIR}"
+cd "${RUNTIME_DIR}"
+
 GFLAG_FILE="./conf/9n_predictor_server.gflags"
 DICT_CONF_FILE="./conf/dict.conf"
 DICT_CONF_STATUS_FILE="./conf/dict.conf.status"

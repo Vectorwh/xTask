@@ -21,8 +21,12 @@ if [ ! -f "${REMOTEPS_BIN}" ]; then
     exit 1
 fi
 
-# 运行时目录即脚本当前目录（xTask outputs 任务目录），
-# 由 scheduler 的 "cd {output_dir}; bash start_ctr_remoteps-{idx}.sh" 保证。
+# 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
+# conf/logs 互相覆盖；带 {SHARD_INDEX} 确保多分片部署时各分片 gflags 隔离
+# （各分片 ps_id 不同，不能共用同一 gflags 文件）。
+RUNTIME_DIR="./9n_remoteps-{SHARD_INDEX}"
+mkdir -p "${RUNTIME_DIR}"
+cd "${RUNTIME_DIR}"
 GFLAG_FILE="./conf/9n_remoteps.gflags"
 
 # 1. 清理旧运行时目录（对齐 predictor/proxy/featureserver 模板）
@@ -110,7 +114,8 @@ $CTR_EXTENSIABLE_GFLAGS
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
 echo "Starting 9n_remoteps on port {PORT} (ps_id={SHARD_INDEX}, ps_count={SHARD_COUNT})..."
-cd "${REMOTEPS_HOME}"
+# 已在 RUNTIME_DIR 中，二进制按相对路径 ./conf ./logs 读取生成的配置；
+# 不再 cd REMOTEPS_HOME（否则二进制会读发布包 conf 而非生成的 conf）
 nohup "${REMOTEPS_BIN}" --flagfile="${GFLAG_FILE}" \
     > ./logs/9n_remoteps.log 2>&1 &
 REMOTEPS_PID=$!

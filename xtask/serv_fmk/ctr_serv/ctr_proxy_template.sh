@@ -19,8 +19,11 @@ if [ ! -f "${PROXY_BIN}" ]; then
     exit 1
 fi
 
-# 运行时目录即脚本当前目录（xTask outputs 任务目录），
-# 由 scheduler 的 "cd {output_dir}; bash start_ctr_proxy.sh" 保证。
+# 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
+# conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删掉先启动服务的配置）。
+RUNTIME_DIR="./9n_proxy"
+mkdir -p "${RUNTIME_DIR}"
+cd "${RUNTIME_DIR}"
 GFLAG_FILE="./conf/9n_proxy.gflags"
 
 # 1. 清理旧运行时目录（对齐 predictor 模板）
@@ -75,7 +78,7 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --max_retry=1
 
 # jsf common setting
---jsf_consumer_file=./jsf-consumer.xml
+--jsf_consumer_file=./conf/jsf-consumer.xml
 --jsf_iface=com.jd.NineNService.Proxy
 # 测试场景别名加 -test 后缀，避免注册到生产别名
 --jsf_alias=proxy-fundscale-unirank-ht-test
@@ -191,7 +194,8 @@ $CTR_EXTENSIABLE_GFLAGS
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
 echo "Starting 9n_proxy on port {PORT}..."
-cd "${PROXY_HOME}"
+# 已在 RUNTIME_DIR 中，二进制按相对路径 ./conf ./logs 读取生成的配置；
+# 不再 cd PROXY_HOME（否则二进制会读发布包 conf 而非生成的 conf）
 nohup "${PROXY_BIN}" --flagfile="${GFLAG_FILE}" \
     > ./logs/9n_proxy.log 2>&1 &
 PROXY_PID=$!

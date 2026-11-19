@@ -19,8 +19,11 @@ if [ ! -f "${FEATURESERVER_BIN}" ]; then
     exit 1
 fi
 
-# 运行时目录即脚本当前目录（xTask outputs 任务目录），
-# 由 scheduler 的 "cd {output_dir}; bash start_ctr_featureserver.sh" 保证。
+# 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
+# conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删掉先启动服务的配置）。
+RUNTIME_DIR="./9n_featureserver"
+mkdir -p "${RUNTIME_DIR}"
+cd "${RUNTIME_DIR}"
 GFLAG_FILE="./conf/9n_feature_server.gflags"
 
 # 1. 清理旧运行时目录（对齐 predictor/proxy 模板）
@@ -50,7 +53,7 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 #--model_name=tongcheng_test
 --fs_config_path=./conf/fs_config.json
 
---onefg_dynamic_lib_path=./lib/libfg.so
+--onefg_dynamic_lib_path={FEATURESERVER_HOME}/lib/libfg.so
 
 --data_center_timeout_ms=60
 --limit_qps=500
@@ -130,7 +133,8 @@ $CTR_EXTENSIABLE_GFLAGS
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
 echo "Starting 9n_feature_server on port {PORT}..."
-cd "${FEATURESERVER_HOME}"
+# 已在 RUNTIME_DIR 中，二进制按相对路径 ./conf ./logs 读取生成的配置；
+# 不再 cd FEATURESERVER_HOME（否则二进制会读发布包 conf 而非生成的 conf）
 nohup "${FEATURESERVER_BIN}" --flagfile="${GFLAG_FILE}" \
     > ./logs/9n_feature_server.log 2>&1 &
 FEATURESERVER_PID=$!
