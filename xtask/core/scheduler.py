@@ -1956,6 +1956,13 @@ def _prepare_ctr_allinone_containers(context):
         svc_engine_config["shm_size"] = svc.get("shm_size", "4g")
         svc_engine_config["ports"] = {f"{svc_port}/tcp": svc_port}
 
+        # NPU 模式：不使用 --gpus（NVIDIA），清空后由 container_manager
+        # else 分支挂载 NPU 设备（/dev/davinci_manager 等）。
+        # 服务级 gpus: "all" 仅对 GPU 机器生效。
+        hw_type = task_config.get("hardware_type", "gpu")
+        if hw_type == "npu":
+            svc_engine_config["gpus"] = None
+
         # task_config 副本：移除 gpus/shm_size，让 engine_config 的服务级值生效
         svc_task_config = dict(task_config)
         svc_task_config.pop("gpus", None)
@@ -3528,8 +3535,15 @@ def _start_ctr_allinone_services(context):
             timeout=engine_config.get("startup_timeout", 300),
         )
         if not startup_result.success:
+            # 脚本 echo 错误到 stdout（如 "exited immediately" + 日志 tail），
+            # stderr 可能为空，两者合并输出确保诊断信息不丢失
+            err_detail = (
+                startup_result.stderr.strip()
+                or startup_result.stdout.strip()
+                or "(no output captured)"
+            )
             context.result["message"] = (
-                f"CTR service {name} startup failed: {startup_result.stderr}"
+                f"CTR service {name} startup failed: {err_detail}"
             )
             logging.error(context.result["message"])
         else:
