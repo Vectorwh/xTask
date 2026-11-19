@@ -12,12 +12,10 @@
 
 set -e
 
-# 二进制路径：9n-predictor 仓库编译产物（bazel build 输出），
-# 在容器内 /workspace/9n-predictor/ 下（对齐 run.sh 的 REPO_DIR 布局）。
-# 结构: {CTR_HOME}/{PREDICTOR_BINS_PATH}/bin/9n_predictor_server
-# 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
-BIN_PATH="{CTR_HOME}/{PREDICTOR_BINS_PATH}"
-PREDICTOR_BIN="${BIN_PATH}/bin/9n_predictor_server"
+# 二进制路径：发布包解压到 {CTR_HOME} 下，bin/ 直接在其下
+# （predictor_bins_path 默认为空串；用户可显式指定子目录）。
+# 结构: {BIN_PATH}/bin/9n_predictor_server
+PREDICTOR_BIN="{BIN_PATH}/bin/9n_predictor_server"
 
 if [ ! -f "${PREDICTOR_BIN}" ]; then
     echo "ERROR: predictor binary not found: ${PREDICTOR_BIN}"
@@ -27,7 +25,7 @@ fi
 # 运行时目录即脚本当前目录（xTask outputs 任务目录，如
 # /workspace/outputs/ctr_model_acc_perf），由 scheduler 的
 # "cd {output_dir}; bash start_ctr_serv.sh" 保证。
-# conf/logs 等运行时文件在此生成，不污染 bazel 编译产物目录。
+# conf/logs 等运行时文件在此生成，不污染发布包目录。
 GFLAG_FILE="./conf/9n_predictor_server.gflags"
 DICT_CONF_FILE="./conf/dict.conf"
 DICT_CONF_STATUS_FILE="./conf/dict.conf.status"

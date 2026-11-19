@@ -11,18 +11,22 @@ CTR allinone 部署在同一宿主机上以独立容器运行多个服务，各�
 
 | 服务 | 镜像 | 端口 | 说明 |
 | --- | --- | --- | --- |
-| 9n_predictor | `9n-predictor:openeuler-cuda12.8-torch2.10-dev-20261008` | 9010 | 主容器，容器内编译 + 模板脚本启动 |
-| 9n_proxy | `PLACEHOLDER_PROXY_IMAGE` | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
-| 9n_featureserver | `PLACEHOLDER_FEATURESERVER_IMAGE` | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
-| 9n_remoteps | `PLACEHOLDER_REMOTEPS_IMAGE` | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
+| 9n_predictor | 按 `hardware_type` 从 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择 | 9010 | 主容器，唯一依赖宿主机硬件的服务 |
+| 9n_proxy | `openeuler24.03-cpu-dev` | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
+| 9n_featureserver | `openeuler24.03-cpu-dev` | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
+| 9n_remoteps | `openeuler24.03-cpu-dev` | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
 
-镜像名通过 `config/ctr_config.json` 的 `allinone_services` 数组配置，task YAML 可覆盖。
+predictor 的 `image_name` 在 `config/ctr_config.json` 中留空，由代码按 `hardware_type`
+从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 解析；其余服务镜像直接在
+`allinone_services` 数组中配置，task YAML 可覆盖。
 
-### 1.2 9n-predictor 仓库
+### 1.2 9n-predictor 发布包
 
-容器内需有 9n-predictor 仓库源码（默认路径 `/workspace/9n-predictor`，可通过 `ctr_home`
-配置）。xTask 会在容器内执行 `./compile.sh` 编译 `output/bin/9n_predictor_server`。
-编译产物已存在时自动跳过（除非开启 `force_compile`）。
+容器内需有 9n-predictor 发布包（默认路径 `/workspace/9n-predictor`，可通过 `ctr_home`
+配置）。xTask 不再支持容器内编译，改为下载安装包：各服务 `download_url` 非空时，
+`_prepare_runtime_dependencies` 阶段在对应容器内下载 `.tgz` 并解压到服务 home 目录，
+二进制位于 `{service_home}/bin/` 下（如 `/workspace/9n-predictor/bin/9n_predictor_server`）。
+`predictor_bins_path` 默认为空（bin/ 直接在 ctr_home 下），如发布包结构不同可显式指定子目录。
 
 ### 1.3 模型数据
 
@@ -41,8 +45,8 @@ CTR allinone 部署在同一宿主机上以独立容器运行多个服务，各�
 
 ### 1.4 SSH 凭据
 
-bazel 编译的 git fetch 和 9n_model_proto clone 需要 SSH 凭据。xTask 自动将宿主机
-`~/.ssh` 挂载到容器 `/mnt/host-ssh`（只读），启动脚本复制到 `/root/.ssh` 并修正权限。
+benchmark 客户端生成测试脚本时需要 `git clone` 9n_model_proto 仓库。xTask 自动将宿主机
+`~/.ssh` 挂载到容器 `/mnt/host-ssh`（只读），供 git clone 使用。
 确保宿主机 `~/.ssh` 中有可访问 `git@coding.jd.com` 的密钥。
 
 ## 2. 快速开始
@@ -91,17 +95,14 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
 | `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
 | `port` | 否 | gRPC 服务端口，默认 9010（ctr_config.json `default_port`） |
-| `hardware_type` | 否 | 硬件类型：`gpu` = GPU 编译（`-g 1`），`npu` = NPU 编译（`-g 0` + GE 推理引擎），`cpu` = CPU 编译（`-g 0`），默认 `gpu`。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
+| `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定 predictor 镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
 | `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
 | `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
 | `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
-| `compile_timeout` | 否 | bazel 编译超时秒数，默认 3600 |
-| `force_compile` | 否 | `true` 时强制重新编译（产物已存在也重编），默认 false |
-| `compile_version` | 否 | compile.sh `-v` 参数，默认 "2.18" |
-| `compile_mode` | 否 | compile.sh `-m` 参数，默认 "release" |
-| `ctr_home` | 否 | 容器内 9n-predictor 仓库路径，默认 `/workspace/9n-predictor` |
+| `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认 `/workspace/9n-predictor` |
+| `predictor_bins_path` | 否 | predictor 二进制相对 ctr_home 的子路径，默认空（bin/ 直接在 ctr_home 下） |
 | `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
 | `benchmark_target_service` | 否 | benchmark 请求目标服务：`9n_predictor`（默认，直连）或 `9n_proxy`（经代理转发） |
 | `allinone_services` | 否 | 覆盖默认 allinone 服务列表（见 3.4） |
@@ -169,19 +170,20 @@ CTR allinone 在同一宿主机上以独立容器运行多个服务（9n_predict
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `name` | 是 | 服务名，用于容器命名和日志标识 |
-| `image_name` | 是 | 容器镜像名（不含 image_home 前缀） |
+| `image_name` | 是* | 容器镜像名（不含 image_home 前缀）；predictor 留空（`""`），由代码按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 解析 |
 | `port` | 是 | 服务端口，各服务必须唯一 |
-| `startup_command` | 是* | 启动命令（`compile: true` 或 `script_template` 的服务可留空） |
+| `startup_command` | 是* | 启动命令（`script_template` 的服务可留空） |
 | `script_template` | 否 | 启动脚本模板名（位于 `xtask/serv_fmk/ctr_serv/`），如 `ctr_proxy_template.sh`；设置后从模板生成启动脚本（gflags heredoc + nohup），忽略 `startup_command` |
 | `ready_endpoint` | 否 | 就绪探测端点，默认 `brpc_metrics` |
 | `gpus` | 否 | docker run --gpus，默认空（不分配 GPU） |
 | `shm_size` | 否 | docker run --shm-size，默认 `4g` |
-| `compile` | 否 | `true` 时在容器内编译（仅 predictor），默认 false |
+| `download_url` | 否 | 发布包下载地址；非空时在依赖准备阶段下载 `.tgz` 并解压到服务 home 目录 |
 | `optional` | 否 | `true` 时由 `enable_key` 控制是否部署，默认 false |
 | `enable_key` | 否 | 可选服务的开关字段名，默认 `enable_{name}` |
 | `shard_count` | 否 | 分片数，默认 1（不分片）；>1 时展开为多个容器（见下文） |
 
-**启动方式优先级**：`compile`（predictor 模板）> `script_template`（指定模板）> `startup_command`（静态命令）。
+**启动方式优先级**：`script_template`（指定模板）> `startup_command`（静态命令）。
+predictor 固定使用 `ctr_predictor_template.sh` 模板。
 
 **扩展参数（gflags 覆盖）按服务隔离**：
 
@@ -222,21 +224,20 @@ enable_remoteps: true
 benchmark_target_service: 9n_proxy
 allinone_services:
   - name: 9n_predictor
-    image_name: openeuler-cuda12.8-torch2.10-dev-20261008
+    image_name: ""              # 留空，按 hardware_type 从顶层 gpu/cpu/npu_image_name 解析
     port: 9010
-    compile: true
     gpus: all
     shm_size: 8g
   - name: 9n_proxy
-    image_name: PLACEHOLDER_PROXY_IMAGE
+    image_name: openeuler24.03-cpu-dev
     port: 9110
     script_template: ctr_proxy_template.sh
   - name: 9n_featureserver
-    image_name: PLACEHOLDER_FEATURESERVER_IMAGE
+    image_name: openeuler24.03-cpu-dev
     port: 22690
     script_template: ctr_featureserver_template.sh
   - name: 9n_remoteps
-    image_name: PLACEHOLDER_REMOTEPS_IMAGE
+    image_name: openeuler24.03-cpu-dev
     port: 8010
     script_template: ctr_remoteps_template.sh
     shard_count: 4          # 部署 4 个分片容器，端口 8010~8013，ps_id=0~3, ps_count=4
@@ -260,22 +261,19 @@ benchmark 请求可发到不同服务：
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `image_home` | `9n-predictor` | 镜像名前缀 |
-| `default_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 默认镜像 |
-| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 镜像 |
+| `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件 predictor 镜像 |
+| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 硬件 predictor 镜像 |
+| `npu_image_name` | `openeuler24.03-cann-dev` | NPU 硬件 predictor 镜像 |
 | `default_port` | 9010 | 默认 gRPC 端口 |
-| `ctr_home` | `/workspace/9n-predictor` | 容器内仓库路径 |
-| `predictor_bins_path` | `output` | 编译产物目录 |
+| `ctr_home` | `/workspace/9n-predictor` | 容器内发布包路径 |
+| `predictor_bins_path` | `""` | predictor 二进制子路径（空 = bin/ 在 ctr_home 下） |
 | `hardware_type` | gpu | 默认硬件类型（gpu/npu/cpu） |
 | `gpus` | `all` | docker run --gpus |
 | `shm_size` | `8g` | docker run --shm-size |
 | `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt |
-| `compile_version` | `2.18` | compile.sh 版本 |
-| `compile_mode` | `release` | compile.sh 模式 |
-| `compile_timeout` | 3600 | 编译超时秒数 |
 | `serving_ready_timeout` | 601 | 就绪超时秒数 |
 | `brpc_metrics_endpoint` | `brpc_metrics` | 就绪探测端点 |
 | `ready_check_interval` | 10 | 就绪轮询间隔秒数 |
-| `predictor_bazel_output_base` | `/root/.cache/bazel/predictor-output-base` | bazel 编译缓存路径 |
 | `proxy_home` | `/workspace/9n_proxy` | 容器内 proxy 二进制根路径 |
 | `featureserver_home` | `/workspace/9n_feature_server` | 容器内 featureserver 二进制根路径 |
 | `remoteps_home` | `/workspace/9n_remoteps` | 容器内 remoteps 二进制根路径 |
@@ -352,11 +350,12 @@ benchmark 请求可发到不同服务：
 - dict.conf 模型路径不对（检查 `model_path` 是否包含 tf_models 目录）
 - GPU 显存不足（检查 `device_ids`）
 
-### 编译失败
+### 安装包下载失败
 
-查看容器内 `/tmp/ctr_compile.log`。常见原因：
-- SSH 凭据不可用（检查宿主机 `~/.ssh` 密钥权限和 known_hosts）
-- bazel 缓存损坏（开启 `force_compile: true` 重编，或清理容器内 bazel 缓存）
+下载命令（`wget` + `tar`）的输出随容器执行回显到任务日志，搜索
+`Downloaded and extracted` 或 `wget` 关键字定位。常见原因：
+- `download_url` 不可达（检查 URL 有效性与网络连通性）
+- 磁盘空间不足（解压 .tgz 需要额外空间）
 
 ### 精度测试 FAIL
 

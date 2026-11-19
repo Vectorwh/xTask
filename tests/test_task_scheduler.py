@@ -2312,17 +2312,32 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             "serving_wait_time": 0,
         }
         engine_config = {"engine_type": engine_type, "serving_container_name": ""}
+        container_manager = mock.Mock()
         state = {
             "task_config": task_config,
             "engine_config": engine_config,
             "engine": engine_type,
             "container_config": SimpleNamespace(container_name="ctr-container"),
-            "container_manager": mock.Mock(),
+            "container_manager": container_manager,
             "startup_cmd": "bash start.sh",
             "benchmark_cmd": "bash bench.sh",
             "config_data": {"CTR_CONFIG": {"serving_wait_time": 0}},
             "init_entries": [],
         }
+        if engine_type == "ctr":
+            # CTR 恒走 allinone：startup_cmd 为 list[dict]，
+            # ctr_allinone_containers 提供各服务容器（predictor 为主容器）
+            state["startup_cmd"] = [
+                {"name": "9n_predictor", "startup_cmd": "bash start.sh"},
+            ]
+            state["ctr_allinone_containers"] = {
+                "9n_predictor": {
+                    "container_config": SimpleNamespace(
+                        container_name="ctr-predictor"
+                    ),
+                    "container_manager": container_manager,
+                },
+            }
         state.update(state_overrides)
         context.state.update(state)
         return context
@@ -2336,15 +2351,7 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             success=True, stdout="", stderr=""
         )
 
-        wait_mock = mock.Mock(return_value=SimpleNamespace(
-            success=True, exit_code=0, stdout="", stderr="", execution_time=1.0,
-        ))
-
-        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
-             mock.patch(
-                 "xtask.serv_fmk.ctr_serv.generate_ctr_serv.wait_ctr_compile",
-                 wait_mock,
-             ):
+        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"):
             scheduler._prepare_runtime_dependencies(context)
 
         # No download_xllm.sh, no pip install, no model config check
@@ -2385,126 +2392,10 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         ]
         self.assertTrue(any("download_xllm" in c for c in cmds))
 
-    def test_prepare_runtime_dependencies_runs_compile_for_ctr(self):
-        """CTR 引擎在依赖准备阶段后台执行 9n-predictor 编译命令。"""
-        from xtask.core import scheduler
-
-        context = self._make_context()
-        manager = context.state["container_manager"]
-        manager.exec_in_container.return_value = SimpleNamespace(
-            success=True, stdout="", stderr=""
-        )
-
-        wait_mock = mock.Mock(return_value=SimpleNamespace(
-            success=True, exit_code=0, stdout="compile ok", stderr="",
-            execution_time=10.0,
-        ))
-
-        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
-             mock.patch(
-                 "xtask.serv_fmk.ctr_serv.generate_ctr_serv.wait_ctr_compile",
-                 wait_mock,
-             ):
-            scheduler._prepare_runtime_dependencies(context)
-
-        # 后台启动命令必须 detach=True 且包含 compile.sh 和日志重定向
-        start_calls = [
-            call for call in manager.exec_in_container.call_args_list
-            if call.kwargs.get("detach")
-        ]
-        self.assertTrue(len(start_calls) > 0)
-        start_cmd = start_calls[0].args[1] if len(start_calls[0].args) > 1 else ""
-        self.assertIn("compile.sh", start_cmd)
-        self.assertIn("ctr_compile.log", start_cmd)
-        self.assertIn("ctr_compile.exit_code", start_cmd)
-
-        # wait_ctr_compile 被调用，container_name 正确
-        wait_mock.assert_called_once()
-        self.assertEqual(wait_mock.call_args[0][1], "ctr-container")
-
-        # 不应执行 download_xllm
-        cmds = [
-            call.args[1] if len(call.args) > 1 else ""
-            for call in manager.exec_in_container.call_args_list
-        ]
-        self.assertFalse(any("download_xllm" in c for c in cmds))
-
-    def test_prepare_runtime_dependencies_compile_uses_timeout_from_config(self):
-        """编译超时从 CTR_CONFIG.compile_timeout 读取，传给 wait_ctr_compile。"""
-        from xtask.core import scheduler
-
-        context = self._make_context(
-            config_data={"CTR_CONFIG": {"serving_wait_time": 0, "compile_timeout": 7200}}
-        )
-        manager = context.state["container_manager"]
-        manager.exec_in_container.return_value = SimpleNamespace(
-            success=True, stdout="", stderr=""
-        )
-
-        wait_mock = mock.Mock(return_value=SimpleNamespace(
-            success=True, exit_code=0, stdout="", stderr="", execution_time=1.0,
-        ))
-
-        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
-             mock.patch(
-                 "xtask.serv_fmk.ctr_serv.generate_ctr_serv.wait_ctr_compile",
-                 wait_mock,
-             ):
-            scheduler._prepare_runtime_dependencies(context)
-
-        wait_mock.assert_called_once()
-        timeout = wait_mock.call_args.kwargs.get("timeout")
-        self.assertEqual(timeout, 7200)
-
-    def test_prepare_runtime_dependencies_compile_failure_fails_stage(self):
-        """编译失败（wait_ctr_compile 返回失败）时 _fail_stage 被调用。"""
-        from xtask.core import scheduler
-
-        context = self._make_context()
-        manager = context.state["container_manager"]
-        manager.exec_in_container.return_value = SimpleNamespace(
-            success=True, stdout="", stderr=""
-        )
-
-        wait_mock = mock.Mock(return_value=SimpleNamespace(
-            success=False, exit_code=1, stdout="bazel build error",
-            stderr="compile exit code 1", execution_time=10.0,
-        ))
-
-        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
-             mock.patch(
-                 "xtask.serv_fmk.ctr_serv.generate_ctr_serv.wait_ctr_compile",
-                 wait_mock,
-             ), \
-             mock.patch.object(scheduler, "_fail_stage") as fail_mock:
-            scheduler._prepare_runtime_dependencies(context)
-
-        fail_mock.assert_called_once()
-        call_args = fail_mock.call_args[0]
-        self.assertIn("compile failed", call_args[1])
-        self.assertIn("compile exit code 1", call_args[1])
-
-    def test_prepare_runtime_dependencies_compile_start_failure_fails_stage(self):
-        """后台编译启动失败（detach exec 失败）时 _fail_stage 被调用。"""
-        from xtask.core import scheduler
-
-        context = self._make_context()
-        manager = context.state["container_manager"]
-        manager.exec_in_container.return_value = SimpleNamespace(
-            success=False, stdout="", stderr="container not running"
-        )
-
-        with mock.patch.object(scheduler, "_clear_pre_benchmark_rst"), \
-             mock.patch.object(scheduler, "_fail_stage") as fail_mock:
-            scheduler._prepare_runtime_dependencies(context)
-
-        fail_mock.assert_called_once()
-        call_args = fail_mock.call_args[0]
-        self.assertIn("compile start failed", call_args[1])
-        self.assertIn("container not running", call_args[1])
 
     def test_start_and_wait_service_uses_brpc_metrics_for_ctr(self):
         from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
 
         context = self._make_context()
         manager = context.state["container_manager"]
@@ -2512,11 +2403,15 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             success=True, stdout="HTTP/1.1 200 OK", stderr=""
         )
 
-        with mock.patch.object(scheduler, "wait_serv_start", return_value=False), \
-             mock.patch("time.sleep"):
+        with mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=False
+        ), mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"):
             scheduler._start_and_wait_service(context)
 
-        # Health check must use brpc_metrics endpoint, not /health
+        # allinone 健康检查须使用 brpc_metrics 端点，而非 /health
         health_cmds = [
             call.args[1] if len(call.args) > 1 else ""
             for call in manager.exec_in_container.call_args_list
@@ -2557,8 +2452,9 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         self.assertTrue(any("/health" in c for c in health_cmds))
 
     def test_start_and_wait_service_ctr_ready_no_startup_error(self):
-        """ctr 引擎 wait_serv_start 返回 True（就绪）时不应报 startup failed。"""
+        """ctr allinone wait_ctr_serv_start 返回 True（就绪）时不应报 startup failed。"""
         from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
 
         context = self._make_context()
         manager = context.state["container_manager"]
@@ -2566,16 +2462,21 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             success=True, stdout="HTTP/1.1 200 OK", stderr=""
         )
 
-        with mock.patch.object(scheduler, "wait_serv_start", return_value=True), \
-             mock.patch("time.sleep"), \
+        with mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=True
+        ), mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"), \
              mock.patch.object(scheduler.logging, "error") as error_mock:
             scheduler._start_and_wait_service(context)
 
         error_mock.assert_not_called()
 
     def test_start_and_wait_service_ctr_not_ready_logs_error(self):
-        """ctr 引擎 wait_serv_start 返回 False（未就绪）时应报 startup failed。"""
+        """ctr allinone wait_ctr_serv_start 返回 False（未就绪）时应报 startup failed。"""
         from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
 
         context = self._make_context()
         manager = context.state["container_manager"]
@@ -2583,13 +2484,17 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             success=True, stdout="HTTP/1.1 200 OK", stderr=""
         )
 
-        with mock.patch.object(scheduler, "wait_serv_start", return_value=False), \
-             mock.patch("time.sleep"), \
+        with mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=False
+        ), mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"), \
              mock.patch.object(scheduler.logging, "error") as error_mock:
             scheduler._start_and_wait_service(context)
 
         error_mock.assert_called_once()
-        self.assertIn("ctr serv startup failed", error_mock.call_args[0][0])
+        self.assertIn("startup failed", error_mock.call_args[0][0])
 
     def test_post_process_skips_xllm_commands_for_ctr(self):
         """ctr 引擎后处理不应包含 start_xllm_serv.sh / xllm_log 命令。"""

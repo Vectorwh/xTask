@@ -4,7 +4,7 @@ engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models  # 直接指向 tf_models 目录（含 tensor_stream.conf/assets.extra；dict.conf 注册路径由模板自动取父目录）
 served_model_name: twin-cross-120g-model-v3-ol        # 模型标识
 port: 8010                          # gRPC 服务端口（对齐生产 8010）
-hardware_type: gpu                  # gpu(-g 1) / npu(-g 0+GE引擎) / cpu(-g 0)；产物路径相同 output/bin/
+hardware_type: gpu                  # 按硬件选 predictor 镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [acc, perf]                # 选择跑精度、性能或两者
 serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）

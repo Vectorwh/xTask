@@ -230,8 +230,11 @@ class ContainerManagerTests(unittest.TestCase):
         """CTR_CONFIG 的 gpus/shm_size/security_opt 经 get_container_config 透传。"""
         config_data = {
             "CTR_CONFIG": {
-                "image_home": "quay.io/jd_9n_infer/ctr-predictor",
-                "default_image_name": "ctr-predictor-gpu-cuda12.8",
+                "image_home": "9n-predictor",
+                "gpu_image_name": "openeuler-cuda12.8-torch2.10-dev",
+                "cpu_image_name": "openeuler24.03-cpu-dev",
+                "npu_image_name": "openeuler24.03-cann-dev",
+                "hardware_type": "gpu",
                 "gpus": "all",
                 "shm_size": "8g",
                 "security_opt": ["seccomp=unconfined"],
@@ -244,6 +247,28 @@ class ContainerManagerTests(unittest.TestCase):
         self.assertEqual(engine_config["gpus"], "all")
         self.assertEqual(engine_config["shm_size"], "8g")
         self.assertEqual(engine_config["security_opt"], ["seccomp=unconfined"])
+
+    def test_ctr_engine_selects_image_by_hardware_type(self):
+        """CTR 引擎按 hardware_type 从 gpu/cpu/npu_image_name 选择镜像。"""
+        base_cfg = {
+            "image_home": "9n-predictor",
+            "gpu_image_name": "openeuler-cuda12.8-torch2.10-dev",
+            "cpu_image_name": "openeuler24.03-cpu-dev",
+            "npu_image_name": "openeuler24.03-cann-dev",
+        }
+        for hw_type, expected in (
+            ("gpu", "openeuler-cuda12.8-torch2.10-dev"),
+            ("cpu", "openeuler24.03-cpu-dev"),
+            ("npu", "openeuler24.03-cann-dev"),
+        ):
+            config_data = {
+                "CTR_CONFIG": dict(base_cfg, hardware_type=hw_type)
+            }
+            engine_config = Json_Reader.get_container_config(config_data, "ctr")
+            self.assertEqual(
+                engine_config["container_image"], expected,
+                f"hardware_type={hw_type} should select {expected}",
+            )
 
     def test_non_gpu_engine_config_defaults_keep_npu_behavior(self):
         """非 GPU 引擎（如 xllm）缺省 gpus/shm_size/security_opt，保持 NPU 行为。"""
@@ -314,29 +339,6 @@ class ContainerManagerTests(unittest.TestCase):
         for npu_key in npu_volumes:
             self.assertIn(npu_key, config.volumes)
 
-    def test_ctr_engine_config_passes_bazel_output_base(self):
-        """CTR 引擎配置透传 PREDICTOR_BAZEL_OUTPUT_BASE（对齐 9n-predictor run.sh）。"""
-        config_data = {
-            "CTR_CONFIG": {
-                "predictor_bazel_output_base": "/root/.cache/bazel/predictor-output-base",
-            }
-        }
-
-        engine_config = Json_Reader.get_container_config(config_data, "ctr")
-
-        self.assertEqual(
-            engine_config["environment"]["PREDICTOR_BAZEL_OUTPUT_BASE"],
-            "/root/.cache/bazel/predictor-output-base",
-        )
-
-    def test_non_ctr_engine_has_no_bazel_output_base(self):
-        """非 CTR 引擎不注入 PREDICTOR_BAZEL_OUTPUT_BASE。"""
-        config_data = {"XLLM_CONFIG": {"xllm_version": "v2.10"}}
-
-        engine_config = Json_Reader.get_container_config(config_data, "xllm")
-
-        self.assertNotIn("PREDICTOR_BAZEL_OUTPUT_BASE", engine_config["environment"])
-
     def test_ctr_engine_config_includes_term(self):
         """CTR 引擎环境变量包含 TERM=xterm（消除 gcc 警告）。"""
         config_data = {"CTR_CONFIG": {}}
@@ -353,32 +355,11 @@ class ContainerManagerTests(unittest.TestCase):
 
         self.assertNotIn("TERM", engine_config["environment"])
 
-    def test_ctr_engine_config_includes_git_ssh_command(self):
-        """CTR 引擎环境变量包含 GIT_SSH_COMMAND（绕过主机密钥验证）。"""
-        config_data = {"CTR_CONFIG": {}}
-
-        engine_config = Json_Reader.get_container_config(config_data, "ctr")
-
-        git_ssh = engine_config["environment"]["GIT_SSH_COMMAND"]
-        self.assertIn("StrictHostKeyChecking=no", git_ssh)
-        self.assertIn("UserKnownHostsFile=/dev/null", git_ssh)
-
-    def test_non_ctr_engine_has_no_git_ssh_command(self):
-        """非 CTR 引擎不注入 GIT_SSH_COMMAND。"""
-        config_data = {"XLLM_CONFIG": {}}
-
-        engine_config = Json_Reader.get_container_config(config_data, "xllm")
-
-        self.assertNotIn("GIT_SSH_COMMAND", engine_config["environment"])
-
-    def test_ctr_engine_mounts_ssh_and_gitconfig(self):
-        """CTR 引擎挂载宿主机 ~/.ssh 和 ~/.gitconfig 供 bazel git fetch。"""
+    def test_ctr_engine_mounts_ssh_only(self):
+        """CTR 引擎挂载宿主机 ~/.ssh 供 benchmark 客户端 git clone（无 gitconfig）。"""
         with tempfile.TemporaryDirectory() as fake_home:
             ssh_dir = os.path.join(fake_home, ".ssh")
             os.makedirs(ssh_dir)
-            gitconfig = os.path.join(fake_home, ".gitconfig")
-            with open(gitconfig, "w") as f:
-                f.write("[user]\n")
 
             with mock.patch(
                 "xtask.core.scheduler.get_xtask_config_data",
@@ -397,13 +378,14 @@ class ContainerManagerTests(unittest.TestCase):
 
         self.assertIn(ssh_dir, config.volumes)
         self.assertEqual(config.volumes[ssh_dir], "/mnt/host-ssh:ro")
-        self.assertIn(gitconfig, config.volumes)
-        self.assertEqual(config.volumes[gitconfig], "/mnt/host-gitconfig:ro")
+        # gitconfig 挂载已随编译流程移除
+        gitconfig = os.path.join(fake_home, ".gitconfig")
+        self.assertNotIn(gitconfig, config.volumes)
 
     def test_ctr_engine_skips_ssh_mount_when_absent(self):
         """宿主机无 ~/.ssh 时不挂载（不创建空目录）。"""
         with tempfile.TemporaryDirectory() as fake_home:
-            # fake_home 下无 .ssh 和 .gitconfig
+            # fake_home 下无 .ssh
             with mock.patch(
                 "xtask.core.scheduler.get_xtask_config_data",
                 return_value={"DOCKER_CONFIG": {"volumes": {}}},
@@ -421,8 +403,6 @@ class ContainerManagerTests(unittest.TestCase):
 
         ssh_path = os.path.join(fake_home, ".ssh")
         self.assertNotIn(ssh_path, config.volumes)
-        gitconfig_path = os.path.join(fake_home, ".gitconfig")
-        self.assertNotIn(gitconfig_path, config.volumes)
 
     def test_non_ctr_engine_does_not_mount_ssh(self):
         """非 CTR 引擎不挂载 SSH 凭据。"""

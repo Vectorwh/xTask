@@ -122,18 +122,6 @@ class BuildScriptParamsTests(unittest.TestCase):
         self.assertEqual(params["PREDICTOR_BINS_PATH"], "")
         self.assertEqual(params["VISIBLE_DEVICES"], "0")
 
-    def test_gpu_compile_mode_when_no_download_url(self):
-        """无 download_url 时回退编译模式，predictor_bins_path="output"。"""
-        defaults = ctr._load_ctr_config_defaults()
-        # 移除 predictor 的 download_url 模拟纯编译模式
-        for svc in defaults.get("allinone_services", []):
-            svc.pop("download_url", None)
-        with mock.patch.object(
-            ctr, "_load_ctr_config_defaults", return_value=defaults
-        ):
-            params = ctr._build_script_params({"hardware_type": "gpu"})
-        self.assertEqual(params["PREDICTOR_BINS_PATH"], "output")
-
     def test_predictor_bins_path_explicit_override(self):
         """task YAML 显式指定 predictor_bins_path 时优先使用。"""
         config = {
@@ -326,7 +314,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
 
     def test_bin_path_based_on_ctr_home(self):
-        """BIN_PATH 基于 ctr_home（9n-predictor 仓库根目录），非 model_path。"""
+        """PREDICTOR_BIN 基于 ctr_home（predictor_bins_path 默认空串），非 model_path。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 ctr, "_load_ctr_config_defaults", return_value={}
@@ -335,16 +323,16 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # BIN_PATH 基于 ctr_home + predictor_bins_path（无 gpu_bin 子目录）
+            # 发布包布局：二进制在 {ctr_home}/bin/ 下
             self.assertIn(
-                'BIN_PATH="/workspace/9n-predictor/output"',
+                'PREDICTOR_BIN="/workspace/9n-predictor/bin/9n_predictor_server"',
                 content,
             )
             # 运行时文件在当前目录（outputs 任务目录）生成，无独立 serving 目录
             self.assertNotIn("SERVING_DIR", content)
             # 不应基于 model_path
-            self.assertNotIn("/mnt/models/ctr/output", content)
-            self.assertNotIn('BIN_PATH="./', content)
+            self.assertNotIn("/mnt/models/ctr/bin", content)
+            self.assertNotIn('PREDICTOR_BIN="./', content)
 
     def test_bin_path_uses_ctr_home_from_task_config(self):
         """task_config 中的 ctr_home 可覆盖默认值。"""
@@ -358,7 +346,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/opt/9n-predictor/output"',
+                'PREDICTOR_BIN="/opt/9n-predictor/bin/9n_predictor_server"',
                 content,
             )
 
@@ -375,7 +363,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn(
-                'BIN_PATH="/data/9n-predictor/output"',
+                'PREDICTOR_BIN="/data/9n-predictor/bin/9n_predictor_server"',
                 content,
             )
 
@@ -711,15 +699,17 @@ class GetAllinoneServicesTests(unittest.TestCase):
     """get_allinone_services 单元测试。"""
 
     DEFAULT_SERVICES = [
-        {"name": "9n_predictor", "port": 9010, "compile": True,
-         "startup_command": "", "optional": False},
-        {"name": "9n_proxy", "port": 9011, "compile": False,
-         "startup_command": "proxy_cmd", "optional": False},
-        {"name": "9n_featureserver", "port": 9012, "compile": False,
-         "startup_command": "fs_cmd", "optional": False},
-        {"name": "9n_remoteps", "port": 9013, "compile": False,
-         "startup_command": "rps_cmd", "optional": True,
-         "enable_key": "enable_remoteps"},
+        {"name": "9n_predictor", "port": 9010,
+         "startup_command": "", "image_name": "pred-img", "optional": False},
+        {"name": "9n_proxy", "port": 9011,
+         "startup_command": "proxy_cmd", "image_name": "proxy-img",
+         "optional": False},
+        {"name": "9n_featureserver", "port": 9012,
+         "startup_command": "fs_cmd", "image_name": "fs-img",
+         "optional": False},
+        {"name": "9n_remoteps", "port": 9013,
+         "startup_command": "rps_cmd", "image_name": "rps-img",
+         "optional": True, "enable_key": "enable_remoteps"},
     ]
 
     def test_optional_service_skipped_by_default(self):
@@ -778,7 +768,7 @@ class GetAllinoneServicesTests(unittest.TestCase):
     def test_shard_count_expands_into_multiple_entries(self):
         """shard_count > 1 时按分片数展开为多个服务条目。"""
         services_def = [
-            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
             {"name": "9n_remoteps", "port": 9013, "optional": False,
              "shard_count": 3,
              "startup_command": "rps --shard={shard_index}"},
@@ -824,7 +814,7 @@ class GetAllinoneServicesTests(unittest.TestCase):
     def test_shard_count_1_no_expansion(self):
         """shard_count=1（默认）不展开，name 无后缀。"""
         services_def = [
-            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
         ]
         services = ctr.get_allinone_services(
             {}, defaults={"allinone_services": services_def}
@@ -864,7 +854,7 @@ class GetAllinoneServicesTests(unittest.TestCase):
     def test_optional_sharded_service_skipped_when_disabled(self):
         """可选分片服务未启用时整体跳过，不展开。"""
         services_def = [
-            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
             {"name": "9n_remoteps", "port": 9013, "optional": True,
              "enable_key": "enable_remoteps", "shard_count": 4,
              "startup_command": "rps"},
@@ -878,7 +868,7 @@ class GetAllinoneServicesTests(unittest.TestCase):
     def test_optional_sharded_service_expanded_when_enabled(self):
         """可选分片服务启用后按 shard_count 展开。"""
         services_def = [
-            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
             {"name": "9n_remoteps", "port": 9013, "optional": True,
              "enable_key": "enable_remoteps", "shard_count": 2,
              "startup_command": "rps --idx={shard_index}"},
@@ -898,7 +888,7 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
     DEFAULTS = {
         "benchmark_target_service": "9n_predictor",
         "allinone_services": [
-            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
             {"name": "9n_proxy", "port": 9011, "optional": False},
         ],
     }
@@ -935,7 +925,7 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
         defaults = {
             "benchmark_target_service": "9n_predictor",
             "allinone_services": [
-                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
                 {"name": "9n_remoteps", "port": 9020, "optional": False,
                  "shard_count": 3, "startup_command": "rps"},
             ],
@@ -952,20 +942,20 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
 
     MOCK_DEFAULTS = {
         "ctr_home": "/workspace/9n-predictor",
-        "predictor_bins_path": "output",
-        "compile_version": "2.18",
-        "compile_mode": "release",
-        "force_compile": False,
+        "predictor_bins_path": "",
         "proxy_home": "/workspace/9n_proxy",
+        "gpu_image_name": "pred-gpu-img",
+        "cpu_image_name": "pred-cpu-img",
+        "npu_image_name": "pred-npu-img",
         "allinone_services": [
-            {"name": "9n_predictor", "port": 9010, "compile": True,
-             "startup_command": "", "image_name": "pred-img",
+            {"name": "9n_predictor", "port": 9010,
+             "startup_command": "", "image_name": "",
              "gpus": "all", "shm_size": "8g", "optional": False},
-            {"name": "9n_proxy", "port": 9110, "compile": False,
+            {"name": "9n_proxy", "port": 9110,
              "script_template": "ctr_proxy_template.sh",
              "image_name": "proxy-img",
              "gpus": "", "shm_size": "4g", "optional": False},
-            {"name": "9n_featureserver", "port": 22690, "compile": False,
+            {"name": "9n_featureserver", "port": 22690,
              "script_template": "ctr_featureserver_template.sh",
              "image_name": "fs-img",
              "gpus": "", "shm_size": "4g", "optional": False},
@@ -995,19 +985,18 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn(
             "bash start_ctr_9n_predictor.sh", commands[0]["startup_cmd"]
         )
-        self.assertTrue(commands[0]["compile"])
+        # predictor image_name 为空 → 按 hardware_type=gpu 解析为 gpu_image_name
+        self.assertEqual(commands[0]["image_name"], "pred-gpu-img")
         self.assertEqual(commands[0]["port"], 9010)
         # proxy uses proxy template script
         self.assertIn(
             "bash start_ctr_9n_proxy.sh", commands[1]["startup_cmd"]
         )
-        self.assertFalse(commands[1]["compile"])
         self.assertEqual(commands[1]["port"], 9110)
         # featureserver uses featureserver template script
         self.assertIn(
             "bash start_ctr_9n_featureserver.sh", commands[2]["startup_cmd"]
         )
-        self.assertFalse(commands[2]["compile"])
         self.assertEqual(commands[2]["port"], 22690)
 
     def test_instance_not_supported_returns_empty_list(self):
@@ -1036,7 +1025,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["allinone_services"] = (
             self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+            + [{"name": "9n_remoteps", "port": 9013,
                 "startup_command": "rps_cmd", "optional": True,
                 "enable_key": "enable_remoteps"}]
         )
@@ -1059,7 +1048,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["allinone_services"] = (
             self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+            + [{"name": "9n_remoteps", "port": 9013,
                 "startup_command": "rps_cmd", "optional": True,
                 "enable_key": "enable_remoteps"}]
         )
@@ -1084,7 +1073,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["allinone_services"] = (
             self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 9013, "compile": False,
+            + [{"name": "9n_remoteps", "port": 9013,
                 "startup_command": "rps --idx={shard_index}",
                 "image_name": "rps-img", "gpus": "", "shm_size": "4g",
                 "optional": False, "shard_count": 2}]
@@ -1328,7 +1317,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
         defaults["allinone_services"] = (
             self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 8010, "compile": False,
+            + [{"name": "9n_remoteps", "port": 8010,
                 "script_template": "ctr_remoteps_template.sh",
                 "image_name": "rps-img", "gpus": "", "shm_size": "4g",
                 "optional": False, "shard_count": 3}]
@@ -1372,7 +1361,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
         defaults["allinone_services"] = (
             self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 8010, "compile": False,
+            + [{"name": "9n_remoteps", "port": 8010,
                 "script_template": "ctr_remoteps_template.sh",
                 "image_name": "rps-img", "gpus": "", "shm_size": "4g",
                 "optional": False, "shard_count": 1}]
@@ -1418,10 +1407,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             # 不在防回退断言范围内
 
     def test_service_without_any_start_method_raises(self):
-        """服务既无 compile 也无 script_template 也无 startup_command 时报错。"""
+        """服务既无 script_template 也无 startup_command 时报错。"""
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["allinone_services"] = [
-            {"name": "bad_svc", "port": 9999, "compile": False,
+            {"name": "bad_svc", "port": 9999,
              "image_name": "img", "optional": False},
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1461,28 +1450,6 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # featureserver 无 download_url → download_cmd 为空
         self.assertEqual(commands[2]["download_cmd"], "")
 
-    def test_compile_false_when_download_cmd_present(self):
-        """download_cmd 非空时 compile 为 False（下载优先于编译，互斥）。"""
-        defaults = copy.deepcopy(self.MOCK_DEFAULTS)
-        defaults["allinone_services"][0]["download_url"] = (
-            "http://oss.example.com/9n_predictor.tgz"
-        )
-        task_config = {"hardware_type": "gpu", "port": 9010}
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ), mock.patch.object(
-                ctr, "_load_ctr_config_defaults", return_value=defaults,
-            ):
-                commands = ctr.generate_ctr_serv_commands(
-                    task_config, {}, output_file_path=tmp
-                )
-        # predictor 原本 compile=True，但有 download_url → compile=False
-        self.assertNotEqual(commands[0]["download_cmd"], "")
-        self.assertFalse(commands[0]["compile"])
-
     def test_task_config_download_url_override(self):
         """task YAML 的 {base_name}_download_url 覆盖服务定义中的 download_url。"""
         defaults = copy.deepcopy(self.MOCK_DEFAULTS)
@@ -1504,8 +1471,6 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 )
         self.assertIn("http://override.example.com/pred.tgz",
                       commands[0]["download_cmd"])
-        # 覆盖后 compile 也应为 False
-        self.assertFalse(commands[0]["compile"])
 
 
 class BuildServiceScriptParamsTests(unittest.TestCase):
@@ -1734,180 +1699,11 @@ class WaitCtrServStartTests(unittest.TestCase):
         self.assertFalse(result)
 
 
-class GenerateCtrCompileCommandTests(unittest.TestCase):
-    """generate_ctr_compile_command 单元测试。"""
-
-    def test_gpu_compile_command(self):
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        # GPU 构建: -g 1
-        self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
-        # safe.directory 使用 ctr_home 绝对路径
-        self.assertIn(
-            "git config --global --add safe.directory /workspace/9n-predictor",
-            cmd,
-        )
-        # 编译产物二进制路径（无 gpu_bin 子目录）
-        self.assertIn(
-            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
-        )
-
-    def test_cpu_compile_command(self):
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "cpu"})
-        # CPU 构建: -g 0
-        self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
-        # CPU 与 GPU 产物路径相同（-g 只影响编译参数，不影响输出路径）
-        self.assertIn(
-            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
-        )
-
-    def test_npu_compile_command(self):
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "npu"})
-        # NPU 构建: -g 0（与 CPU 相同，仅 gflags/环境变量不同）
-        self.assertIn("./compile.sh -v 2.18 -g 0 -n 0 -m release", cmd)
-        self.assertIn(
-            "/workspace/9n-predictor/output/bin/9n_predictor_server", cmd
-        )
-
-    def test_skip_check_when_binary_exists(self):
-        """编译产物已存在且 force_compile=False 时包含跳过分支。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertIn("if [ -f '", cmd)
-        self.assertIn("skipping compilation", cmd)
-        # force_compile=False 时条件为 'false' != 'true'
-        self.assertIn("'false' != 'true'", cmd)
-
-    def test_force_compile_overrides_skip(self):
-        """force_compile=True 时条件不满足跳过分支。"""
-        cmd = ctr.generate_ctr_compile_command(
-            {"hardware_type": "gpu", "force_compile": True}
-        )
-        self.assertIn("'true' != 'true'", cmd)
-
-    def test_custom_compile_version_and_mode(self):
-        cmd = ctr.generate_ctr_compile_command(
-            {"hardware_type": "gpu", "compile_version": "2.20", "compile_mode": "debug"}
-        )
-        self.assertIn("./compile.sh -v 2.20 -g 1 -n 0 -m debug", cmd)
-
-    def test_ctr_home_from_task_config(self):
-        cmd = ctr.generate_ctr_compile_command(
-            {"hardware_type": "gpu", "ctr_home": "/opt/9n-predictor"}
-        )
-        self.assertIn("cd /opt/9n-predictor", cmd)
-        self.assertIn(
-            "git config --global --add safe.directory /opt/9n-predictor",
-            cmd,
-        )
-
-    def test_no_dollar_pwd_in_command(self):
-        """命令中不应出现 $(pwd)，避免被宿主机 shell 提前展开。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertNotIn("$(pwd)", cmd)
-
-    def test_command_uses_single_quotes_inside(self):
-        """内部条件判断使用单引号，避免与 exec_in_container 的外层双引号冲突。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        # 路径用单引号包裹
-        self.assertIn(
-            "'/workspace/9n-predictor/output/bin/9n_predictor_server'", cmd
-        )
-
-    def test_ssh_copy_step_present(self):
-        """编译命令包含 SSH 凭据复制步骤（解决 bazel git fetch 失败）。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
-        self.assertIn("cp -a /mnt/host-ssh/. /root/.ssh/", cmd)
-        self.assertIn("chown -R root:root /root/.ssh", cmd)
-        self.assertIn("chmod 700 /root/.ssh", cmd)
-
-    def test_ssh_copy_uses_if_guard(self):
-        """/mnt/host-ssh 不存在时跳过复制（if 守卫，不中断编译链）。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        # if ... fi 结构完整
-        self.assertIn("if [ -d /mnt/host-ssh ]; then", cmd)
-        self.assertIn("find /root/.ssh -type f -exec chmod 600 {} +; fi", cmd)
-
-    def test_gitconfig_copy_step_present(self):
-        """编译命令包含 gitconfig 复制步骤。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertIn("if [ -f /mnt/host-gitconfig ]", cmd)
-        self.assertIn("cp /mnt/host-gitconfig /root/.gitconfig", cmd)
-
-    def test_ssh_setup_before_compile(self):
-        """SSH 复制在 compile.sh 之前执行（; 分隔不阻断，&& 保证编译依赖）。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        ssh_pos = cmd.index("if [ -d /mnt/host-ssh ]")
-        compile_pos = cmd.index("./compile.sh")
-        self.assertLess(ssh_pos, compile_pos)
-
-    def test_git_ssh_command_bypasses_host_key_verification(self):
-        """GIT_SSH_COMMAND 设置 StrictHostKeyChecking=no 绕过主机密钥验证。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertIn("export GIT_SSH_COMMAND=", cmd)
-        self.assertIn("StrictHostKeyChecking=no", cmd)
-        self.assertIn("UserKnownHostsFile=/dev/null", cmd)
-
-    def test_git_ssh_command_before_compile(self):
-        """GIT_SSH_COMMAND 在 compile.sh 之前 export（同一 shell 会话生效）。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        git_ssh_pos = cmd.index("export GIT_SSH_COMMAND=")
-        compile_pos = cmd.index("./compile.sh")
-        self.assertLess(git_ssh_pos, compile_pos)
-
-    def test_git_ssh_command_uses_single_quotes(self):
-        """GIT_SSH_COMMAND 值用单引号包裹（避免与外层双引号冲突）。"""
-        cmd = ctr.generate_ctr_compile_command({"hardware_type": "gpu"})
-        self.assertIn(
-            "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'",
-            cmd,
-        )
-
-
-class GenerateCtrCompileBackgroundCommandTests(unittest.TestCase):
-    """generate_ctr_compile_background_command 单元测试。"""
-
-    def test_command_writes_exit_code_file(self):
-        """后台命令完成后写退出码到 /tmp/ctr_compile.exit_code。"""
-        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
-        self.assertIn("rm -f /tmp/ctr_compile.exit_code", cmd)
-        self.assertIn("echo \\$? > /tmp/ctr_compile.exit_code", cmd)
-
-    def test_command_redirects_output_to_log(self):
-        """编译输出重定向到 /tmp/ctr_compile.log。"""
-        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
-        self.assertIn("> /tmp/ctr_compile.log 2>&1", cmd)
-
-    def test_command_contains_inner_compile_logic(self):
-        """后台命令包含完整的编译逻辑（SSH 复制/compile.sh 等）。"""
-        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
-        self.assertIn("./compile.sh -v 2.18 -g 1 -n 0 -m release", cmd)
-        self.assertIn("if [ -d /mnt/host-ssh ]", cmd)
-        self.assertIn("export GIT_SSH_COMMAND=", cmd)
-
-    def test_dollar_question_mark_escaped(self):
-        """$? 转义为 \\$?，避免被宿主机 shell 提前展开。"""
-        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
-        self.assertIn("\\$?", cmd)
-        self.assertNotIn("echo $?", cmd)
-
-    def test_skip_check_preserved_in_background(self):
-        """产物已存在时的跳过逻辑保留在后台命令中。"""
-        cmd = ctr.generate_ctr_compile_background_command({"hardware_type": "gpu"})
-        self.assertIn("skipping compilation", cmd)
-
-    def test_force_compile_preserved_in_background(self):
-        cmd = ctr.generate_ctr_compile_background_command(
-            {"hardware_type": "gpu", "force_compile": True}
-        )
-        self.assertIn("'true' != 'true'", cmd)
-
-
 class GenerateCtrDownloadCommandTests(unittest.TestCase):
     """generate_ctr_download_command 单元测试（发布包下载模式）。"""
 
     def _svc(self, **overrides):
-        svc = {"name": "9n_predictor", "base_name": "9n_predictor",
-               "compile": True}
+        svc = {"name": "9n_predictor", "base_name": "9n_predictor"}
         svc.update(overrides)
         return svc
 
@@ -1958,7 +1754,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         """各服务二进制相对路径正确。"""
         # proxy
         svc = self._svc(
-            name="9n_proxy", base_name="9n_proxy", compile=False,
+            name="9n_proxy", base_name="9n_proxy",
             download_url="http://oss.example.com/proxy.tgz",
         )
         cmd = ctr.generate_ctr_download_command(
@@ -1969,7 +1765,6 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # featureserver
         svc = self._svc(
             name="9n_featureserver", base_name="9n_featureserver",
-            compile=False,
             download_url="http://oss.example.com/fs.tgz",
         )
         cmd = ctr.generate_ctr_download_command(
@@ -1983,7 +1778,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         )
         # remoteps
         svc = self._svc(
-            name="9n_remoteps", base_name="9n_remoteps", compile=False,
+            name="9n_remoteps", base_name="9n_remoteps",
             download_url="http://oss.example.com/rps.tgz",
         )
         cmd = ctr.generate_ctr_download_command(
@@ -2024,7 +1819,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         """分片服务（name 含 -N 后缀）用 base_name 解析路径和 URL key。"""
         svc = self._svc(
             name="9n_remoteps-1", base_name="9n_remoteps",
-            compile=False, shard_index=1, shard_count=2,
+            shard_index=1, shard_count=2,
             download_url="http://oss.example.com/rps.tgz",
         )
         cmd = ctr.generate_ctr_download_command(
@@ -2036,128 +1831,6 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # 二进制路径用 base_name 对应的 home 和 binary_rel
         self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
 
-
-class CheckCtrCompileStatusCommandTests(unittest.TestCase):
-    """编译状态检查命令单元测试。"""
-
-    def test_returns_running_when_no_exit_code(self):
-        cmd = ctr.check_ctr_compile_status_command()
-        self.assertIn("cat /tmp/ctr_compile.exit_code", cmd)
-        self.assertIn("echo RUNNING", cmd)
-
-    def test_uses_2_dev_null_to_suppress_missing_file_error(self):
-        cmd = ctr.check_ctr_compile_status_command()
-        self.assertIn("2>/dev/null", cmd)
-
-
-class GetCtrCompileLogTailCommandTests(unittest.TestCase):
-    """编译日志尾部命令单元测试。"""
-
-    def test_default_10_lines(self):
-        cmd = ctr.get_ctr_compile_log_tail_command()
-        self.assertIn("tail -n 10 /tmp/ctr_compile.log", cmd)
-
-    def test_custom_lines(self):
-        cmd = ctr.get_ctr_compile_log_tail_command(5)
-        self.assertIn("tail -n 5", cmd)
-
-
-class GetCtrCompileKillCommandTests(unittest.TestCase):
-    """编译终止命令单元测试。"""
-
-    def test_kills_compile_and_bazel(self):
-        cmd = ctr.get_ctr_compile_kill_command()
-        self.assertIn("pkill -TERM -f compile.sh", cmd)
-        self.assertIn("pkill -TERM -f bazel", cmd)
-
-
-class WaitCtrCompileTests(unittest.TestCase):
-    """wait_ctr_compile 轮询逻辑单元测试。"""
-
-    def _make_manager(self, responses):
-        """构造 mock ContainerManager，exec_in_container 按顺序返回 responses。
-
-        responses: list of CommandResult（每次 exec_in_container 调用返回一个）
-        """
-        manager = mock.MagicMock()
-        manager.exec_in_container.side_effect = responses
-        return manager
-
-    def _result(self, success=True, stdout="", stderr="", exit_code=0):
-        return container_manager.CommandResult(
-            success=success, exit_code=exit_code,
-            stdout=stdout, stderr=stderr, execution_time=0.1,
-        )
-
-    def test_compile_success(self):
-        """退出码 0 → success=True。"""
-        manager = self._make_manager([
-            self._result(stdout="0\n"),       # 状态检查：已完成
-            self._result(stdout="bazel done"),  # 日志尾部
-        ])
-        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
-        self.assertTrue(result.success)
-        self.assertEqual(result.exit_code, 0)
-
-    def test_compile_failure(self):
-        """退出码非 0 → success=False。"""
-        manager = self._make_manager([
-            self._result(stdout="1\n"),       # 状态检查：失败
-            self._result(stdout="error log"),  # 日志尾部
-        ])
-        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
-        self.assertFalse(result.success)
-        self.assertIn("1", result.stderr)
-
-    def test_running_then_success(self):
-        """先 RUNNING 再完成 → 轮询两次后成功。"""
-        manager = self._make_manager([
-            self._result(stdout="RUNNING"),    # 第一次：运行中
-            self._result(stdout="building..."),  # 进度日志
-            self._result(stdout="0\n"),        # 第二次：完成
-            self._result(stdout="done"),       # 日志尾部
-        ])
-        result = ctr.wait_ctr_compile(
-            manager, "ctr-container", timeout=60, poll_interval=0
-        )
-        self.assertTrue(result.success)
-
-    def test_status_check_failure(self):
-        """状态检查命令失败 → 返回失败。"""
-        manager = self._make_manager([
-            self._result(success=False, stderr="container gone"),
-        ])
-        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
-        self.assertFalse(result.success)
-        self.assertIn("compile status check failed", result.stderr)
-
-    def test_timeout_terminates_compile(self):
-        """超时后终止编译进程并返回失败。"""
-        # 持续返回 RUNNING，直到超时
-        running = self._result(stdout="RUNNING")
-        progress = self._result(stdout="still building")
-        kill = self._result(stdout="killed")
-        manager = self._make_manager(
-            [running, progress] * 10 + [kill]
-        )
-        result = ctr.wait_ctr_compile(
-            manager, "ctr-container", timeout=0, poll_interval=0
-        )
-        self.assertFalse(result.success)
-        self.assertIn("timeout", result.stderr)
-        # 验证 kill 命令被执行
-        last_call_args = manager.exec_in_container.call_args_list[-1]
-        self.assertIn("pkill", last_call_args[0][1])
-
-    def test_invalid_exit_code_treated_as_failure(self):
-        """退出码文件内容非数字 → 按失败处理。"""
-        manager = self._make_manager([
-            self._result(stdout="garbage\n"),  # 非数字
-            self._result(stdout="log"),        # 日志尾部
-        ])
-        result = ctr.wait_ctr_compile(manager, "ctr-container", timeout=60)
-        self.assertFalse(result.success)
-        self.assertEqual(result.exit_code, -1)
 
 
 if __name__ == "__main__":

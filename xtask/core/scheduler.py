@@ -111,11 +111,22 @@ class Json_Reader:
         """
         cfg_data = config_data.get(f"{engine.upper()}_CONFIG", {})
         
+        # CTR 引擎：9n_predictor 镜像依赖宿主机硬件，按 hardware_type
+        # 从 gpu_image_name / cpu_image_name / npu_image_name 选择。
+        # 其他引擎沿用 default_image_name。
+        if engine.lower() == "ctr":
+            hw_type = str(cfg_data.get("hardware_type", "gpu")).lower()
+            container_image = (
+                cfg_data.get(f"{hw_type}_image_name", "") or "latest"
+            )
+        else:
+            container_image = cfg_data.get("default_image_name", "latest")
+
         # 构建容器配置
         container_config = {
             "engine_type": engine,
             "container_home": cfg_data.get("image_home", 'xllm/xllm-ai'),
-            "container_image": cfg_data.get("default_image_name", "latest"),
+            "container_image": container_image,
             "runtime": "docker",
             "gpu_ids": [],  # 默认为空，可根据需要添加
             "ports": {
@@ -164,21 +175,10 @@ class Json_Reader:
                 "http_proxy": cfg_data.get("http_proxy_url", ""),
             })
         
-        # CTR 引擎：透传 bazel 编译缓存路径（对齐 9n-predictor run.sh 的
-        # PREDICTOR_BAZEL_OUTPUT_BASE），避免容器内每次全量重编。
-        # TERM=xterm 消除容器内 gcc "TERM environment variable not set" 警告。
-        # GIT_SSH_COMMAND 绕过 SSH 主机密钥验证（CI 环境标准做法），
-        # 解决 bazel git fetch "Host key verification failed"。
+        # CTR 引擎：TERM=xterm 消除容器内 gcc
+        # "TERM environment variable not set" 警告。
         if engine.lower() == "ctr":
             container_config["environment"]["TERM"] = "xterm"
-            container_config["environment"][
-                "GIT_SSH_COMMAND"
-            ] = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-            bazel_output_base = cfg_data.get("predictor_bazel_output_base", "")
-            if bazel_output_base:
-                container_config["environment"][
-                    "PREDICTOR_BAZEL_OUTPUT_BASE"
-                ] = bazel_output_base
 
         logging.info(f"Generated container config for framework: {engine}")
         return container_config
@@ -325,12 +325,10 @@ class ContainerConfigBuilder:
                 k: v for k, v in volumes.items() if k not in _NPU_VOLUME_KEYS
             }
 
-        # CTR 引擎：挂载宿主机 SSH 凭据和 gitconfig，供 bazel git fetch 使用
-        # （对齐 9n-predictor run.sh：~/.ssh -> /mnt/host-ssh:ro）。
+        # CTR 引擎：挂载宿主机 SSH 凭据，供 benchmark 客户端
+        # git clone 9n_model_proto 使用（生成 gRPC stubs 必需）。
         # 不能直接挂到 /root/.ssh：宿主文件属主不是 root，OpenSSH 会报
-        # "Bad owner or permissions"。先挂到中转目录，编译前复制到 /root/.ssh。
-        # gitconfig 挂到 /mnt/host-gitconfig:ro（不能直接挂 /root/.gitconfig:ro，
-        # 否则 git config --global --add safe.directory 写入会失败）。
+        # "Bad owner or permissions"。先挂到中转目录，benchmark 脚本复制到 /root/.ssh。
         if engine_config.get("engine_type") == "ctr":
             _home = os.path.expanduser("~")
             _ssh_dir = os.path.join(_home, ".ssh")
@@ -343,12 +341,9 @@ class ContainerConfigBuilder:
             else:
                 logging.warning(
                     "CTR engine: ~/.ssh not found (%s), "
-                    "bazel git fetch may fail with host key verification",
+                    "benchmark git clone 9n_model_proto may fail",
                     _ssh_dir,
                 )
-            _gitconfig = os.path.join(_home, ".gitconfig")
-            if os.path.isfile(_gitconfig):
-                volumes[_gitconfig] = "/mnt/host-gitconfig:ro"
 
         host_paths = [task_config.get("model_path", "")]
         ext_params = task_config.get("serving_extensiable_param") or {}
@@ -1922,7 +1917,7 @@ def _prepare_ctr_allinone_containers(context):
     9n_featureserver、9n_remoteps（可选）等服务。各服务使用不同镜像，
     需分别创建容器并配置端口/GPU/共享内存。
 
-    predictor（compile=true）作为主容器，兼容现有编译/启动逻辑，
+    predictor 作为主容器（按 hardware_type 选择镜像），兼容现有启动/健康检查逻辑，
     同时存入 state["container_config"]/["container_manager"]。
 
     所有容器存入 state["ctr_allinone_containers"]：
@@ -2050,8 +2045,8 @@ def _prepare_ctr_allinone_containers(context):
             "container_manager": container_manager,
         }
 
-        # predictor（compile=true）作为主容器，兼容现有编译/启动逻辑
-        if svc.get("compile"):
+        # 9n_predictor 作为主容器，兼容现有启动/清理逻辑
+        if svc.get("base_name", name) == "9n_predictor":
             state["container_config"] = container_config
             state["container_manager"] = container_manager
             context.result["container_id"] = container_config.container_name
@@ -2908,25 +2903,21 @@ def _prepare_runtime_dependencies(context):
     container_manager = state["container_manager"]
     timeout = engine_config.get("startup_timeout", 300)
 
-    # CTR 引擎：在容器内编译 9n-predictor 二进制（替代 xLLM 依赖下载）。
-    # 编译产物 output/bin 由 compile.sh 生成，gflags/dict.conf 由
-    # 启动脚本配置，无需 transformers 安装或 model config.json 校验。
-    # 发布包下载模式（download_url 非空）：跳过编译，下载 .tgz 解压到
-    # 服务 home 目录，二进制位于 {service_home}/bin/ 下。
+    # CTR 引擎：下载发布包替代 xLLM 依赖下载。
+    # 各服务 download_url 非空时下载 .tgz 解压到服务 home 目录，
+    # 二进制位于 {service_home}/bin/ 下。gflags/dict.conf 由启动脚本配置，
+    # 无需 transformers 安装或 model config.json 校验。
     is_ctr_engine = engine_config.get("engine_type") == "ctr"
 
     if is_ctr_engine:
         from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
-            generate_ctr_compile_background_command,
-            wait_ctr_compile,
             generate_ctr_download_command,
             get_allinone_services,
         )
 
-        # 1. 发布包下载：download_url 非空的服务下载并解压 .tgz
+        # 发布包下载：download_url 非空的服务下载并解压 .tgz
         services = get_allinone_services(task_config)
         allinone_containers = state.get("ctr_allinone_containers", {})
-        predictor_downloaded = False
 
         for svc in services:
             name = svc.get("name", "")
@@ -2971,57 +2962,6 @@ def _prepare_runtime_dependencies(context):
                 if download_result.stdout else "ok",
             )
 
-            # predictor 下载成功后跳过容器内编译
-            if svc.get("compile"):
-                predictor_downloaded = True
-
-        # 2. 容器内编译 predictor（下载模式跳过）
-        if not predictor_downloaded:
-            compile_cmd = generate_ctr_compile_background_command(task_config)
-            compile_timeout = (
-                task_config.get("compile_timeout")
-                or state["config_data"].get("CTR_CONFIG", {}).get(
-                    "compile_timeout", 3600
-                )
-            )
-            logging.info(
-                "Starting 9n-predictor compilation (background): %s",
-                compile_cmd
-            )
-            # detach=True: docker exec -d 后台执行，输出写入容器内日志文件。
-            # bazel 编译 30+ 分钟，同步 exec 会因 PIPE 缓冲长时间无输出。
-            start_result = container_manager.exec_in_container(
-                container_config.container_name,
-                compile_cmd,
-                timeout=60,
-                detach=True,
-            )
-            if not start_result.success:
-                detail = (
-                    start_result.stderr
-                    or start_result.stdout
-                    or "unknown error"
-                )
-                _fail_stage(
-                    context,
-                    f"9n-predictor compile start failed: {detail}"
-                )
-                return
-            compile_result = wait_ctr_compile(
-                container_manager,
-                container_config.container_name,
-                timeout=int(compile_timeout),
-            )
-            if not compile_result.success:
-                detail = (
-                    compile_result.stderr
-                    or compile_result.stdout
-                    or "unknown error"
-                )
-                _fail_stage(
-                    context, f"9n-predictor compile failed: {detail}"
-                )
-                return
     else:
         compilation_cmd = _download_xllm_command(
             _uses_xllm_control_service(task_config), task_config
@@ -3554,7 +3494,7 @@ def _start_ctr_allinone_services(context):
     """CTR allinone：依次启动各服务容器并等待就绪。
 
     startup_cmd 为 list[dict]（由 generate_ctr_serv_commands 生成），
-    每项含 name/startup_cmd/compile/port/ready_endpoint 等。按服务顺序
+    每项含 name/startup_cmd/download_cmd/port/ready_endpoint 等。按服务顺序
     在各自容器中执行启动命令，然后统一等待所有服务就绪。
     """
     state = context.state
@@ -3671,9 +3611,14 @@ def _start_and_wait_service(context):
     task_config = state["task_config"]
     engine_config = state["engine_config"]
 
-    # CTR allinone：多容器依次启动各服务
-    allinone_containers = state.get("ctr_allinone_containers")
-    if state["engine"] == "ctr" and allinone_containers:
+    # CTR allinone：多容器依次启动各服务（CTR 恒走 allinone 路径）
+    if state["engine"] == "ctr":
+        if not state.get("ctr_allinone_containers"):
+            _fail_stage(
+                context,
+                "CTR engine requires allinone containers but none were prepared",
+            )
+            return
         _start_ctr_allinone_services(context)
         return
 
@@ -3705,22 +3650,10 @@ def _start_and_wait_service(context):
     serv_started = wait_serv_start(
         state["engine"], task_config, serving_wait_time, context.output_file_path
     )
-    # wait_ctr_serv_start 返回 True 表示服务就绪（与 xllm 早返回约定一致）；
-    # 其余引擎沿袭既有行为，返回真值时告警。
-    if state["engine"] == "ctr":
-        if not serv_started:
-            logging.error("ctr serv startup failed.")
-    elif serv_started:
+    if serv_started:
         logging.error(f"{state['engine']} serv startup failed.")
 
-    # CTR 服务通过 /brpc_metrics 端点暴露健康状态（对齐
-    # ctr-regression-test），而非 xLLM 的 /health。
-    if state["engine"] == "ctr":
-        health_endpoint = task_config.get(
-            "brpc_metrics_endpoint", "brpc_metrics"
-        )
-    else:
-        health_endpoint = "health"
+    health_endpoint = "health"
     check_cmd = (
         f"curl -i http://{task_config.get('host_addr', '0.0.0.0')}:"
         f"{task_config.get('port', 14830)}/{health_endpoint}"

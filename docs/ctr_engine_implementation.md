@@ -8,21 +8,23 @@
 ## 1. 概述
 
 CTR 引擎对齐 9n-predictor `docker/openeuler24.03-cuda12.8-torch2.10` 镜像构建逻辑和
-run.sh 启动流程，在 xTask 中实现端到端的"编译 → 启动 → 基准测试 → 结果处理"能力。
+run.sh 启动流程，在 xTask 中实现端到端的"下载安装包 → 启动 → 基准测试 → 结果处理"能力。
 
 CTR 采用 **allinone 多容器部署**：同一宿主机上以独立容器分别运行 9n_predictor、
-9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。各服务使用不同镜像，
-predictor（compile=true）作为主容器兼容编译/SSH 挂载/GPU 推断逻辑。
+9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。各服务使用不同镜像：
+predictor 按 `hardware_type` 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name`
+选择镜像，作为主容器兼容 SSH 挂载/GPU/NPU 推断逻辑；proxy/featureserver/remoteps
+统一使用 `openeuler24.03-cpu-dev`。
 
 与 xLLM 等引擎的关键差异：
 
 | 维度 | xLLM | CTR (9n_predictor) |
 | --- | --- | --- |
-| 服务端 | Python 进程 | C++ 二进制（bazel 编译） |
+| 服务端 | Python 进程 | C++ 二进制（安装包发布） |
 | 部署形态 | 单容器 | allinone 多容器（每服务独立容器） |
 | 配置方式 | CLI 参数 | gflags 文件 + dict.conf (JSON) |
 | 模型注册 | `--served-model-name` | dict.conf JSON 数组 |
-| 依赖准备 | download_xllm.sh | 容器内 bazel 编译（仅 predictor） |
+| 依赖准备 | download_xllm.sh | 安装包下载（wget + tar 解压，仅 predictor 依赖宿主机硬件） |
 | 就绪检测 | HTTP /health | HTTP /brpc_metrics 返回 200（逐服务轮询） |
 | 基准测试 | AISBench / EvalScope | ctr_bench（gRPC + TFRecord 分数 diff） |
 | 多机 | 支持 | 仅单机（allinone 同宿主机） |
@@ -36,9 +38,9 @@ PredictorClient / parse_pbtxt / score_diff）内联到模板文件。
 
 ```text
 xtask/
-├── core/scheduler.py                        # CTR 分发：allinone 多容器创建/编译/启动/就绪/benchmark/清理
+├── core/scheduler.py                        # CTR 分发：allinone 多容器创建/下载/启动/就绪/benchmark/清理
 ├── serv_fmk/ctr_serv/
-│   ├── generate_ctr_serv.py                 # allinone 服务解析+分片展开、编译命令生成、启动脚本生成、多服务就绪检测
+│   ├── generate_ctr_serv.py                 # allinone 服务解析+分片展开、下载命令生成、启动脚本生成、多服务就绪检测
 │   ├── ctr_predictor_template.sh             # predictor 启动脚本模板（gflags heredoc + dict.conf + nohup）
 │   ├── ctr_proxy_template.sh                # proxy 启动脚本模板（gflags heredoc + nohup）
 │   ├── ctr_featureserver_template.sh        # featureserver 启动脚本模板（gflags heredoc + nohup）
@@ -67,11 +69,11 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 │ scheduler.run_scheduler                                          │
 │                                                                  │
 │  1. 解析 allinone 服务列表（可选过滤 + 分片展开）                 │
-│  2. 为每服务创建独立容器（predictor 为编译主容器）                │
-│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / bazel 缓存              │
+│  2. 为每服务创建独立容器（predictor 为主容器）                    │
+│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / NPU（按 hardware_type 选镜像）│
 │     ├─ 9n_proxy / 9n_featureserver: 各自镜像 + 端口               │
 │     └─ 9n_remoteps-{0..N-1}: 分片容器，端口递增                   │
-│  3. 后台 bazel 编译（仅 predictor 容器，docker exec -d + 轮询）   │
+│  3. 发布包下载（download_url 非空的服务，wget + tar 解压）        │
 │  4. 依次在各服务容器中执行启动命令                                │
 │     ├─ predictor: start_ctr_9n_predictor.sh（模板生成）           │
 │     ├─ proxy: start_ctr_9n_proxy.sh（模板生成）                    │
@@ -102,13 +104,12 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 | --- | --- |
 | `get_allinone_services` | 解析 allinone 服务列表：可选服务过滤（enable_key）→ 分片展开（shard_count > 1 时生成 `{base}-{idx}` 条目，端口递增，startup_command 占位符替换）→ name/port 唯一性校验 |
 | `get_ctr_benchmark_endpoint` | 按 `benchmark_target_service` 返回 (host, port)：精确匹配 → 分片回退（`{target}-0`）→ 回退 9n_predictor |
-| `generate_ctr_compile_command` | 生成容器内编译命令：SSH 凭据复制 → gitconfig → GIT_SSH_COMMAND → safe.directory → `./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}`（`gpu_flag`：gpu=1，npu/cpu=0）；产物已存在且未开 force_compile 时跳过 |
-| `generate_ctr_compile_background_command` | 后台编译版本：输出重定向到 `/tmp/ctr_compile.log`，退出码写入 `/tmp/ctr_compile.exit_code` |
-| `wait_ctr_compile` | 轮询退出码文件，每 30 秒打印日志尾部；超时后 pkill 终止编译进程 |
+| `generate_ctr_download_command` | 生成发布包下载命令：`wget` .tgz → `tar xzf` 解压到 service_home；二进制已存在时跳过下载（幂等）；支持 http_proxy/https_proxy 代理设置；download_url 为空时返回空字符串 |
+| `resolve_ctr_image_name` | 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析 predictor 镜像名（仅 predictor 生效，其余服务用各自 image_name） |
 | `generate_ctr_script` | 生成服务启动脚本（泛化版）：接受 `template_name`（默认 `ctr_predictor_template.sh`）、`params`（占位符字典）、`extensiable_param`（gflags 扩展参数）；占位符替换 + sed 注入扩展参数 + 写文件 chmod 755 |
-| `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/PREDICTOR_BINS_PATH |
+| `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/BIN_PATH（ctr_home + predictor_bins_path 拼接，predictor_bins_path 默认空串时 BIN_PATH 即 ctr_home）/PREDICTOR_BINS_PATH |
 | `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认 `/workspace/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认 `/workspace/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认 `/workspace/9n_remoteps`） |
-| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`compile=true` 走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/compile/port/ready_endpoint/image_name/gpus/shm_size |
+| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`9n_predictor`（无 startup_command 时）走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/download_cmd/port/ready_endpoint/image_name/gpus/shm_size |
 | `check_ctr_serv_ready` | HTTP GET `/brpc_metrics`，返回 200 视为就绪 |
 | `wait_ctr_serv_start` | 遍历所有启用服务，依次轮询各自端口的就绪探测端点，全部就绪才返回 True |
 | `update_gflag_file` / `update_dict_conf` | gflags 参数更新 / dict.conf 写入 + md5 校验文件（供单元测试和扩展使用） |
@@ -127,7 +128,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 
 启动脚本模板，执行流程：
 
-1. **二进制检查**：验证 `{CTR_HOME}/output/bin/9n_predictor_server` 存在
+1. **二进制检查**：验证 `{BIN_PATH}/bin/9n_predictor_server` 存在（BIN_PATH = ctr_home + predictor_bins_path，predictor_bins_path 默认空串时即 ctr_home）
 2. **清理旧运行时目录**：`./logs`、`./jsf`、`./ducc_data`、core 文件
 3. **生成 conf 配置**（heredoc 写入当前目录 `conf/`）：
    - `9n_predictor_server.gflags`：对齐生产 pred-fundscale-unified 典型配置（JSF/DUCC/限流/CUDA Graph/ONNX 推理等），JSF 别名加 `-test` 后缀，单机场景 `--enable_vvm=false`（allinone 部署 remoteps 时可通过 `serving_extensiable_param` 覆盖为 `true`）
@@ -139,7 +140,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 7. **后台启动**：`nohup` 启动二进制，PID 写入 `./logs/9n_predictor_server.pid`，sleep 2 后检查进程是否立即退出
 
 模板占位符：`{PORT}`、`{MODEL_PATH}`、`{MODEL_ID}`、`{CTR_HOME}`、`{HARDWARE_TYPE}`、
-`{GPU_MODEL_GFLAG}`、`{ENABLE_GE_INFER_ENGINE}`、`{VISIBLE_DEVICES}`、`{PREDICTOR_BINS_PATH}`、`$CTR_EXTENSIABLE_GFLAGS`。
+`{GPU_MODEL_GFLAG}`、`{ENABLE_GE_INFER_ENGINE}`、`{VISIBLE_DEVICES}`、`{BIN_PATH}`、`$CTR_EXTENSIABLE_GFLAGS`。
 
 ### 4.2b ctr_proxy_template.sh
 
@@ -227,12 +228,12 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 
 | 位置 | 职责 |
 | --- | --- |
-| `_prepare_ctr_allinone_containers` | 为 allinone 每个服务创建独立容器：构建服务专属 engine_config（镜像/GPU/shm/端口）→ ContainerConfig + ContainerManager → 拉取镜像 → 创建/启动容器 → wait_for_container；容器命名 `{base_name}-{service_name}-{timestamp}`；predictor（compile=true）同时存入 `state["container_config"]/["container_manager"]` 作为主容器；所有容器存入 `state["ctr_allinone_containers"]` |
+| `_prepare_ctr_allinone_containers` | 为 allinone 每个服务创建独立容器：构建服务专属 engine_config（镜像/GPU/shm/端口）→ ContainerConfig + ContainerManager → 拉取镜像 → 创建/启动容器 → wait_for_container；容器命名 `{base_name}-{service_name}-{timestamp}`；predictor 同时存入 `state["container_config"]/["container_manager"]` 作为主容器；所有容器存入 `state["ctr_allinone_containers"]` |
 | `_start_ctr_allinone_services` | 依次在各服务容器中执行启动命令（predictor 走模板脚本，其余走 startup_command）→ sleep serving_wait_time → `wait_ctr_serv_start` 逐服务就绪 → 健康检查（benchmark 目标服务 brpc_metrics 探测，在主容器中执行） |
 | `_prepare_single_host_client_container` | CTR 分流：`engine_type == "ctr"` 时调用 `_prepare_ctr_allinone_containers` |
-| `_start_and_wait_service` | CTR 分流：`state["ctr_allinone_containers"]` 存在时调用 `_start_ctr_allinone_services` |
-| 编译阶段 | `_prepare_runtime_dependencies`：仅 predictor 主容器执行 `generate_ctr_compile_background_command` → `exec_in_container(detach=True)` → `wait_ctr_compile` 轮询 |
-| 容器配置生成 | predictor 主容器：`--gpus all`、`--shm-size=8g`、`--security-opt seccomp=unconfined`、`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`、`~/.gitconfig → /mnt/host-gitconfig:ro`；环境变量 `TERM=xterm`、`GIT_SSH_COMMAND`、`PREDICTOR_BAZEL_OUTPUT_BASE`；其余服务按各自 allinone_services 配置 |
+| `_start_and_wait_service` | CTR 分流：CTR 恒走 allinone 路径，`state["ctr_allinone_containers"]` 缺失时 fail，否则调用 `_start_ctr_allinone_services` |
+| 下载阶段 | `_prepare_runtime_dependencies`：遍历 allinone 服务，`download_url` 非空时在对应容器执行 `generate_ctr_download_command`（wget + tar 解压，超时 600 秒），下载失败即 fail |
+| 容器配置生成 | predictor 主容器：`--gpus all`、`--shm-size=8g`、`--security-opt seccomp=unconfined`、`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；predictor 镜像由 `get_container_config` 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 选择；其余服务按各自 allinone_services 配置 |
 | benchmark 分发 | `benchmark_type == "ctr_bench"` → `generate_ctr_bench_script` |
 | `_cleanup_scheduler` | CTR 清理：遍历 `state["ctr_allinone_containers"]` 中所有容器依次停止删除 |
 | 结果处理 | `result_postprocess` / `acc_result_postprocess` → `ctr_bench_post_process` / `ctr_bench_acc_post_process` |
@@ -351,13 +352,16 @@ set -e                          # Python 异常退出时 shell 退出码非 0
 （`uint64 length + uint32 crc + data + uint32 crc`），跳过 CRC 校验。`iter_sequence_examples`
 对齐 `dataset.repeat(10).take(total_count)` 语义。
 
-### 7.3 后台编译 + 退出码文件轮询
+### 7.3 安装包下载幂等设计（替代容器内编译）
 
-**问题**：bazel 编译 30+ 分钟，`docker exec` 同步执行会因 PIPE 缓冲长时间无输出，看起来 hang 住。
+**问题**：原方案在容器内 bazel 编译 30+ 分钟，依赖 SSH 凭据/gitconfig/编译缓存，
+环境敏感且耗时不可控。
 
-**方案**：编译通过 `docker exec -d` 后台执行，输出重定向到 `/tmp/ctr_compile.log`，退出码
-写入 `/tmp/ctr_compile.exit_code`。`wait_ctr_compile` 每 30 秒检查退出码文件并打印日志尾部，
-超时后 `pkill -TERM -f compile.sh / bazel` 终止。
+**方案**：改为下载预编译发布包——`generate_ctr_download_command` 生成
+`wget -O /tmp/{base_name}_release.tgz {download_url} && tar xzf` 命令，解压到
+service_home（扁平结构，bin/ 直接在其下）。幂等设计：二进制已存在时跳过下载，
+避免重复拉取。`download_url` 为空时返回空字符串（镜像预置二进制的场景）。
+支持 http_proxy/https_proxy 代理设置（内网 OSS 场景）。
 
 ### 7.4 nohup 后台启动 + brpc_metrics 就绪检测
 
@@ -379,7 +383,7 @@ dict.conf 模型注册项加 `"update_interval": -1` 禁用热更新。所有模
 
 ### 7.6 SSH 凭据中转目录方案
 
-**问题**：bazel git fetch 和 git clone 9n_model_proto 都需要 SSH 凭据。直接挂载
+**问题**：benchmark 客户端 git clone 9n_model_proto 需要 SSH 凭据。直接挂载
 `~/.ssh → /root/.ssh` 会因宿主文件属主非 root 导致 OpenSSH 报 "Bad owner or permissions"。
 
 **方案**：挂载到中转目录 `/mnt/host-ssh:ro`，脚本内 `cp -a` 复制到 `/root/.ssh` 后
@@ -389,13 +393,12 @@ dict.conf 模型注册项加 `"update_interval": -1` 禁用热更新。所有模
 ### 7.7 allinone 多容器部署（predictor 主容器兼容方案）
 
 **问题**：CTR 生产架构由 predictor / proxy / featureserver / remoteps 多个服务组成，
-单容器无法模拟完整链路；但现有编译/SSH 挂载/模型挂载/GPU 推断逻辑均围绕单容器设计。
+单容器无法模拟完整链路；但现有 SSH 挂载/模型挂载/GPU 推断逻辑均围绕单容器设计。
 
-**方案**：predictor（compile=true）作为主容器，同时存入 `state["container_config"]` /
-`state["container_manager"]`，兼容现有编译流程和健康检查执行点。其余服务各建独立容器，
+**方案**：predictor 作为主容器，同时存入 `state["container_config"]` /
+`state["container_manager"]`，兼容现有健康检查执行点。其余服务各建独立容器，
 存入 `state["ctr_allinone_containers"]`。启动命令 `generate_ctr_serv_commands` 返回
-`list[dict]`，调度层按服务名映射到对应容器执行。环境变量通过 engine_config 继承给所有
-容器（bazel 相关变量对其余服务无影响）。清理阶段遍历所有容器。
+`list[dict]`，调度层按服务名映射到对应容器执行。清理阶段遍历所有容器。
 
 ### 7.8 分片展开在服务列表解析层统一完成
 
@@ -439,8 +442,8 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
 | 测试文件 | 覆盖范围 |
 | --- | --- |
 | `tests/test_ctr_bench.py` | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径、benchmark_target_service 端口切换 |
-| `tests/test_ctr_serv.py` | 编译命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测 |
-| `tests/test_task_scheduler.py` | CTR 容器配置、allinone 多容器创建、benchmark 分发、编译阶段集成 |
+| `tests/test_ctr_serv.py` | 下载命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测 |
+| `tests/test_task_scheduler.py` | CTR 容器配置（按 hardware_type 选镜像）、allinone 多容器创建、benchmark 分发、下载阶段集成 |
 | `tests/test_execution_workflow.py` | CTR 工作流端到端（含 allinone 分流） |
 | `tests/test_container_manager.py` | 容器创建、exec_in_container、路径映射 |
 

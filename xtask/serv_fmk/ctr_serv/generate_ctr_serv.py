@@ -16,10 +16,6 @@ import time
 
 import requests
 
-# 容器内编译状态文件路径（后台编译 + 轮询模式使用）
-CTR_COMPILE_LOG = "/tmp/ctr_compile.log"
-CTR_COMPILE_EXIT_CODE = "/tmp/ctr_compile.exit_code"
-
 # 支持的硬件类型
 CTR_HARDWARE_TYPES = ("gpu", "npu", "cpu")
 
@@ -61,6 +57,32 @@ def resolve_hardware_type(config, defaults=None):
         return "gpu" if gpu_mode else "cpu"
 
     return default_hw
+
+
+def resolve_ctr_image_name(config, defaults=None):
+    """按 hardware_type 从顶层配置解析硬件相关镜像名。
+
+    9n_predictor 是唯一依赖宿主机硬件（gpu/npu/cpu）的服务，其
+    image_name 在配置中留空，由本函数根据 hardware_type 从顶层
+    gpu_image_name / cpu_image_name / npu_image_name 选择。
+
+    Args:
+        config: 任务配置（task_config）或引擎配置
+        defaults: ctr_config.json 默认值字典
+
+    Returns:
+        str: 对应硬件类型的镜像名
+    """
+    defaults = defaults if defaults is not None else _load_ctr_config_defaults()
+    hardware_type = resolve_hardware_type(config, defaults)
+    image_key = f"{hardware_type}_image_name"
+    image_name = defaults.get(image_key) or ""
+    if not image_name:
+        raise ValueError(
+            f"ctr_config.json missing '{image_key}' for hardware_type "
+            f"'{hardware_type}'"
+        )
+    return image_name
 
 
 def _read_gflag_file(file_path):
@@ -173,7 +195,7 @@ def get_allinone_services(config, defaults=None):
     Returns:
         list[dict]: 启用的服务列表（分片已展开），每项含
         name/image_name/port/startup_command/ready_endpoint/
-        gpus/shm_size/compile/optional/shard_index/shard_count/base_name
+        gpus/shm_size/optional/shard_index/shard_count/base_name
 
     Raises:
         ValueError: 服务 name 或 port 重复
@@ -246,6 +268,15 @@ def get_allinone_services(config, defaults=None):
         raise ValueError(
             f"Duplicate service ports in allinone_services: {ports}"
         )
+
+    # 硬件相关服务（predictor）：image_name 留空时按 hardware_type
+    # 从顶层 gpu_image_name / cpu_image_name / npu_image_name 解析。
+    # 其余服务（proxy/featureserver/remoteps）镜像与硬件无关，直接使用
+    # 配置中的 image_name。
+    for svc in expanded:
+        if (not svc.get("image_name")
+                and svc.get("base_name", svc.get("name")) == "9n_predictor"):
+            svc["image_name"] = resolve_ctr_image_name(config, defaults)
 
     return expanded
 
@@ -372,8 +403,8 @@ def _get_service_home(config, svc, defaults=None):
 def generate_ctr_download_command(config, svc, defaults=None):
     """生成 CTR 服务发布包下载+解压命令。
 
-    下载 .tgz 发布包到服务 home 目录并解压，替代镜像预置二进制或
-    容器内编译。幂等设计：二进制已存在时跳过下载（类似编译跳过逻辑）。
+    下载 .tgz 发布包到服务 home 目录并解压，替代镜像预置二进制。
+    幂等设计：二进制已存在时跳过下载。
 
     发布包结构约定：解压后在 service_home 下生成 bin/、conf/、lib/ 等
     目录（扁平结构），二进制位于 {service_home}/{binary_rel_path}。
@@ -449,26 +480,24 @@ def _build_script_params(config):
         device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
     visible_devices = ",".join(str(d) for d in device_ids)
 
-    # ctr_home: 9n-predictor 仓库根目录（容器内路径），编译产物
-    # output/bin/9n_predictor_server 在其下。默认从 ctr_config.json 读取。
+    # ctr_home: 9n-predictor 发布包根目录（容器内路径），解压后
+    # bin/9n_predictor_server 在其下。默认从 ctr_config.json 读取。
     ctr_home = config.get(
         "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
     )
 
-    # predictor_bins_path: 编译模式为 "output"（bazel 产物目录），
-    # 下载模式为 ""（发布包解压到 ctr_home 下，bin/ 直接在其下）。
-    # 用户可通过 task YAML 的 predictor_bins_path 显式覆盖。
-    predictor_svc = _find_service_by_name(config, defaults, "9n_predictor")
-    predictor_download_url = (
-        _get_service_download_url(config, predictor_svc, defaults)
-        if predictor_svc else ""
-    )
+    # predictor_bins_path: 发布包解压到 ctr_home 下，bin/ 直接在其下，
+    # 默认为空串。用户可通过 task YAML 的 predictor_bins_path 显式覆盖。
     if "predictor_bins_path" in config:
         predictor_bins_path = config.get("predictor_bins_path")
-    elif predictor_download_url:
-        predictor_bins_path = ""
     else:
-        predictor_bins_path = defaults.get("predictor_bins_path", "output")
+        predictor_bins_path = defaults.get("predictor_bins_path", "")
+
+    # 完整二进制目录：predictor_bins_path 为空时直接用 ctr_home（无尾部斜杠）
+    if predictor_bins_path:
+        bin_path = "{}/{}".format(ctr_home, predictor_bins_path)
+    else:
+        bin_path = ctr_home
 
     return {
         "PORT": port,
@@ -483,32 +512,10 @@ def _build_script_params(config):
         # ENABLE_GE_INFER_ENGINE: NPU 推理引擎切换（npu=true，其余 false）
         "ENABLE_GE_INFER_ENGINE": "true" if hardware_type == "npu" else "false",
         "VISIBLE_DEVICES": visible_devices,
-        # 编译产物目录：{ctr_home}/output/ 下含 bin/9n_predictor_server
-        # 和 conf/（无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定）
-        # 下载模式为空：二进制在 {ctr_home}/bin/9n_predictor_server
+        # 发布包解压目录：二进制在 {bin_path}/bin/9n_predictor_server
         "PREDICTOR_BINS_PATH": predictor_bins_path,
+        "BIN_PATH": bin_path,
     }
-
-
-def _find_service_by_name(config, defaults, target_name):
-    """在 ctr_config.json 默认值或 task YAML 覆盖中查找指定服务定义。
-
-    Args:
-        config: 任务配置（task_config）
-        defaults: ctr_config.json 默认值字典
-        target_name: 目标服务名（如 "9n_predictor"）
-
-    Returns:
-        dict or None: 服务条目，未找到返回 None
-    """
-    services = defaults.get("allinone_services") or []
-    task_services = config.get("allinone_services")
-    if task_services:
-        services = task_services
-    for svc in services:
-        if svc.get("name") == target_name:
-            return dict(svc)
-    return None
 
 
 def _build_service_script_params(config, svc, defaults=None):
@@ -561,255 +568,6 @@ def _build_service_script_params(config, svc, defaults=None):
         )
 
     return params
-
-
-def generate_ctr_compile_command(config):
-    """生成 9n-predictor 容器内编译命令。
-
-    对齐 9n-predictor 开发机启动流程，在服务启动前执行：
-    1. 复制 SSH 凭据到 /root/.ssh（bazel git fetch 需要）
-    2. 复制 gitconfig 到 /root/.gitconfig（git 用户身份配置）
-    3. export GIT_SSH_COMMAND 绕过主机密钥验证（CI 环境标准做法，
-       解决 "Host key verification failed"）
-    4. git config --global --add safe.directory（解决容器内 git ownership 检查）
-    5. ./compile.sh -v {version} -g {gpu_flag} -n 0 -m {mode}
-
-    SSH 凭据由 scheduler 挂载到 /mnt/host-ssh:ro（对齐 9n-predictor
-    run.sh 的中转目录方案），不能直接挂到 /root/.ssh——宿主文件属主
-    不是 root，OpenSSH 会报 "Bad owner or permissions"。
-
-    编译产物已存在且 force_compile 未开启时自动跳过编译。
-
-    Args:
-        config: 任务配置（task_config），未声明的键回退 ctr_config.json
-
-    Returns:
-        编译命令字符串（可直接传入 exec_in_container）
-    """
-    defaults = _load_ctr_config_defaults()
-
-    hardware_type = resolve_hardware_type(config, defaults)
-    ctr_home = config.get(
-        "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
-    )
-    predictor_bins_path = config.get(
-        "predictor_bins_path",
-        defaults.get("predictor_bins_path", "output"),
-    )
-    compile_version = str(
-        config.get("compile_version", defaults.get("compile_version", "2.18"))
-    )
-    compile_mode = str(
-        config.get("compile_mode", defaults.get("compile_mode", "release"))
-    )
-    force_compile = bool(
-        config.get("force_compile", defaults.get("force_compile", False))
-    )
-
-    # 编译产物：{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server
-    # 无 gpu_bin/cpu_bin 子目录，GPU/CPU 由编译参数 -g 决定
-    bin_file = f"{ctr_home}/{predictor_bins_path}/bin/9n_predictor_server"
-    gpu_flag = 1 if hardware_type == "gpu" else 0
-
-    # SSH 凭据复制（对齐 9n-predictor run.sh 启动脚本）：
-    # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
-    # 复制到 /root/.ssh 并 chown/chmod 修正权限。
-    ssh_setup = (
-        "if [ -d /mnt/host-ssh ]; then "
-        "mkdir -p /root/.ssh && "
-        "cp -a /mnt/host-ssh/. /root/.ssh/ && "
-        "chown -R root:root /root/.ssh && "
-        "chmod 700 /root/.ssh && "
-        "find /root/.ssh -type d -exec chmod 700 {} + && "
-        "find /root/.ssh -type f -exec chmod 600 {} +; "
-        "fi"
-    )
-
-    # gitconfig 复制：/mnt/host-gitconfig 由 scheduler 从宿主机 ~/.gitconfig
-    # 挂载（:ro），复制到 /root/.gitconfig 后 safe.directory 可追加写入。
-    gitconfig_setup = (
-        "if [ -f /mnt/host-gitconfig ]; then "
-        "cp /mnt/host-gitconfig /root/.gitconfig; "
-        "fi"
-    )
-
-    # 绕过 SSH 主机密钥验证（CI 环境标准做法）：
-    # "Host key verification failed" 发生在 git 服务器的 host key 不在
-    # known_hosts 中。即使复制了宿主机 ~/.ssh，测试机的 known_hosts 可能
-    # 没有内部 git 服务器的条目。StrictHostKeyChecking=no 让 SSH 接受
-    # 任意主机密钥，UserKnownHostsFile=/dev/null 避免写入 known_hosts。
-    git_ssh_setup = (
-        "export GIT_SSH_COMMAND="
-        "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
-    )
-
-    # 注意：exec_in_container 会用 sh -c "..." 双引号包裹整条命令，
-    # 因此内部一律使用单引号，避免 $(pwd) 等被宿主机 shell 提前展开。
-    # safe.directory 直接使用 ctr_home 绝对路径，等价于 cd 后的 $(pwd)。
-    # ssh_setup / gitconfig_setup / git_ssh_setup 用 ; 分隔（各自独立，
-    # 互不依赖），cd/git config/compile.sh 用 && 链接（编译依赖前置步骤成功）。
-    compile_cmd = (
-        f"{ssh_setup}; {gitconfig_setup}; {git_ssh_setup}; "
-        f"cd {ctr_home} && "
-        f"git config --global --add safe.directory {ctr_home} && "
-        f"./compile.sh -v {compile_version} -g {gpu_flag} -n 0 -m {compile_mode}"
-    )
-
-    force_str = "true" if force_compile else "false"
-    return (
-        f"if [ -f '{bin_file}' ] && [ '{force_str}' != 'true' ]; then "
-        f"echo 'Predictor binary already exists at {bin_file}, skipping compilation.'; "
-        f"else {compile_cmd}; fi"
-    )
-
-
-def generate_ctr_compile_background_command(config):
-    """生成后台编译启动命令（配合 exec_in_container(detach=True) 使用）。
-
-    bazel 编译是长时间任务（30+ 分钟），同步 exec_in_container 会因
-    PIPE 缓冲导致长时间无输出（看起来 hang 住）。本命令将编译输出
-    重定向到容器内日志文件，由 docker exec -d 后台执行，调用方通过
-    wait_ctr_compile 轮询退出码文件获取进度和结果。
-
-    状态文件（容器内固定路径）：
-    - /tmp/ctr_compile.log       编译全量输出
-    - /tmp/ctr_compile.exit_code 编译退出码（完成后写入）
-
-    注意：\$? 需转义——exec_in_container 外层 sh -c "..." 双引号中，
-    宿主机 shell 不展开 \$，原样传递给容器内 sh。
-    """
-    compile_cmd = generate_ctr_compile_command(config)
-    return (
-        f"rm -f {CTR_COMPILE_EXIT_CODE}; "
-        f"{compile_cmd} > {CTR_COMPILE_LOG} 2>&1; "
-        f"echo \\$? > {CTR_COMPILE_EXIT_CODE}"
-    )
-
-
-def check_ctr_compile_status_command():
-    """生成编译状态检查命令。
-
-    Returns:
-        命令字符串；执行后 stdout 为退出码数字（已完成）或 "RUNNING"。
-    """
-    return f"cat {CTR_COMPILE_EXIT_CODE} 2>/dev/null || echo RUNNING"
-
-
-def get_ctr_compile_log_tail_command(lines=10):
-    """生成编译日志尾部读取命令。"""
-    return f"tail -n {int(lines)} {CTR_COMPILE_LOG} 2>/dev/null"
-
-
-def get_ctr_compile_kill_command():
-    """生成编译进程终止命令（超时时使用）。"""
-    return (
-        "pkill -TERM -f compile.sh 2>/dev/null; "
-        "pkill -TERM -f bazel 2>/dev/null; "
-        "echo killed"
-    )
-
-
-def wait_ctr_compile(container_manager, container_name, timeout=3600,
-                     poll_interval=30, log_tail_lines=10):
-    """轮询等待容器内后台编译完成，实时打印日志尾部。
-
-    解决 bazel 长时间编译无输出问题：编译通过 docker exec -d 后台执行，
-    本函数每隔 poll_interval 秒检查退出码文件并打印日志尾部，让用户
-    实时看到编译进度（bazel 的 "X actions running" 等）。
-
-    Args:
-        container_manager: ContainerManager 实例
-        container_name: 容器名
-        timeout: 总超时秒数（超时后终止编译进程）
-        poll_interval: 轮询间隔秒数
-        log_tail_lines: 每次打印的日志尾部行数
-
-    Returns:
-        CommandResult: success=True 表示编译成功；stdout 为日志尾部
-    """
-    from xtask.utils.container_manager import CommandResult
-
-    start_time = time.time()
-    check_cmd = check_ctr_compile_status_command()
-    log_cmd = get_ctr_compile_log_tail_command(log_tail_lines)
-
-    while True:
-        result = container_manager.exec_in_container(
-            container_name, check_cmd, timeout=30
-        )
-        if not result.success:
-            return CommandResult(
-                success=False, exit_code=-1, stdout="",
-                stderr=f"compile status check failed: "
-                       f"{result.stderr or result.stdout or 'unknown'}",
-                execution_time=time.time() - start_time,
-            )
-
-        status = (result.stdout or "").strip()
-        if status and status != "RUNNING":
-            # 编译已完成，解析退出码
-            try:
-                exit_code = int(status)
-            except ValueError:
-                exit_code = -1
-
-            log_result = container_manager.exec_in_container(
-                container_name, log_cmd, timeout=30
-            )
-            log_tail = (
-                (log_result.stdout or "").strip() if log_result.success else ""
-            )
-
-            elapsed = int(time.time() - start_time)
-            if exit_code == 0:
-                logging.info(
-                    "9n-predictor compilation succeeded in %ds.\n%s",
-                    elapsed, log_tail,
-                )
-            else:
-                logging.error(
-                    "9n-predictor compilation failed (exit code %s) "
-                    "after %ds.\n%s",
-                    exit_code, elapsed, log_tail,
-                )
-            return CommandResult(
-                success=(exit_code == 0),
-                exit_code=exit_code,
-                stdout=log_tail,
-                stderr="" if exit_code == 0
-                else f"compile exit code {exit_code}",
-                execution_time=time.time() - start_time,
-            )
-
-        # 仍在编译，打印进度日志
-        elapsed = int(time.time() - start_time)
-        log_result = container_manager.exec_in_container(
-            container_name, log_cmd, timeout=30
-        )
-        if log_result.success and (log_result.stdout or "").strip():
-            for line in log_result.stdout.strip().splitlines():
-                logging.info("[compile %ds/%ds] %s", elapsed, timeout, line)
-        else:
-            logging.info(
-                "[compile %ds/%ds] (waiting for output...)", elapsed, timeout
-            )
-
-        # 超时检查
-        if elapsed >= timeout:
-            logging.warning(
-                "Compilation timeout after %ds, terminating...", timeout
-            )
-            kill_result = container_manager.exec_in_container(
-                container_name, get_ctr_compile_kill_command(), timeout=30
-            )
-            logging.info("Kill result: %s", kill_result.stdout or "")
-            return CommandResult(
-                success=False, exit_code=-1, stdout="",
-                stderr=f"compile timeout after {timeout}s",
-                execution_time=time.time() - start_time,
-            )
-
-        time.sleep(poll_interval)
 
 
 def generate_ctr_script(
@@ -886,8 +644,7 @@ def generate_ctr_serv_commands(
     """生成 CTR allinone 各服务启动命令。
 
     CTR allinone 部署在同一宿主机上以独立容器运行多个服务：
-    - 9n_predictor: 容器内编译 + 模板脚本启动（compile=true），或
-      下载发布包（download_url 非空时优先于 compile）+ 模板脚本启动
+    - 9n_predictor: 下载发布包（download_url）+ predictor 模板脚本启动
     - 9n_proxy: 模板脚本启动（script_template，gflags heredoc + nohup），
       可选下载发布包（download_url）
     - 9n_featureserver / 9n_remoteps: 使用配置的 startup_command 或
@@ -895,7 +652,6 @@ def generate_ctr_serv_commands(
 
     发布包下载（download_url 非空）：
     - 生成 download_cmd 字段，由 scheduler 在服务启动前执行
-    - predictor 的 download_url 优先于 compile（互斥），跳过容器内编译
     - 各服务二进制路径由 CTR_SERVICE_BINARY_PATHS 映射
 
     扩展参数（gflags 覆盖）按服务隔离：
@@ -913,7 +669,6 @@ def generate_ctr_serv_commands(
             - name: 服务名
             - startup_cmd: 启动命令字符串
             - download_cmd: 发布包下载命令字符串（无下载 URL 时为空字符串）
-            - compile: 是否需要容器内编译
             - port: 服务端口
             - ready_endpoint: 就绪探测端点
             - image_name: 容器镜像名
@@ -940,10 +695,9 @@ def generate_ctr_serv_commands(
     for svc in services:
         name = svc.get("name", "")
         startup_command = svc.get("startup_command", "")
-        compile_needed = bool(svc.get("compile", False))
         script_template = svc.get("script_template", "")
 
-        if compile_needed and not startup_command:
+        if svc.get("base_name", name) == "9n_predictor" and not startup_command:
             # predictor 服务：使用 predictor 模板生成启动脚本
             start_serv_script, script_path = generate_ctr_script(
                 task_config, output_file_path,
@@ -981,7 +735,7 @@ def generate_ctr_serv_commands(
             startup_cmd = startup_command
         else:
             logging.error(
-                "Service %s has no startup_command, compile, or "
+                "Service %s has no startup_command or "
                 "script_template.", name
             )
             return []
@@ -995,7 +749,6 @@ def generate_ctr_serv_commands(
             "name": name,
             "startup_cmd": startup_cmd,
             "download_cmd": download_cmd,
-            "compile": compile_needed and not download_cmd,
             "port": int(svc.get("port", 9010)),
             "ready_endpoint": svc.get("ready_endpoint", "brpc_metrics"),
             "image_name": svc.get("image_name", ""),

@@ -691,7 +691,7 @@ class ContainerManager:
             abort_poll_interval: 中断轮询间隔（秒）
             detach: 后台执行（docker exec -d），立即返回；容器内进程脱离
                     exec 会话，不受 SIGHUP 影响。输出必须由命令自身重定向
-                    到容器内文件。适用于 bazel 等长时间编译任务。
+                    到容器内文件。适用于长时间运行的后台任务。
             
         Returns:
             CommandResult object
