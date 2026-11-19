@@ -1171,8 +1171,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         """回归测试：${PROXY_HOME} 等 shell 变量引用不被占位符替换误伤。
 
         旧 bug：str.replace 全局替换 {PROXY_HOME} 时把
-        PROXY_BIN="${PROXY_HOME}/bin/9n_proxy" 中的 {PROXY_HOME} 也替换了，
-        $ 残留导致 PROXY_BIN="$/custom/proxy/home/bin/9n_proxy"，
+        PROXY_BIN="${PROXY_HOME}/bin/9n_proxy_server" 中的 {PROXY_HOME} 也替换了，
+        $ 残留导致 PROXY_BIN="$/custom/proxy/home/bin/9n_proxy_server"，
         生产报错 ERROR: proxy binary not found。
         """
         task_config = {"hardware_type": "gpu", "port": 9010,
@@ -1195,7 +1195,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # 占位符替换：PROXY_HOME 赋值行被替换为实际路径
         self.assertIn('PROXY_HOME="/custom/proxy/home"', content)
         # shell 变量引用保留：${PROXY_HOME} 不被替换
-        self.assertIn('PROXY_BIN="${PROXY_HOME}/bin/9n_proxy"', content)
+        self.assertIn('PROXY_BIN="${PROXY_HOME}/bin/9n_proxy_server"', content)
         # bug 症状：$ 残留导致路径前缀 $/
         self.assertNotIn('$/custom', content)
         self.assertNotIn('$/workspace', content)
@@ -1978,7 +1978,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
             {}, svc,
             defaults=self._defaults(proxy_home="/workspace/9n_proxy"),
         )
-        self.assertIn("/workspace/9n_proxy/bin/9n_proxy", cmd)
+        self.assertIn("/workspace/9n_proxy/bin/9n_proxy_server", cmd)
         # featureserver
         svc = self._svc(
             name="9n_featureserver", base_name="9n_featureserver",
@@ -1991,7 +1991,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
             ),
         )
         self.assertIn(
-            "/workspace/9n_feature_server/bin/9n_feature_server", cmd
+            "/workspace/9n_feature_server/bin/onefs", cmd
         )
         # remoteps
         svc = self._svc(

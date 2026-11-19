@@ -342,8 +342,8 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
 # 发布包解压后为扁平结构：bin/ + conf/ + lib/ 在 service_home 下
 CTR_SERVICE_BINARY_PATHS = {
     "9n_predictor": "bin/9n_predictor_server",
-    "9n_proxy": "bin/9n_proxy",
-    "9n_featureserver": "bin/9n_feature_server",
+    "9n_proxy": "bin/9n_proxy_server",
+    "9n_featureserver": "bin/onefs",
     "9n_remoteps": "bin/9n_remoteps",
 }
 
@@ -450,7 +450,7 @@ def generate_ctr_download_command(config, svc, defaults=None):
     binary_name = binary_rel.rsplit("/", 1)[-1]
 
     # 扁平化处理：部分发布包解压后含顶层目录（如
-    # 9n_proxy_server_R2.3.7/bin/9n_proxy），需将嵌套目录内容上移到
+    # 9n_proxy_server_R2.3.7/bin/9n_proxy_server），需将嵌套目录内容上移到
     # service_home 使二进制路径符合预期 {service_home}/{binary_rel}。
     #
     # 重要：本命令通过 exec_in_container 的 sh -c "<cmd>" 执行

@@ -12,7 +12,7 @@ set -e
 
 # 二进制路径：proxy 镜像内安装路径，通过 PROXY_HOME 配置
 PROXY_HOME="{PROXY_HOME}"
-PROXY_BIN="${PROXY_HOME}/bin/9n_proxy"
+PROXY_BIN="${PROXY_HOME}/bin/9n_proxy_server"
 
 if [ ! -f "${PROXY_BIN}" ]; then
     echo "ERROR: proxy binary not found: ${PROXY_BIN}"

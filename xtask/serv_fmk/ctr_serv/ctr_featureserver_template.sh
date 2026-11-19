@@ -12,7 +12,7 @@ set -e
 
 # 二进制路径：featureserver 镜像内安装路径，通过 FEATURESERVER_HOME 配置
 FEATURESERVER_HOME="{FEATURESERVER_HOME}"
-FEATURESERVER_BIN="${FEATURESERVER_HOME}/bin/9n_feature_server"
+FEATURESERVER_BIN="${FEATURESERVER_HOME}/bin/onefs"
 
 if [ ! -f "${FEATURESERVER_BIN}" ]; then
     echo "ERROR: featureserver binary not found: ${FEATURESERVER_BIN}"
