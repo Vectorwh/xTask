@@ -449,6 +449,20 @@ def generate_benchmark_command(
             return task_config
         if not is_multi_host_deployment(task_config):
             return task_config
+        # CTR 多机：benchmark 目标由 CTR 自管的 get_ctr_benchmark_endpoint
+        # 解析（predictor/proxy 主机映射在 deployment.instances 中），
+        # 不走 xLLM 通用 master_host 链路。
+        bench_type = (task_config.get("benchmark") or {}).get("benchmark_type")
+        if bench_type == "ctr_bench":
+            from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+                get_ctr_benchmark_endpoint,
+            )
+
+            host, port = get_ctr_benchmark_endpoint(task_config)
+            bench_cfg = copy.deepcopy(task_config)
+            bench_cfg["host_addr"] = host
+            bench_cfg["port"] = int(port)
+            return bench_cfg
         from xtask.core.service_group import get_benchmark_endpoint, resolve_master_host
 
         endpoint = get_benchmark_endpoint(
