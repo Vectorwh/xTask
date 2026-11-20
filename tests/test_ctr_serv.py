@@ -994,6 +994,32 @@ class GetAllinoneServicesTests(unittest.TestCase):
         self.assertEqual(services[1]["name"], "9n_remoteps-0")
         self.assertEqual(services[2]["name"], "9n_remoteps-1")
 
+    def test_top_level_port_overrides_predictor_port(self):
+        """顶层 port 覆盖 predictor 服务条目端口（与 _build_script_params 一致）。"""
+        services = ctr.get_allinone_services(
+            {"port": 8010},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        predictor = next(s for s in services if s["name"] == "9n_predictor")
+        self.assertEqual(predictor["port"], 8010)
+        # 其他服务端口不受影响
+        proxy = next(s for s in services if s["name"] == "9n_proxy")
+        self.assertEqual(proxy["port"], 9011)
+
+    def test_top_level_port_override_applies_before_shard_expansion(self):
+        """顶层 port 覆盖在分片展开前生效，分片端口从覆盖后基址递增。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "optional": False,
+             "shard_count": 2, "startup_command": "pred"},
+        ]
+        services = ctr.get_allinone_services(
+            {"port": 8010},
+            defaults={"allinone_services": services_def,
+                      "gpu_image_name": "pred-gpu-img"},
+        )
+        ports = [s["port"] for s in services]
+        self.assertEqual(ports, [8010, 8011])
+
 
 class GetCtrBenchmarkEndpointTests(unittest.TestCase):
     """get_ctr_benchmark_endpoint 单元测试。"""
@@ -1027,6 +1053,13 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
             defaults=self.DEFAULTS,
         )
         self.assertEqual(port, 9010)
+
+    def test_top_level_port_override_reflected_in_endpoint(self):
+        """顶层 port 覆盖 predictor 端口后，benchmark 端点同步使用覆盖端口。"""
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"port": 8010}, defaults=self.DEFAULTS,
+        )
+        self.assertEqual(port, 8010)
 
     def test_host_0_0_0_0_normalized(self):
         host, port = ctr.get_ctr_benchmark_endpoint(
@@ -2699,6 +2732,56 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
                 )
         for entry in commands:
             self.assertEqual(entry["host"], "")
+
+    # ---- 多机端口唯一性按主机分组 ----
+
+    def test_port_overlap_allowed_across_hosts(self):
+        """多机部署时不同主机端口可重叠（如 predictor 与 remoteps 同用 8010）。"""
+        config = {
+            "hardware_type": "gpu",
+            "port": 8010,  # 覆盖 predictor 端口为 8010
+            "enable_remoteps": True,
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.2", "role": "proxy"},
+                {"host": "10.0.0.2", "role": "remoteps"},
+            ]},
+        }
+        defaults = {
+            "gpu_image_name": "pred-gpu-img",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_proxy", "port": 9110, "optional": False},
+                {"name": "9n_remoteps", "port": 8010, "optional": True,
+                 "enable_key": "enable_remoteps"},
+            ],
+        }
+        services = ctr.get_allinone_services(config, defaults=defaults)
+        # predictor(8010) 在 10.0.0.1，remoteps(8010) 在 10.0.0.2 → 合法
+        by_name = {s["name"]: s for s in services}
+        self.assertEqual(by_name["9n_predictor"]["port"], 8010)
+        self.assertEqual(by_name["9n_remoteps"]["port"], 8010)
+
+    def test_port_conflict_on_same_host_still_raises(self):
+        """同主机端口冲突仍然报错。"""
+        config = {
+            "hardware_type": "gpu",
+            "port": 9110,  # predictor 覆盖为 9110，与同主机 proxy 冲突
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.1", "role": "proxy"},
+            ]},
+        }
+        defaults = {
+            "gpu_image_name": "pred-gpu-img",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_proxy", "port": 9110, "optional": False},
+            ],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            ctr.get_allinone_services(config, defaults=defaults)
+        self.assertIn("Duplicate port 9110 on host 10.0.0.1", str(ctx.exception))
 
 
 if __name__ == "__main__":

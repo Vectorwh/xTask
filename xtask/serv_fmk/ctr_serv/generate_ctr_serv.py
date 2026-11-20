@@ -222,6 +222,15 @@ def get_allinone_services(config, defaults=None):
                 continue
         enabled.append(svc)
 
+    # 顶层 port 覆盖 predictor 服务条目端口（与 _build_script_params
+    # 优先级一致：task YAML port > predictor 服务条目 port），确保
+    # 容器端口映射、就绪探测、benchmark 目标地址与实际监听端口一致。
+    top_port = config.get("port")
+    if top_port:
+        for svc in enabled:
+            if svc.get("name") == "9n_predictor":
+                svc["port"] = int(top_port)
+
     # 分片展开：shard_count > 1 的服务按分片数生成多个条目
     expanded = []
     for svc in enabled:
@@ -260,17 +269,35 @@ def get_allinone_services(config, defaults=None):
                 shard["startup_command"] = expanded_cmd
             expanded.append(shard)
 
-    # 校验 name/port 唯一性（展开后）
+    # 校验 name 唯一性（展开后）
     names = [s.get("name", "") for s in expanded]
-    ports = [s.get("port") for s in expanded]
     if len(names) != len(set(names)):
         raise ValueError(
             f"Duplicate service names in allinone_services: {names}"
         )
-    if len(ports) != len(set(ports)):
-        raise ValueError(
-            f"Duplicate service ports in allinone_services: {ports}"
-        )
+
+    # 端口唯一性：多机部署按主机分组校验（不同主机端口可重叠），
+    # 单机部署统一校验。
+    service_hosts = resolve_ctr_service_hosts(config)
+    if service_hosts:
+        host_ports = {}
+        for s in expanded:
+            base = s.get("base_name", s.get("name", ""))
+            host_value = service_hosts.get(base, "")
+            host = host_value.split(",")[0] if host_value else "local"
+            port = s.get("port")
+            if port in host_ports.setdefault(host, []):
+                raise ValueError(
+                    f"Duplicate port {port} on host {host} "
+                    f"in allinone_services"
+                )
+            host_ports[host].append(port)
+    else:
+        ports = [s.get("port") for s in expanded]
+        if len(ports) != len(set(ports)):
+            raise ValueError(
+                f"Duplicate service ports in allinone_services: {ports}"
+            )
 
     # 所有 CTR 服务统一按 hardware_type 从顶层 gpu_image_name /
     # cpu_image_name / npu_image_name 选择镜像，不再按服务细分。

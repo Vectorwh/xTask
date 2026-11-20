@@ -9,6 +9,18 @@ device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [acc, perf]                # 选择跑精度、性能或两者
 serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
+enable_remoteps: true               # 启用可选服务 9n_remoteps（参数服务器，默认关闭）
+deployment:                         # 多机部署：predictor 独占 NPU 机器，其余服务部署到另一台
+  instances:
+    - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
+      role: predictor
+      device_ids: [0]               # 可见 NPU 设备
+    - host: 11.127.53.4             # CPU 机器：9n_proxy（流量代理）
+      role: proxy
+    - host: 11.127.53.4             # 9n_featureserver（特征服务）
+      role: featureserver
+    - host: 11.127.53.4             # 9n_remoteps（参数服务器）
+      role: remoteps
 benchmark:
   benchmark_type: ctr_bench         # 必须为 ctr_bench
   acc:                              # 精度：TFRecord 分数 diff 分桶校验
