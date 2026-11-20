@@ -422,7 +422,7 @@ CTR_SERVICE_BINARY_PATHS = {
     "9n_predictor": "bin/9n_predictor_server",
     "9n_proxy": "bin/9n_proxy_server",
     "9n_featureserver": "bin/onefs",
-    "9n_remoteps": "bin/9n_remoteps",
+    "9n_remoteps": "bin/9n_predictor_ps",
 }
 
 # 各服务的 home 目录配置键（ctr_config.json / task YAML 中）

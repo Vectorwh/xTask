@@ -14,7 +14,7 @@ set -e
 
 # 二进制路径：remoteps 镜像内安装路径，通过 REMOTEPS_HOME 配置
 REMOTEPS_HOME="{REMOTEPS_HOME}"
-REMOTEPS_BIN="${REMOTEPS_HOME}/bin/9n_remoteps"
+REMOTEPS_BIN="${REMOTEPS_HOME}/bin/9n_predictor_ps"
 
 if [ ! -f "${REMOTEPS_BIN}" ]; then
     echo "ERROR: remoteps binary not found: ${REMOTEPS_BIN}"

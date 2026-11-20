@@ -2237,7 +2237,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
             {}, svc,
             defaults=self._defaults(remoteps_home="/workspace/9n_remoteps"),
         )
-        self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
+        self.assertIn("/workspace/9n_remoteps/bin/9n_predictor_ps", cmd)
 
     def test_task_config_url_overrides_svc_download_url(self):
         """task YAML 的 {base_name}_download_url 优先于服务定义。"""
@@ -2281,7 +2281,7 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # tgz 文件名用 base_name
         self.assertIn("/tmp/9n_remoteps_release.tgz", cmd)
         # 二进制路径用 base_name 对应的 home 和 binary_rel
-        self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
+        self.assertIn("/workspace/9n_remoteps/bin/9n_predictor_ps", cmd)
 
     def test_svc_home_field_used_for_extract_dir(self):
         """allinone_services 条目 home 字段作为解压目录（新配置方式）。"""
