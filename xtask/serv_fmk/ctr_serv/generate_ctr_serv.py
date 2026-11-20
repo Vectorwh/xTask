@@ -372,20 +372,22 @@ CTR_SERVICE_HOME_KEYS = {
     "9n_remoteps": "remoteps_home",
 }
 
-# 各服务在 outputs 目录下的默认子目录名（发布包解压目录）。
+# 各服务在 outputs 目录下的默认子目录名（发布包解压目录 = 运行时目录）。
 # home 配置键值为空时，发布包解压到 {output_dir}/{default_dir} 下，
 # 避免解压到 /workspace 顶层污染 xTask 工作目录。
 #
-# 命名约定：home 目录与模板 RUNTIME_DIR 必须不同名，避免运行时
-# conf/logs/core 写入发布包目录（rm -rf ./conf 清理时误删发布包文件）。
-# predictor: home=9n-predictor（连字符）vs runtime=9n_predictor（下划线）
-# proxy:     home=9n-proxy（连字符）vs runtime=9n_proxy（下划线）
-# featureserver: home=9n_feature_server vs runtime=9n_featureserver
-# remoteps:  home=9n_remoteps vs runtime=9n_remoteps-{SHARD_INDEX}
+# 命名约定：home 目录与模板 RUNTIME_DIR 同名（统一下划线），
+# 发布包解压目录即运行时目录，启动脚本 cd 进入后 conf/logs 在其下生成。
+# 模板启动时 rm -rf ./conf 清理的是解压包自带 conf，随后脚本重新生成全部
+# conf 文件（heredoc），不影响运行。
+# predictor:     home=runtime=./9n_predictor
+# proxy:         home=runtime=./9n_proxy
+# featureserver: home=runtime=./9n_featureserver
+# remoteps:      home=./9n_remoteps, runtime=./9n_remoteps-{SHARD_INDEX}（分片隔离）
 CTR_SERVICE_DEFAULT_DIRS = {
-    "9n_predictor": "9n-predictor",
-    "9n_proxy": "9n-proxy",
-    "9n_featureserver": "9n_feature_server",
+    "9n_predictor": "9n_predictor",
+    "9n_proxy": "9n_proxy",
+    "9n_featureserver": "9n_featureserver",
     "9n_remoteps": "9n_remoteps",
 }
 
@@ -551,9 +553,7 @@ def _resolve_service_home(config, svc, defaults, output_file_path):
     if default_home:
         return default_home
     # 优先级 4：自动定位到 outputs 目录下
-    default_dir = CTR_SERVICE_DEFAULT_DIRS.get(
-        base_name, base_name.replace("_", "-")
-    )
+    default_dir = CTR_SERVICE_DEFAULT_DIRS.get(base_name, base_name)
     if not output_file_path:
         # 无输出目录时回退 /workspace/{dir}（不应发生，防御性处理）
         return f"/workspace/{default_dir}"

@@ -32,12 +32,14 @@ CTR allinone 部署以独立容器运行多个服务，默认在同一宿主机�
 **服务 home 路径解析优先级**（`_resolve_service_home`）：
 1. task YAML 顶层显式配置非空 → 直接使用（如 `ctr_home: /opt/9n-predictor`，向后兼容）
 2. allinone_services 条目的 `home` 字段非空 → 直接使用（与 `download_url` 同级配置）
-3. 均空 → 自动解析为 `{任务输出目录}/{服务默认目录}`（如 `{outputs}/9n-predictor`），
+3. 均空 → 自动解析为 `{任务输出目录}/{服务默认目录}`（如 `{outputs}/9n_predictor`），
    解压产物落在 outputs 目录中，便于多机场景统一管理
 
-默认目录映射：`9n_predictor→9n-predictor`、`9n_proxy→9n-proxy`、
-`9n_featureserver→9n_feature_server`、`9n_remoteps→9n_remoteps`。
-home 目录与模板 RUNTIME_DIR 不同名（连字符 vs 下划线），避免运行时文件写入发布包目录。
+默认目录映射（home 与 RUNTIME_DIR 同名，统一下划线）：
+`9n_predictor→9n_predictor`、`9n_proxy→9n_proxy`、
+`9n_featureserver→9n_featureserver`、`9n_remoteps→9n_remoteps`。
+发布包解压目录即运行时目录，启动脚本 cd 进入后 conf/logs 在其下生成
+（脚本 rm -rf ./conf 清理解压包自带 conf 后重新生成全部配置，不影响运行）。
 
 `predictor_bins_path` 配置在 9n_predictor 条目内，默认为空（bin/ 直接在 home 下），
 如发布包结构不同可显式指定子目录。
@@ -115,14 +117,14 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
 | `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
 | `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
-| `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认空（自动解析为 `{outputs}/9n-predictor`） |
+| `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认空（自动解析为 `{outputs}/9n_predictor`） |
 | `predictor_bins_path` | 否 | predictor 二进制相对 ctr_home 的子路径，默认空（bin/ 直接在 ctr_home 下）。配置在 allinone_services 的 9n_predictor 条目内，task YAML 顶层同名 key 向后兼容 |
 | `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
 | `benchmark_target_service` | 否 | benchmark 请求目标服务：`9n_predictor`（默认，直连）或 `9n_proxy`（经代理转发） |
 | `allinone_services` | 否 | 覆盖默认 allinone 服务列表（见 3.4） |
 | `deployment` | 否 | 多机部署配置，`deployment.instances` 指定服务-主机映射（见 3.5） |
 | `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认空（自动解析为 `{outputs}/9n_proxy`） |
-| `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认空（自动解析为 `{outputs}/9n_feature_server`） |
+| `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认空（自动解析为 `{outputs}/9n_featureserver`） |
 | `9n_proxy_extensiable_param` | 否 | proxy gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
 | `9n_featureserver_extensiable_param` | 否 | featureserver gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
 | `remoteps_home` | 否 | 容器内 remoteps 二进制根路径，默认空（自动解析为 `{outputs}/9n_remoteps`） |

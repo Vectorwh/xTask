@@ -342,7 +342,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
         """PREDICTOR_BIN 基于自动解析的输出目录（ctr_home 未配置时）。
 
         task YAML 与 ctr_config.json 均未配置 ctr_home 时，
-        自动解析为 {output_file_path}/9n-predictor，解压产物落在 outputs 目录。
+        自动解析为 {output_file_path}/9n_predictor，解压产物落在 outputs 目录。
         """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -356,8 +356,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 发布包布局：二进制在 {output_dir}/9n-predictor/bin/ 下
-            expected_home = tmp + "/9n-predictor"
+            # 发布包布局：二进制在 {output_dir}/9n_predictor/bin/ 下
+            expected_home = tmp + "/9n_predictor"
             self.assertIn(
                 f'PREDICTOR_BIN="{expected_home}/bin/9n_predictor_server"',
                 content,
@@ -499,7 +499,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             # 无独立 serving 目录，运行时文件在当前 outputs 目录
             self.assertNotIn("SERVING_DIR", content)
-            self.assertNotIn("9n-predictor/serving", content)
+            self.assertNotIn("9n_predictor/serving", content)
             # 二进制用绝对路径执行
             self.assertIn('"${PREDICTOR_BIN}" --flagfile=', content)
             self.assertNotIn("./bin/9n_predictor_server", content)
