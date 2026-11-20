@@ -175,8 +175,9 @@ def get_allinone_services(config, defaults=None):
     """解析 allinone 服务列表，过滤可选服务，展开分片。
 
     CTR allinone 部署在同一宿主机上以独立容器运行 9n_predictor、
-    9n_proxy、9n_featureserver、9n_remoteps 等服务。所有服务统一
-    使用按 hardware_type 选择的镜像，需分别配置端口和启动参数。
+    9n_proxy、9n_featureserver、9n_remoteps 等服务。单机部署时所有
+    服务统一使用按 hardware_type 选择的镜像；多机部署时无设备主机
+    （CPU 机器）上的服务使用 cpu_image_name。需分别配置端口和启动参数。
 
     optional=true 的服务（如 9n_remoteps）由 task YAML 通过 enable_key
     控制是否部署，缺省不部署。
@@ -195,7 +196,7 @@ def get_allinone_services(config, defaults=None):
     Returns:
         list[dict]: 启用的服务列表（分片已展开），每项含
         name/image_name/port/startup_command/ready_endpoint/
-        gpus/shm_size/optional/shard_index/shard_count/base_name
+        gpus/shm_size/optional/shard_index/shard_count/base_name/hw_type
 
     Raises:
         ValueError: 服务 name 或 port 重复
@@ -299,11 +300,44 @@ def get_allinone_services(config, defaults=None):
                 f"Duplicate service ports in allinone_services: {ports}"
             )
 
-    # 所有 CTR 服务统一按 hardware_type 从顶层 gpu_image_name /
-    # cpu_image_name / npu_image_name 选择镜像，不再按服务细分。
+    # 镜像选择：
+    # - 单机部署：所有服务统一按 hardware_type 从顶层 gpu_image_name /
+    #   cpu_image_name / npu_image_name 选择镜像。
+    # - 多机部署：有 NPU/GPU 设备的主机（instance 配置了 device_ids）上的
+    #   服务按 hardware_type 选择镜像；无设备的主机（CPU 机器）上的服务
+    #   使用 cpu_image_name，避免在 CPU 机器上拉取大型 NPU/GPU 镜像。
     # 服务级 image_name 非空时优先使用（向后兼容显式覆盖）。
+    multi_host = bool(service_hosts)
+    svc_with_devices = set()
+    if multi_host:
+        _deployment = config.get("deployment") or {}
+        for _inst in (_deployment.get("instances") or []):
+            if not isinstance(_inst, dict) or not _inst.get("device_ids"):
+                continue
+            _role = str(_inst.get("role", "")).strip().lower()
+            _base = CTR_INSTANCE_ROLE_MAP.get(_role, "")
+            if not _base and _role in CTR_SERVICE_HOME_KEYS:
+                _base = _role
+            if _base:
+                svc_with_devices.add(_base)
+
+    _task_hw_type = resolve_hardware_type(config, defaults)
     for svc in expanded:
+        _base = svc.get("base_name", svc.get("name", ""))
+        _on_cpu_host = multi_host and _base not in svc_with_devices
+        # 标记服务级硬件类型，供容器创建决定是否挂载 NPU 设备/卷
+        svc["hw_type"] = "cpu" if _on_cpu_host else _task_hw_type
         if not svc.get("image_name"):
+            if _on_cpu_host:
+                _cpu_image = defaults.get("cpu_image_name") or ""
+                if _cpu_image:
+                    svc["image_name"] = _cpu_image
+                    logging.info(
+                        "CTR allinone: service %s on CPU host, "
+                        "using cpu_image_name %s",
+                        svc.get("name"), _cpu_image,
+                    )
+                    continue
             svc["image_name"] = resolve_ctr_image_name(config, defaults)
 
     return expanded

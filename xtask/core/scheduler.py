@@ -310,11 +310,12 @@ class ContainerConfigBuilder:
         local_source, _remote_target = resolve_resource_sync_roots(task_config)
         apply_dependence_package_mount(volumes, local_source)
 
-        # GPU 容器（NVIDIA --gpus，如 CTR/cuda12.8）不挂载 Ascend NPU 设备。
-        # 这些 NPU 路径来自全局 DOCKER_CONFIG.volumes，对 GPU 容器无意义
+        # GPU 容器（NVIDIA --gpus，如 CTR/cuda12.8）和 CPU 容器
+        # （多机部署中 CPU 主机上的服务）不挂载 Ascend NPU 设备。
+        # 这些 NPU 路径来自全局 DOCKER_CONFIG.volumes，对 GPU/CPU 容器无意义
         # 且可能因宿主机无 NPU 环境而创建空目录（对齐 9n-predictor run.sh，
         # 其 docker run 无任何 NPU 挂载）。
-        if engine_config.get("gpus"):
+        if engine_config.get("gpus") or engine_config.get("hardware_type") == "cpu":
             _NPU_VOLUME_KEYS = {
                 "/usr/local/dcmi",
                 "/usr/local/bin/npu-smi",
@@ -388,20 +389,26 @@ class ContainerConfigBuilder:
             environment["NO_PROXY"] = environment["no_proxy"]
         
         # CTR 引擎：根据 hardware_type 推断 GPU 挂载
-        # gpu → --gpus all（NVIDIA）；npu/cpu → 不传 --gpus（保留 Ascend 设备挂载）
+        # gpu → --gpus all（NVIDIA）；npu → Ascend 设备挂载；cpu → 无设备挂载
         _gpus = task_config.get("gpus", engine_config.get("gpus")) or None
+        # hardware_type：通用字段，控制容器设备挂载策略
+        # （gpu→--gpus, npu→Ascend --device, cpu→无设备挂载）
+        _ctr_hw_type = engine_config.get("hardware_type", "")
         if engine_config.get("engine_type") == "ctr":
             from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
                 resolve_hardware_type,
             )
 
-            _hw_type = resolve_hardware_type(task_config)
-            if _hw_type != "gpu":
+            # CTR 引擎：服务级 hardware_type 优先，回退 task_config 解析
+            _ctr_hw_type = (
+                _ctr_hw_type or resolve_hardware_type(task_config)
+            )
+            if _ctr_hw_type != "gpu":
                 _gpus = None
                 logging.info(
                     "CTR engine: hardware_type=%s, GPU --gpus disabled "
-                    "(NPU/CPU mode keeps Ascend device mounts)",
-                    _hw_type,
+                    "(NPU mode keeps Ascend device mounts; CPU mode skips them)",
+                    _ctr_hw_type,
                 )
 
         # 构建容器配置
@@ -421,6 +428,7 @@ class ContainerConfigBuilder:
             ipc_mode=task_config.get("ipc_mode", engine_config.get("ipc_mode")),
             shm_size=task_config.get("shm_size", engine_config.get("shm_size")),
             gpus=_gpus,
+            hardware_type=_ctr_hw_type,
             security_opt=engine_config.get("security_opt"),
             privileged=engine_config.get("privileged", True),
             auto_remove=engine_config.get("auto_remove", False),
@@ -2037,9 +2045,12 @@ def _prepare_ctr_allinone_containers(context):
 
         # NPU 模式：不使用 --gpus（NVIDIA），清空后由 container_manager
         # else 分支挂载 NPU 设备（/dev/davinci_manager 等）。
-        # 服务级 gpus: "all" 仅对 GPU 机器生效。
+        # 多机部署：CPU 主机上的服务（svc.hw_type=cpu）不挂载 NPU 设备，
+        # 由 container_manager 按 hardware_type=cpu 跳过 --device 挂载。
         hw_type = task_config.get("hardware_type", "gpu")
-        if hw_type == "npu":
+        svc_hw_type = svc.get("hw_type") or hw_type
+        svc_engine_config["hardware_type"] = svc_hw_type
+        if svc_hw_type != "gpu":
             svc_engine_config["gpus"] = None
 
         # task_config 副本：移除 gpus/shm_size，让 engine_config 的服务级值生效

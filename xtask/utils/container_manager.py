@@ -41,6 +41,9 @@ class ContainerConfig:
     # NVIDIA GPU spec for `docker run --gpus`, e.g. "all" or "device=0,1".
     # When set, the container gets --gpus and skips Ascend NPU --device mounts.
     gpus: Optional[str] = None
+    # Hardware type for device mount strategy:
+    # "gpu" → --gpus (NVIDIA); "npu"/"" → Ascend --device mounts; "cpu" → none.
+    hardware_type: str = ""
     # Extra docker security options, e.g. ["seccomp=unconfined"].
     security_opt: Optional[List[str]] = None
     privileged: bool = True
@@ -459,8 +462,11 @@ class ContainerManager:
         # GPU device passthrough:
         # - NVIDIA GPU containers (gpus set, e.g. CTR/cuda12.8): --gpus all
         # - Ascend NPU containers (default): bind NPU management devices
+        # - CPU containers (hardware_type=cpu): no accelerator device mounts
         if config.gpus:
             cmd_parts.extend(["--gpus", config.gpus])
+        elif config.hardware_type == "cpu":
+            pass  # CPU 容器不挂载任何加速设备
         else:
             cmd_parts.extend(["--device ", "/dev/davinci_manager"])
             cmd_parts.extend(["--device ", "/dev/devmm_svm"])

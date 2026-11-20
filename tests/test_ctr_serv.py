@@ -2402,6 +2402,8 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
 
     MOCK_DEFAULTS = {
         "gpu_image_name": "pred-gpu-img",
+        "cpu_image_name": "pred-cpu-img",
+        "npu_image_name": "pred-npu-img",
         "allinone_services": [
             {"name": "9n_predictor", "port": 9010,
              "home": "/workspace/9n-predictor",
@@ -2782,6 +2784,101 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             ctr.get_allinone_services(config, defaults=defaults)
         self.assertIn("Duplicate port 9110 on host 10.0.0.1", str(ctx.exception))
+
+    # ---- 多机部署镜像选择（CPU 主机用 cpu_image_name）----
+
+    def _npu_multi_host_config(self):
+        """NPU 多机部署：predictor 在 NPU 机器，其余在 CPU 机器。"""
+        return {
+            "hardware_type": "npu",
+            "port": 8010,
+            "deployment": {
+                "instances": [
+                    {"host": "10.0.0.1", "role": "predictor",
+                     "device_ids": [0]},
+                    {"host": "10.0.0.2", "role": "proxy"},
+                    {"host": "10.0.0.2", "role": "featureserver"},
+                ],
+            },
+        }
+
+    def test_multi_host_cpu_services_use_cpu_image(self):
+        """多机部署：无 device_ids 主机上的服务使用 cpu_image_name。"""
+        services = ctr.get_allinone_services(
+            self._npu_multi_host_config(), defaults=self.MOCK_DEFAULTS,
+        )
+        by_name = {s["name"]: s for s in services}
+        # predictor 在有 device_ids 的主机 → npu 镜像
+        self.assertEqual(
+            by_name["9n_predictor"]["image_name"], "pred-npu-img",
+        )
+        # proxy/featureserver 在无 device_ids 的 CPU 主机 → cpu 镜像
+        self.assertEqual(
+            by_name["9n_proxy"]["image_name"], "pred-cpu-img",
+        )
+        self.assertEqual(
+            by_name["9n_featureserver"]["image_name"], "pred-cpu-img",
+        )
+
+    def test_multi_host_hw_type_field(self):
+        """多机部署：服务 hw_type 标记（cpu 主机=cpu，有设备主机=任务 hw_type）。"""
+        services = ctr.get_allinone_services(
+            self._npu_multi_host_config(), defaults=self.MOCK_DEFAULTS,
+        )
+        by_name = {s["name"]: s for s in services}
+        self.assertEqual(by_name["9n_predictor"]["hw_type"], "npu")
+        self.assertEqual(by_name["9n_proxy"]["hw_type"], "cpu")
+        self.assertEqual(by_name["9n_featureserver"]["hw_type"], "cpu")
+
+    def test_single_host_uses_hw_image_for_all(self):
+        """单机部署：所有服务统一使用 hardware_type 对应镜像。"""
+        config = {"hardware_type": "npu", "port": 8010}
+        services = ctr.get_allinone_services(
+            config, defaults=self.MOCK_DEFAULTS,
+        )
+        for svc in services:
+            self.assertEqual(svc["image_name"], "pred-npu-img")
+            self.assertEqual(svc["hw_type"], "npu")
+
+    def test_multi_host_service_level_image_override(self):
+        """服务级 image_name 非空时优先使用（向后兼容显式覆盖）。"""
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["allinone_services"] = [
+            {"name": "9n_predictor", "port": 9010, "optional": False,
+             "image_name": "custom-pred-img"},
+            {"name": "9n_proxy", "port": 9110, "optional": False},
+        ]
+        services = ctr.get_allinone_services(
+            self._npu_multi_host_config(), defaults=defaults,
+        )
+        by_name = {s["name"]: s for s in services}
+        # 显式覆盖的 image_name 不被 cpu_image_name 替换
+        self.assertEqual(by_name["9n_predictor"]["image_name"], "custom-pred-img")
+        # 未覆盖的仍按主机类型选择
+        self.assertEqual(by_name["9n_proxy"]["image_name"], "pred-cpu-img")
+
+    def test_multi_host_all_with_devices_use_hw_image(self):
+        """所有 instance 都有 device_ids 时，全部使用 hardware_type 镜像。"""
+        config = {
+            "hardware_type": "npu",
+            "port": 8010,
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor", "device_ids": [0]},
+                {"host": "10.0.0.2", "role": "proxy", "device_ids": [0]},
+            ]},
+        }
+        defaults = {
+            "npu_image_name": "pred-npu-img",
+            "cpu_image_name": "pred-cpu-img",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_proxy", "port": 9110, "optional": False},
+            ],
+        }
+        services = ctr.get_allinone_services(config, defaults=defaults)
+        for svc in services:
+            self.assertEqual(svc["image_name"], "pred-npu-img")
+            self.assertEqual(svc["hw_type"], "npu")
 
 
 if __name__ == "__main__":

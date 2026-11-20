@@ -10,7 +10,7 @@ from xtask.utils.container_manager import ContainerConfig, ContainerManager
 
 class ContainerManagerTests(unittest.TestCase):
     def _create_command(self, ipc_mode=None, shm_size=None, gpus=None,
-                        security_opt=None):
+                        security_opt=None, hardware_type=None):
         config = ContainerConfig(
             image_home="example/xllm",
             image_name="latest",
@@ -22,6 +22,7 @@ class ContainerManagerTests(unittest.TestCase):
             shm_size=shm_size,
             gpus=gpus,
             security_opt=security_opt,
+            hardware_type=hardware_type or "",
         )
         manager = ContainerManager(config)
         manager.image_exists = mock.Mock(return_value=True)
@@ -165,6 +166,15 @@ class ContainerManagerTests(unittest.TestCase):
 
         self.assertIn("--gpus device=0,1", command)
         self.assertNotIn("/dev/davinci_manager", command)
+
+    def test_cpu_hardware_type_skips_npu_devices(self):
+        """hardware_type=cpu 时不挂载任何加速设备（多机部署 CPU 主机服务）。"""
+        command = self._create_command(hardware_type="cpu")
+
+        self.assertNotIn("--gpus", command)
+        self.assertNotIn("/dev/davinci_manager", command)
+        self.assertNotIn("/dev/devmm_svm", command)
+        self.assertNotIn("/dev/hisi_hdc", command)
 
     def test_task_ipc_configuration_overrides_engine_defaults(self):
         with mock.patch(
@@ -338,6 +348,37 @@ class ContainerManagerTests(unittest.TestCase):
 
         for npu_key in npu_volumes:
             self.assertIn(npu_key, config.volumes)
+
+    def test_cpu_container_filters_npu_volumes(self):
+        """CPU 容器（hardware_type=cpu）不挂载 Ascend NPU 设备 volumes。
+
+        多机部署中 CPU 主机上的服务（proxy/featureserver/remoteps）
+        无 NPU 硬件，挂载 NPU 路径会创建空目录或失败。
+        """
+        npu_volumes = {
+            "/usr/local/dcmi": "/usr/local/dcmi",
+            "/usr/local/Ascend/driver": "/usr/local/Ascend/driver",
+        }
+        with mock.patch(
+            "xtask.core.scheduler.get_xtask_config_data",
+            return_value={
+                "DOCKER_CONFIG": {
+                    "volumes": dict(npu_volumes, **{"/data": "/data"})
+                }
+            },
+        ), mock.patch(
+            "xtask.utils.container_manager.os.path.exists", return_value=True,
+        ):
+            config = ContainerConfigBuilder.create_container_config(
+                {"hardware_type": "cpu", "network_mode": "host"},
+                {"case_name": "ctr-cpu", "model_path": "/mnt/models"},
+                "task.yaml",
+            )
+
+        for npu_key in npu_volumes:
+            self.assertNotIn(npu_key, config.volumes)
+        self.assertIn("/data", config.volumes)
+        self.assertEqual(config.hardware_type, "cpu")
 
     def test_ctr_engine_config_includes_term(self):
         """CTR 引擎环境变量包含 TERM=xterm（消除 gcc 警告）。"""
