@@ -131,6 +131,31 @@ class BuildScriptParamsTests(unittest.TestCase):
         params = ctr._build_script_params(config)
         self.assertEqual(params["PREDICTOR_BINS_PATH"], "custom_output")
 
+    def test_predictor_bins_path_from_svc_entry(self):
+        """predictor_bins_path 从 allinone_services 条目读取（新配置方式）。"""
+        config = {
+            "hardware_type": "gpu",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010,
+                 "predictor_bins_path": "gpu_bin"},
+            ],
+        }
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PREDICTOR_BINS_PATH"], "gpu_bin")
+        # BIN_PATH = ctr_home + predictor_bins_path
+        self.assertIn("/gpu_bin", params["BIN_PATH"])
+
+    def test_port_falls_back_to_predictor_svc_port(self):
+        """task YAML 未指定 port 时，从 predictor 服务条目 port 回退。"""
+        config = {
+            "hardware_type": "gpu",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9020},
+            ],
+        }
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PORT"], 9020)
+
     def test_cpu_mode(self):
         config = {"hardware_type": "cpu"}
         params = ctr._build_script_params(config)
@@ -314,18 +339,27 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("$CTR_EXTENSIABLE_GFLAGS", content)
 
     def test_bin_path_based_on_ctr_home(self):
-        """PREDICTOR_BIN 基于 ctr_home（predictor_bins_path 默认空串），非 model_path。"""
+        """PREDICTOR_BIN 基于自动解析的输出目录（ctr_home 未配置时）。
+
+        task YAML 与 ctr_config.json 均未配置 ctr_home 时，
+        自动解析为 {output_file_path}/9n-predictor，解压产物落在 outputs 目录。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
                 ctr, "_load_ctr_config_defaults", return_value={}
             ):
                 ctr.generate_ctr_script(self._task_config(), tmp)
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 发布包布局：二进制在 {ctr_home}/bin/ 下
+            # 发布包布局：二进制在 {output_dir}/9n-predictor/bin/ 下
+            expected_home = tmp + "/9n-predictor"
             self.assertIn(
-                'PREDICTOR_BIN="/workspace/9n-predictor/bin/9n_predictor_server"',
+                f'PREDICTOR_BIN="{expected_home}/bin/9n_predictor_server"',
                 content,
             )
             # 运行时文件在当前目录（outputs 任务目录）生成，无独立 serving 目录
@@ -364,6 +398,49 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             self.assertIn(
                 'PREDICTOR_BIN="/data/9n-predictor/bin/9n_predictor_server"',
+                content,
+            )
+
+    def test_bin_path_uses_home_from_allinone_services_entry(self):
+        """allinone_services 条目的 home 字段作为 predictor 发布包路径。"""
+        defaults = {
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010,
+                 "home": "/opt/9n-predictor"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                'PREDICTOR_BIN="/opt/9n-predictor/bin/9n_predictor_server"',
+                content,
+            )
+
+    def test_bin_path_task_config_ctr_home_overrides_svc_home(self):
+        """task YAML 顶层 ctr_home 优先于 allinone_services 条目 home。"""
+        defaults = {
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010,
+                 "home": "/defaults/9n-predictor"},
+            ],
+        }
+        config = self._task_config(ctr_home="/override/9n-predictor")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                'PREDICTOR_BIN="/override/9n-predictor/bin/9n_predictor_server"',
                 content,
             )
 
@@ -979,21 +1056,22 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
     """generate_ctr_serv_commands 单元测试（allinone 模式）。"""
 
     MOCK_DEFAULTS = {
-        "ctr_home": "/workspace/9n-predictor",
-        "predictor_bins_path": "",
-        "proxy_home": "/workspace/9n_proxy",
         "gpu_image_name": "pred-gpu-img",
         "cpu_image_name": "pred-cpu-img",
         "npu_image_name": "pred-npu-img",
         "allinone_services": [
             {"name": "9n_predictor", "port": 9010,
+             "home": "/workspace/9n-predictor",
+             "predictor_bins_path": "",
              "startup_command": "", "image_name": "",
              "gpus": "all", "shm_size": "8g", "optional": False},
             {"name": "9n_proxy", "port": 9110,
+             "home": "/workspace/9n_proxy",
              "script_template": "ctr_proxy_template.sh",
              "image_name": "",
              "gpus": "", "shm_size": "4g", "optional": False},
             {"name": "9n_featureserver", "port": 22690,
+             "home": "/workspace/9n_feature_server",
              "script_template": "ctr_featureserver_template.sh",
              "image_name": "",
              "gpus": "", "shm_size": "4g", "optional": False},
@@ -1039,7 +1117,12 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
         self.assertEqual(commands[2]["port"], 22690)
 
-    def test_instance_not_supported_returns_empty_list(self):
+    def test_instance_accepted_returns_commands_with_host(self):
+        """instance 参数不再被拒绝——CTR 多机由 allinone 路径自管。
+
+        传入 instance 时返回完整命令列表（含 host 字段），由 scheduler
+        按各服务的 host 在对应主机容器中执行。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 ctr, "_load_ctr_config_defaults",
@@ -1048,7 +1131,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 cmd = ctr.generate_ctr_serv_commands(
                     {}, {}, output_file_path=tmp, instance=0
                 )
-        self.assertEqual(cmd, [])
+        self.assertTrue(len(cmd) > 0)
+        for entry in cmd:
+            self.assertIn("host", entry)
+            self.assertEqual(entry["host"], "")  # 无 deployment.instances → 本地
 
     def test_missing_output_path_returns_empty_list(self):
         with mock.patch.object(
@@ -1760,6 +1846,41 @@ class BuildServiceScriptParamsTests(unittest.TestCase):
         )
         self.assertEqual(params["REMOTEPS_HOME"], "/custom/rps")
 
+    def test_proxy_home_from_svc_dict(self):
+        """allinone_services 条目的 home 字段直接生效（新配置方式）。"""
+        svc = {"name": "9n_proxy", "port": 9110, "base_name": "9n_proxy",
+               "home": "/opt/9n_proxy"}
+        params = ctr._build_service_script_params({}, svc, defaults={})
+        self.assertEqual(params["PROXY_HOME"], "/opt/9n_proxy")
+
+    def test_proxy_home_task_config_overrides_svc_home(self):
+        """task YAML 顶层 proxy_home 优先于服务条目 home 字段。"""
+        svc = {"name": "9n_proxy", "port": 9110, "base_name": "9n_proxy",
+               "home": "/defaults/9n_proxy"}
+        params = ctr._build_service_script_params(
+            {"proxy_home": "/custom/override"}, svc, defaults={},
+        )
+        self.assertEqual(params["PROXY_HOME"], "/custom/override")
+
+    def test_featureserver_home_from_svc_dict(self):
+        """featureserver 条目 home 字段直接生效。"""
+        svc = {"name": "9n_featureserver", "port": 22690,
+               "base_name": "9n_featureserver",
+               "home": "/opt/9n_feature_server"}
+        params = ctr._build_service_script_params({}, svc, defaults={})
+        self.assertEqual(
+            params["FEATURESERVER_HOME"], "/opt/9n_feature_server"
+        )
+
+    def test_remoteps_home_from_svc_dict(self):
+        """remoteps 条目 home 字段直接生效（分片条目共享同一 home）。"""
+        svc = {"name": "9n_remoteps-1", "port": 8011,
+               "base_name": "9n_remoteps",
+               "home": "/opt/9n_remoteps",
+               "shard_index": 1, "shard_count": 4}
+        params = ctr._build_service_script_params({}, svc, defaults={})
+        self.assertEqual(params["REMOTEPS_HOME"], "/opt/9n_remoteps")
+
     def test_unknown_service_only_has_port_and_shard(self):
         svc = {"name": "custom_svc", "port": 9999,
                "base_name": "custom_svc",
@@ -2048,6 +2169,33 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # 二进制路径用 base_name 对应的 home 和 binary_rel
         self.assertIn("/workspace/9n_remoteps/bin/9n_remoteps", cmd)
 
+    def test_svc_home_field_used_for_extract_dir(self):
+        """allinone_services 条目 home 字段作为解压目录（新配置方式）。"""
+        svc = self._svc(
+            download_url="http://oss.example.com/pred.tgz",
+            home="/opt/9n-predictor",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # 解压到 svc home 字段指定的目录
+        self.assertIn("cd /opt/9n-predictor", cmd)
+        self.assertIn(
+            "/opt/9n-predictor/bin/9n_predictor_server", cmd
+        )
+
+    def test_task_config_home_overrides_svc_home(self):
+        """task YAML 顶层 ctr_home 优先于服务条目 home 字段。"""
+        svc = self._svc(
+            download_url="http://oss.example.com/pred.tgz",
+            home="/svc/9n-predictor",
+        )
+        cmd = ctr.generate_ctr_download_command(
+            {"ctr_home": "/override/9n-predictor"}, svc,
+            defaults=self._defaults(),
+        )
+        self.assertIn("cd /override/9n-predictor", cmd)
+
     def test_flatten_cmd_present_for_nested_tarball(self):
         """下载命令包含扁平化逻辑（处理嵌套目录结构的发布包）。"""
         svc = self._svc(download_url="http://oss.example.com/proxy.tgz")
@@ -2128,6 +2276,348 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         )
         # flatten_cmd 以 if [ ! -f ... ] 开头，检查二进制不存在时才执行
         self.assertIn("if [ ! -f '/workspace/9n-predictor/bin/9n_predictor_server' ]", cmd)
+
+
+class CtrMultiHostDeploymentTests(unittest.TestCase):
+    """CTR 多机部署相关函数单元测试。
+
+    覆盖 resolve_ctr_service_hosts / get_ctr_service_host /
+    is_ctr_multi_host / get_ctr_benchmark_endpoint 多机分支 /
+    wait_ctr_serv_start 多机探测 / generate_ctr_serv_commands host 字段。
+    """
+
+    MOCK_DEFAULTS = {
+        "gpu_image_name": "pred-gpu-img",
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010,
+             "home": "/workspace/9n-predictor",
+             "startup_command": "", "image_name": "",
+             "gpus": "all", "shm_size": "8g", "optional": False},
+            {"name": "9n_proxy", "port": 9110,
+             "home": "/workspace/9n_proxy",
+             "script_template": "ctr_proxy_template.sh",
+             "image_name": "", "gpus": "", "shm_size": "4g",
+             "optional": False},
+            {"name": "9n_featureserver", "port": 22690,
+             "home": "/workspace/9n_feature_server",
+             "script_template": "ctr_featureserver_template.sh",
+             "image_name": "", "gpus": "", "shm_size": "4g",
+             "optional": False},
+        ],
+    }
+
+    def _multi_host_config(self):
+        """三机部署：predictor/proxy/featureserver 各在一台主机。"""
+        return {
+            "hardware_type": "gpu",
+            "port": 9010,
+            "deployment": {
+                "instances": [
+                    {"host": "10.0.0.1", "role": "predictor",
+                     "device_ids": [0, 1]},
+                    {"host": "10.0.0.2", "role": "proxy"},
+                    {"host": "10.0.0.3", "role": "featureserver"},
+                ],
+            },
+        }
+
+    # ---- resolve_ctr_service_hosts ----
+
+    def test_resolve_hosts_no_deployment_returns_empty(self):
+        """无 deployment.instances 时返回空 dict（单机本地部署）。"""
+        result = ctr.resolve_ctr_service_hosts({"port": 9010})
+        self.assertEqual(result, {})
+
+    def test_resolve_hosts_maps_roles_to_service_names(self):
+        """role（predictor/proxy/...）映射到 9n_predictor/9n_proxy/...。"""
+        result = ctr.resolve_ctr_service_hosts(self._multi_host_config())
+        self.assertEqual(result["9n_predictor"], "10.0.0.1")
+        self.assertEqual(result["9n_proxy"], "10.0.0.2")
+        self.assertEqual(result["9n_featureserver"], "10.0.0.3")
+
+    def test_resolve_hosts_accepts_full_service_name_as_role(self):
+        """role 也可直接写完整服务名（9n_predictor 等）。"""
+        config = {
+            "deployment": {"instances": [
+                {"host": "10.0.0.5", "role": "9n_remoteps"},
+            ]},
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result.get("9n_remoteps"), "10.0.0.5")
+
+    def test_resolve_hosts_accumulates_multi_instance_hosts(self):
+        """同一服务多实例（分布式分片）：值为逗号分隔主机列表。"""
+        config = {
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.2", "role": "predictor"},
+            ]},
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.1,10.0.0.2")
+
+    def test_resolve_hosts_deduplicates_same_host(self):
+        """同主机重复注册同一服务不产生重复条目。"""
+        config = {
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.1", "role": "predictor"},
+            ]},
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.1")
+
+    def test_resolve_hosts_ignores_invalid_entries(self):
+        """非 dict 条目、空 role、未知 role、空 host 均被忽略。"""
+        config = {
+            "deployment": {"instances": [
+                "not-a-dict",
+                {"host": "10.0.0.1", "role": ""},
+                {"host": "10.0.0.2", "role": "unknown_role"},
+                {"role": "predictor"},  # 无 host
+            ]},
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result, {})
+
+    # ---- get_ctr_service_host ----
+
+    def test_get_service_host_returns_first_for_multi_instance(self):
+        """多实例服务返回首个主机地址。"""
+        config = {
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.2", "role": "predictor"},
+            ]},
+        }
+        svc = {"base_name": "9n_predictor", "name": "9n_predictor"}
+        self.assertEqual(ctr.get_ctr_service_host(config, svc), "10.0.0.1")
+
+    def test_get_service_host_empty_for_single_host_deploy(self):
+        """单机部署（无 instances）返回空字符串表示本地。"""
+        svc = {"base_name": "9n_predictor", "name": "9n_predictor"}
+        self.assertEqual(ctr.get_ctr_service_host({"port": 9010}, svc), "")
+
+    # ---- is_ctr_multi_host ----
+
+    def test_is_multi_host_true_for_distinct_hosts(self):
+        """服务分布在不同主机 → True。"""
+        self.assertTrue(ctr.is_ctr_multi_host(self._multi_host_config()))
+
+    def test_is_multi_host_false_for_single_host(self):
+        """所有服务在同一主机 → False。"""
+        config = {
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.1", "role": "proxy"},
+            ]},
+        }
+        self.assertFalse(ctr.is_ctr_multi_host(config))
+
+    def test_is_multi_host_false_without_deployment(self):
+        """无 deployment.instances → False。"""
+        self.assertFalse(ctr.is_ctr_multi_host({"port": 9010}))
+
+    # ---- get_ctr_benchmark_endpoint 多机 ----
+
+    def test_benchmark_endpoint_uses_target_service_host(self):
+        """多机时 benchmark 目标地址为目标服务所在主机。"""
+        config = self._multi_host_config()
+        config["benchmark_target_service"] = "9n_proxy"
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "10.0.0.2")
+        self.assertEqual(port, 9110)
+
+    def test_benchmark_endpoint_predictor_on_remote_host(self):
+        """默认目标 predictor 在远端时，host 为 predictor 主机。"""
+        config = self._multi_host_config()
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "10.0.0.1")
+        self.assertEqual(port, 9010)
+
+    def test_benchmark_endpoint_shard_name_resolves_base(self):
+        """分片名（9n_predictor-0）取 base_name 查主机映射。"""
+        config = {
+            "hardware_type": "gpu",
+            "benchmark_target_service": "9n_predictor-0",
+            "deployment": {"instances": [
+                {"host": "10.0.0.9", "role": "predictor"},
+            ]},
+        }
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        # 9n_predictor-0 不在 services 中，回退 9n_predictor 端口
+        # 但 host 从 base_name 映射解析
+        self.assertEqual(host, "10.0.0.9")
+        self.assertEqual(port, 9010)
+
+    def test_benchmark_endpoint_single_host_falls_back(self):
+        """单机部署回退 host_addr/127.0.0.1。"""
+        config = {"hardware_type": "gpu", "port": 9010,
+                  "host_addr": "192.168.1.100"}
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "192.168.1.100")
+
+    # ---- wait_ctr_serv_start 多机 ----
+
+    def test_wait_start_probes_each_service_on_its_host(self):
+        """多机时每个服务探测自身主机地址，而非统一 host_addr。"""
+        config = self._multi_host_config()
+        config["serving_ready_timeout"] = 1
+        config["ready_check_interval"] = 1
+
+        probed = []
+
+        def fake_check(host, port, endpoint="brpc_metrics", timeout=5):
+            probed.append((host, port))
+            return True  # 立即就绪
+
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ), mock.patch.object(
+            ctr, "check_ctr_serv_ready", side_effect=fake_check,
+        ):
+            result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
+
+        self.assertTrue(result)
+        # 3 个服务各探测一次，host 为各自主机
+        self.assertEqual(len(probed), 3)
+        self.assertEqual(probed[0], ("10.0.0.1", 9010))   # predictor
+        self.assertEqual(probed[1], ("10.0.0.2", 9110))   # proxy
+        self.assertEqual(probed[2], ("10.0.0.3", 22690))  # featureserver
+
+    def test_wait_start_single_host_uses_default_host(self):
+        """单机部署探测 default_host（host_addr 或 127.0.0.1）。"""
+        config = {"hardware_type": "gpu", "port": 9010,
+                  "host_addr": "0.0.0.0",
+                  "serving_ready_timeout": 1, "ready_check_interval": 1}
+
+        probed = []
+
+        def fake_check(host, port, endpoint="brpc_metrics", timeout=5):
+            probed.append((host, port))
+            return True
+
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ), mock.patch.object(
+            ctr, "check_ctr_serv_ready", side_effect=fake_check,
+        ):
+            result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
+
+        self.assertTrue(result)
+        # 0.0.0.0 → 127.0.0.1
+        for host, _ in probed:
+            self.assertEqual(host, "127.0.0.1")
+
+    def test_wait_start_returns_false_when_service_not_ready(self):
+        """服务在超时内未就绪 → 返回 False。"""
+        config = self._multi_host_config()
+        config["serving_ready_timeout"] = 1
+        config["ready_check_interval"] = 1
+
+        # mock time.sleep 避免真实等待；mock time.time 快速推进超时
+        fake_now = [0.0]
+
+        def fake_time():
+            fake_now[0] += 2.0  # 每次调用推进 2 秒，立即超过 1 秒超时
+            return fake_now[0]
+
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ), mock.patch.object(
+            ctr, "check_ctr_serv_ready", return_value=False,
+        ), mock.patch.object(
+            ctr.time, "time", side_effect=fake_time,
+        ), mock.patch.object(
+            ctr.time, "sleep",
+        ):
+            result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
+
+        self.assertFalse(result)
+
+    # ---- generate_ctr_serv_commands host 字段 ----
+
+    def test_commands_host_field_populated_for_multi_host(self):
+        """多机部署时每个命令条目 host 为对应服务主机。"""
+        config = self._multi_host_config()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager, "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    config, {}, output_file_path=tmp
+                )
+        self.assertEqual(len(commands), 3)
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor"]["host"], "10.0.0.1")
+        self.assertEqual(by_name["9n_proxy"]["host"], "10.0.0.2")
+        self.assertEqual(by_name["9n_featureserver"]["host"], "10.0.0.3")
+
+    def test_commands_host_field_multi_instance_takes_first(self):
+        """多实例服务 host 取首个主机。"""
+        config = {
+            "hardware_type": "gpu",
+            "port": 9010,
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor"},
+                {"host": "10.0.0.2", "role": "predictor"},
+                {"host": "10.0.0.3", "role": "proxy"},
+            ]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager, "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    config, {}, output_file_path=tmp
+                )
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor"]["host"], "10.0.0.1")
+        self.assertEqual(by_name["9n_proxy"]["host"], "10.0.0.3")
+
+    def test_commands_host_field_empty_for_single_host(self):
+        """单机部署 host 为空字符串（scheduler 在本地执行）。"""
+        config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager, "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    config, {}, output_file_path=tmp
+                )
+        for entry in commands:
+            self.assertEqual(entry["host"], "")
 
 
 if __name__ == "__main__":

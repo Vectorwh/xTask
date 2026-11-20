@@ -288,6 +288,9 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
     CTR allinone 部署支持将 benchmark 请求发到 9n_proxy（经代理转发）
     或直连 9n_predictor，由 benchmark_target_service 配置控制。
 
+    多机部署时，目标服务可能在远端主机上——通过 deployment.instances
+    的服务-主机映射解析目标主机地址；单机部署回退 host_addr/127.0.0.1。
+
     若目标服务被分片展开（name 变为 ``{base}-{idx}``），回退到首个
     分片 ``{target}-0`` 的端口。
 
@@ -304,9 +307,23 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
         or defaults.get("benchmark_target_service", "9n_predictor")
     )
 
-    host = config.get("host_addr", "127.0.0.1")
-    if host in ("0.0.0.0", None, ""):
-        host = "127.0.0.1"
+    # 多机部署：目标服务的主机地址
+    service_hosts = resolve_ctr_service_hosts(config)
+    # target 可能是分片名（9n_predictor-0），取 base_name 查映射
+    target_base = target.rsplit("-", 1)[0] if "-" in target else target
+    remote_host = ""
+    for base_key in (target, target_base):
+        host_value = service_hosts.get(base_key, "")
+        if host_value:
+            remote_host = host_value.split(",")[0]
+            break
+
+    if remote_host:
+        host = remote_host
+    else:
+        host = config.get("host_addr", "127.0.0.1")
+        if host in ("0.0.0.0", None, ""):
+            host = "127.0.0.1"
 
     services = get_allinone_services(config, defaults)
 
@@ -355,6 +372,114 @@ CTR_SERVICE_HOME_KEYS = {
     "9n_remoteps": "remoteps_home",
 }
 
+# 各服务在 outputs 目录下的默认子目录名。
+# home 配置键值为空时，发布包解压到 {output_dir}/{default_dir} 下，
+# 避免解压到 /workspace 顶层污染 xTask 工作目录。
+CTR_SERVICE_DEFAULT_DIRS = {
+    "9n_predictor": "9n-predictor",
+    "9n_proxy": "9n_proxy",
+    "9n_featureserver": "9n_feature_server",
+    "9n_remoteps": "9n_remoteps",
+}
+
+# deployment.instances 中 role 到 CTR 服务 base_name 的映射。
+# 用户在 YAML 中写 role: predictor / proxy / featureserver / remoteps，
+# 映射到 allinone_services 中的 9n_predictor / 9n_proxy 等服务名。
+CTR_INSTANCE_ROLE_MAP = {
+    "predictor": "9n_predictor",
+    "proxy": "9n_proxy",
+    "featureserver": "9n_featureserver",
+    "remoteps": "9n_remoteps",
+}
+
+
+def resolve_ctr_service_hosts(task_config):
+    """从 deployment.instances 解析 CTR 服务到主机的映射。
+
+    CTR 多机部署通过 deployment.instances 指定每个服务运行的主机：
+    ::
+
+        deployment:
+          instances:
+            - host: 10.0.0.1
+              role: predictor
+              device_ids: [0, 1]
+            - host: 10.0.0.2
+              role: proxy
+            - host: 10.0.0.3
+              role: featureserver
+
+    role 值（predictor/proxy/featureserver/remoteps）通过
+    CTR_INSTANCE_ROLE_MAP 映射到 allinone_services 中的服务 base_name。
+
+    同一主机可承载多个服务（多条 instance 同 host 不同 role）；
+    同一服务也可多实例（多条 instance 同 role 不同 host，如分布式
+    predictor 分片），此时映射值为逗号分隔的多主机列表。
+
+    Args:
+        task_config: 任务配置（task_config）
+
+    Returns:
+        dict: {service_base_name: host}；无 deployment.instances 时返回空 dict。
+        多实例服务值为 "host1,host2" 逗号分隔。
+    """
+    deployment = task_config.get("deployment") or {}
+    instances = deployment.get("instances") or []
+    result = {}
+    for inst in instances:
+        if not isinstance(inst, dict):
+            continue
+        role = str(inst.get("role", "")).strip().lower()
+        base_name = CTR_INSTANCE_ROLE_MAP.get(role, "")
+        if not base_name:
+            # 允许直接写 9n_predictor 等完整服务名作为 role
+            base_name = role if role in CTR_SERVICE_HOME_KEYS else ""
+        if not base_name:
+            continue
+        host = str(inst.get("host", "")).strip()
+        if not host:
+            continue
+        if base_name in result:
+            # 同一服务多实例（分布式分片）：累积主机列表
+            existing = result[base_name]
+            if host not in existing.split(","):
+                result[base_name] = f"{existing},{host}"
+        else:
+            result[base_name] = host
+    return result
+
+
+def get_ctr_service_host(task_config, svc, defaults=None):
+    """解析单个服务运行的主机地址。
+
+    Args:
+        task_config: 任务配置
+        svc: 服务条目 dict（含 base_name）
+        defaults: ctr_config.json 默认值（未使用，保持接口一致）
+
+    Returns:
+        str: 主机地址；单机部署（无 deployment.instances）返回空字符串
+        表示本地。多实例服务返回首个主机。
+    """
+    base_name = svc.get("base_name", svc.get("name", ""))
+    hosts = resolve_ctr_service_hosts(task_config)
+    host_value = hosts.get(base_name, "")
+    # 多实例取首个（启动命令按服务名展开，分片由 shard_count 处理）
+    return host_value.split(",")[0] if host_value else ""
+
+
+def is_ctr_multi_host(task_config):
+    """判断 CTR 是否为多机部署（服务分布在不同主机上）。
+
+    Returns:
+        bool: deployment.instances 中存在至少 2 个不同主机时为 True。
+    """
+    hosts = resolve_ctr_service_hosts(task_config)
+    unique_hosts = set()
+    for value in hosts.values():
+        unique_hosts.update(value.split(","))
+    return len(unique_hosts) > 1
+
 
 def _get_service_download_url(config, svc, defaults=None):
     """解析服务的发布包下载 URL。
@@ -382,26 +507,77 @@ def _get_service_download_url(config, svc, defaults=None):
     return str(svc.get("download_url", "") or "").strip()
 
 
-def _get_service_home(config, svc, defaults=None):
+def _resolve_service_home(config, svc, defaults, output_file_path):
+    """解析服务 home 目录，空值时自动定位到 outputs 目录下。
+
+    解析优先级：
+    1. task YAML 顶层显式配置（ctr_home / proxy_home 等）非空 → 直接使用（显式覆盖，向后兼容）
+    2. allinone_services 条目的 home 字段非空 → 直接使用（与 download_url 同级配置）
+    3. ctr_config.json 顶层默认值非空 → 直接使用（向后兼容）
+    4. 均为空 → {容器映射后的 output_dir}/{CTR_SERVICE_DEFAULT_DIRS[base_name]}
+
+    home 与 download_url 同为服务条目属性（从哪下载 → 解压到哪），
+    配置在 allinone_services 条目内；顶层 key 保留向后兼容，且优先级更高
+    （task YAML 顶层显式配置 > 服务条目 home > defaults 顶层 > 自动解析）。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict（含 name/base_name/home 等）
+        defaults: ctr_config.json 默认值字典
+        output_file_path: 任务输出目录（宿主机路径）
+
+    Returns:
+        str: 服务 home 目录路径（容器内路径）
+    """
+    base_name = svc.get("base_name", svc.get("name", ""))
+    home_key = CTR_SERVICE_HOME_KEYS.get(base_name, f"{base_name}_home")
+    # 优先级 1：task YAML 顶层显式配置（显式覆盖，向后兼容）
+    explicit = str(config.get(home_key, "") or "").strip()
+    if explicit:
+        return explicit
+    # 优先级 2：服务条目 home 字段（allinone_services 内，与 download_url 同级）
+    svc_home = str(svc.get("home", "") or "").strip()
+    if svc_home:
+        return svc_home
+    # 优先级 3：ctr_config.json 顶层默认值（向后兼容）
+    default_home = str(defaults.get(home_key, "") or "").strip()
+    if default_home:
+        return default_home
+    # 优先级 4：自动定位到 outputs 目录下
+    default_dir = CTR_SERVICE_DEFAULT_DIRS.get(
+        base_name, base_name.replace("_", "-")
+    )
+    if not output_file_path:
+        # 无输出目录时回退 /workspace/{dir}（不应发生，防御性处理）
+        return f"/workspace/{default_dir}"
+    from xtask.utils.container_manager import path_mapping_in_container
+
+    container_output = path_mapping_in_container(str(output_file_path))
+    return f"{container_output}/{default_dir}"
+
+
+def _get_service_home(config, svc, defaults=None, output_file_path=None):
     """解析服务的 home 目录路径。
 
     Args:
         config: 任务配置（task_config）
         svc: 服务条目 dict
         defaults: ctr_config.json 默认值字典
+        output_file_path: 任务输出目录（宿主机路径），用于自动解析
 
     Returns:
         str: 服务 home 目录绝对路径（容器内）
     """
     if defaults is None:
         defaults = _load_ctr_config_defaults()
-    base_name = svc.get("base_name", svc.get("name", ""))
-    home_key = CTR_SERVICE_HOME_KEYS.get(base_name, f"{base_name}_home")
-    default_home = defaults.get(home_key, f"/workspace/{base_name}")
-    return config.get(home_key, default_home)
+    return _resolve_service_home(
+        config, svc, defaults, output_file_path
+    )
 
 
-def generate_ctr_download_command(config, svc, defaults=None):
+def generate_ctr_download_command(
+    config, svc, defaults=None, output_file_path=None
+):
     """生成 CTR 服务发布包下载+解压命令。
 
     下载 .tgz 发布包到服务 home 目录并解压，替代镜像预置二进制。
@@ -414,6 +590,8 @@ def generate_ctr_download_command(config, svc, defaults=None):
         config: 任务配置（task_config）
         svc: 服务条目 dict（含 name/base_name 等）
         defaults: ctr_config.json 默认值字典
+        output_file_path: 任务输出目录（宿主机路径），home 为空时
+            发布包自动解压到 {output_dir}/{service_dir} 下
 
     Returns:
         str: 下载命令字符串；download_url 为空时返回空字符串
@@ -426,7 +604,9 @@ def generate_ctr_download_command(config, svc, defaults=None):
         return ""
 
     base_name = svc.get("base_name", svc.get("name", ""))
-    service_home = _get_service_home(config, svc, defaults)
+    service_home = _get_service_home(
+        config, svc, defaults, output_file_path=output_file_path
+    )
     binary_rel = CTR_SERVICE_BINARY_PATHS.get(base_name, f"bin/{base_name}")
     binary_path = f"{service_home}/{binary_rel}"
 
@@ -506,16 +686,11 @@ def generate_ctr_download_command(config, svc, defaults=None):
     )
 
 
-def _build_script_params(config):
+def _build_script_params(config, output_file_path=None):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
 
     hardware_type = resolve_hardware_type(config, defaults)
-    port = int(
-        config.get("port")
-        or defaults.get("default_port", 9010)
-        or 9010
-    )
     model_path = config.get("model_path", "")
     served_model_name = config.get("served_model_name", "")
 
@@ -524,18 +699,41 @@ def _build_script_params(config):
         device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
     visible_devices = ",".join(str(d) for d in device_ids)
 
+    # predictor 服务条目：home/predictor_bins_path/port 均从条目内读取，
+    # task YAML 顶层同名 key 保留向后兼容（优先级更高）。
+    raw_services = (
+        config.get("allinone_services")
+        or defaults.get("allinone_services")
+        or []
+    )
+    predictor_svc = next(
+        (s for s in raw_services if s.get("name") == "9n_predictor"),
+        {"name": "9n_predictor"},
+    )
+
+    # port: task YAML port > predictor 服务条目 port > 9010
+    port = int(
+        config.get("port")
+        or predictor_svc.get("port", 9010)
+        or 9010
+    )
+
     # ctr_home: 9n-predictor 发布包根目录（容器内路径），解压后
-    # bin/9n_predictor_server 在其下。默认从 ctr_config.json 读取。
-    ctr_home = config.get(
-        "ctr_home", defaults.get("ctr_home", "/workspace/9n-predictor")
+    # bin/9n_predictor_server 在其下。home 字段配置在 allinone_services
+    # 条目内（与 download_url 同级），顶层 ctr_home 保留向后兼容。
+    ctr_home = _resolve_service_home(
+        config, predictor_svc, defaults, output_file_path
     )
 
     # predictor_bins_path: 发布包解压到 ctr_home 下，bin/ 直接在其下，
-    # 默认为空串。用户可通过 task YAML 的 predictor_bins_path 显式覆盖。
+    # 默认为空串。配置在 predictor 服务条目内，task YAML 顶层同名 key
+    # 保留向后兼容。
     if "predictor_bins_path" in config:
         predictor_bins_path = config.get("predictor_bins_path")
     else:
-        predictor_bins_path = defaults.get("predictor_bins_path", "")
+        predictor_bins_path = predictor_svc.get(
+            "predictor_bins_path", ""
+        )
 
     # 完整二进制目录：predictor_bins_path 为空时直接用 ctr_home（无尾部斜杠）
     if predictor_bins_path:
@@ -562,7 +760,9 @@ def _build_script_params(config):
     }
 
 
-def _build_service_script_params(config, svc, defaults=None):
+def _build_service_script_params(
+    config, svc, defaults=None, output_file_path=None
+):
     """构建非 predictor 服务的模板替换参数（按服务 base_name 分发）。
 
     predictor 使用 _build_script_params（含 MODEL_PATH/HARDWARE_TYPE 等），
@@ -576,6 +776,8 @@ def _build_service_script_params(config, svc, defaults=None):
         config: 任务配置（task_config）
         svc: 单个服务条目（allinone_services 展开后的 dict）
         defaults: ctr_config.json 默认值字典
+        output_file_path: 任务输出目录（宿主机路径），home 为空时
+            自动定位到 outputs 目录下
 
     Returns:
         dict: 模板占位符参数
@@ -592,8 +794,8 @@ def _build_service_script_params(config, svc, defaults=None):
     }
 
     if base_name == "9n_proxy":
-        params["PROXY_HOME"] = config.get(
-            "proxy_home", defaults.get("proxy_home", "/workspace/9n_proxy")
+        params["PROXY_HOME"] = _resolve_service_home(
+            config, svc, defaults, output_file_path
         )
         # MODEL_ID: routing.json/timeout.json 中模型路由的目标模型名，
         # 与 predictor 的 dict.conf 模型 ID 保持一致
@@ -601,14 +803,12 @@ def _build_service_script_params(config, svc, defaults=None):
             "served_model_name", config.get("model_id", "")
         )
     elif base_name == "9n_featureserver":
-        params["FEATURESERVER_HOME"] = config.get(
-            "featureserver_home",
-            defaults.get("featureserver_home", "/workspace/9n_feature_server"),
+        params["FEATURESERVER_HOME"] = _resolve_service_home(
+            config, svc, defaults, output_file_path
         )
     elif base_name == "9n_remoteps":
-        params["REMOTEPS_HOME"] = config.get(
-            "remoteps_home",
-            defaults.get("remoteps_home", "/workspace/9n_remoteps"),
+        params["REMOTEPS_HOME"] = _resolve_service_home(
+            config, svc, defaults, output_file_path
         )
 
     return params
@@ -636,7 +836,7 @@ def generate_ctr_script(
     from xtask.utils.container_manager import path_mapping_in_container
 
     if params is None:
-        params = _build_script_params(config)
+        params = _build_script_params(config, output_file_path)
     if extensiable_param is None:
         extensiable_param = config.get("serving_extensiable_param", {}) or {}
 
@@ -726,12 +926,6 @@ def generate_ctr_serv_commands(
     scheduler 在 _prepare_ctr_allinone_containers 中直接从 svc dict
     读取并构建容器配置，不经过本函数返回值透传。
     """
-    if instance is not None:
-        logging.error(
-            "CTR multi-host (deployment.instances) is not supported yet."
-        )
-        return []
-
     if not output_file_path:
         logging.error("output_file_path is required for ctr serv commands.")
         return []
@@ -742,9 +936,15 @@ def generate_ctr_serv_commands(
         logging.error("No CTR allinone services configured.")
         return []
 
+    # 多机部署：从 deployment.instances 解析服务-主机映射。
+    # instance 参数由 xLLM 多机路径传入，CTR 不使用（返回所有服务命令，
+    # 由 scheduler 按服务名在对应主机容器中执行）。
+    service_hosts = resolve_ctr_service_hosts(task_config)
+
     commands = []
     for svc in services:
         name = svc.get("name", "")
+        base_name = svc.get("base_name", name)
         startup_command = svc.get("startup_command", "")
         script_template = svc.get("script_template", "")
 
@@ -763,11 +963,12 @@ def generate_ctr_serv_commands(
         elif script_template:
             # 模板服务（如 proxy）：使用指定模板生成启动脚本
             # 扩展参数按服务隔离：{base_name}_extensiable_param
-            base_name = svc.get("base_name", name)
             ext_param_key = f"{base_name}_extensiable_param"
             extensiable_param = task_config.get(ext_param_key) or {}
 
-            params = _build_service_script_params(task_config, svc)
+            params = _build_service_script_params(
+                task_config, svc, output_file_path=output_file_path
+            )
             start_serv_script, script_path = generate_ctr_script(
                 task_config, output_file_path,
                 output_file=f"start_ctr_{name}.sh",
@@ -793,8 +994,14 @@ def generate_ctr_serv_commands(
 
         # 发布包下载命令（download_url 为空时返回空字符串，不下载）
         download_cmd = generate_ctr_download_command(
-            task_config, svc, defaults
+            task_config, svc, defaults, output_file_path=output_file_path
         )
+
+        # 多机部署：服务所在主机（空字符串表示本地）
+        svc_host = ""
+        if service_hosts:
+            host_value = service_hosts.get(base_name, "")
+            svc_host = host_value.split(",")[0] if host_value else ""
 
         commands.append({
             "name": name,
@@ -803,6 +1010,7 @@ def generate_ctr_serv_commands(
             "port": int(svc.get("port", 9010)),
             "ready_endpoint": svc.get("ready_endpoint", "brpc_metrics"),
             "image_name": svc.get("image_name", ""),
+            "host": svc_host,
         })
 
     return commands
@@ -861,9 +1069,11 @@ def wait_ctr_serv_start(
         logging.error("No CTR allinone services to wait for.")
         return False
 
-    host = task_config.get("host_addr", "0.0.0.0")
-    if host == "0.0.0.0":
-        host = "127.0.0.1"
+    # 多机部署：每个服务可能在不同主机上，按服务解析探测地址
+    service_hosts = resolve_ctr_service_hosts(task_config)
+    default_host = task_config.get("host_addr", "0.0.0.0")
+    if default_host == "0.0.0.0":
+        default_host = "127.0.0.1"
     ready_timeout = int(
         task_config.get("serving_ready_timeout")
         or task_config.get("serving_timeout")
@@ -874,10 +1084,17 @@ def wait_ctr_serv_start(
     # 依次等待每个服务就绪
     for svc in services:
         name = svc.get("name", "")
+        svc_base = svc.get("base_name", name)
         port = int(svc.get("port", 9010))
         endpoint = svc.get("ready_endpoint", "brpc_metrics")
 
-        logging.info("Waiting for CTR service %s on port %s...", name, port)
+        # 多机：从服务-主机映射解析探测地址
+        host_value = service_hosts.get(svc_base, "")
+        host = host_value.split(",")[0] if host_value else default_host
+
+        logging.info(
+            "Waiting for CTR service %s on %s:%s...", name, host, port,
+        )
 
         # 快速预检：服务可能已经就绪
         if check_ctr_serv_ready(host, port, endpoint):

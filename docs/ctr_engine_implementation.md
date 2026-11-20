@@ -10,10 +10,11 @@
 CTR 引擎对齐 9n-predictor `docker/openeuler24.03-cuda12.8-torch2.10` 镜像构建逻辑和
 run.sh 启动流程，在 xTask 中实现端到端的"下载安装包 → 启动 → 基准测试 → 结果处理"能力。
 
-CTR 采用 **allinone 多容器部署**：同一宿主机上以独立容器分别运行 9n_predictor、
-9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务。**所有服务统一使用
-同一种镜像**：按启动机器 `hardware_type` 从顶层 `gpu_image_name`/`cpu_image_name`/
-`npu_image_name` 选择，predictor 作为主容器兼容 SSH 挂载/GPU/NPU 推断逻辑；
+CTR 采用 **allinone 多容器部署**：默认在同一宿主机上以独立容器分别运行 9n_predictor、
+9n_proxy、9n_featureserver、9n_remoteps（可选，支持分片）等服务；通过
+`deployment.instances` 可将服务分布到多台主机（模拟生产 PS+VM 多机架构，见 7.10）。
+**所有服务统一使用同一种镜像**：按启动机器 `hardware_type` 从顶层 `gpu_image_name`/
+`cpu_image_name`/`npu_image_name` 选择，predictor 作为主容器兼容 SSH 挂载/GPU/NPU 推断逻辑；
 服务级 `image_name` 非空时优先使用（显式覆盖）。
 
 与 xLLM 等引擎的关键差异：
@@ -27,7 +28,7 @@ CTR 采用 **allinone 多容器部署**：同一宿主机上以独立容器分�
 | 依赖准备 | download_xllm.sh | 安装包下载（wget + tar 解压，仅 predictor 依赖宿主机硬件） |
 | 就绪检测 | HTTP /health | HTTP /brpc_metrics 返回 200（逐服务轮询） |
 | 基准测试 | AISBench / EvalScope | ctr_bench（gRPC + TFRecord 分数 diff） |
-| 多机 | 支持 | 仅单机（allinone 同宿主机） |
+| 多机 | 支持 | 支持（deployment.instances 服务-主机映射，自管多机不走 ranktable/HCCL） |
 
 **自包含设计**：CTR 基准测试不挂载、不 clone ctr-regression-test 仓库。9n_model_proto
 通过容器内 git clone 获取；aipaas PredictResult / TF SequenceExample proto 内联到
@@ -69,20 +70,24 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 │ scheduler.run_scheduler                                          │
 │                                                                  │
 │  1. 解析 allinone 服务列表（可选过滤 + 分片展开）                 │
-│  2. 为每服务创建独立容器（predictor 为主容器）                    │
-│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / NPU（主容器）                 │
+│  2. 解析 deployment.instances 服务-主机映射（多机时）             │
+│     └─ sync_workspace_to_hosts：workspace 同步到远端主机          │
+│  3. 为每服务创建独立容器（predictor 为主容器）                    │
+│     ├─ 9n_predictor: SSH 凭据挂载 / GPU / NPU（主容器）           │
 │     ├─ 9n_proxy / 9n_featureserver: 统一镜像 + 端口               │
-│     └─ 9n_remoteps-{0..N-1}: 分片容器，端口递增                   │
-│  3. 发布包下载（download_url 非空的服务，wget + tar 解压）        │
-│  4. 依次在各服务容器中执行启动命令                                │
+│     ├─ 9n_remoteps-{0..N-1}: 分片容器，端口递增                   │
+│     └─ 多机时: 每服务在自身主机上创建容器（远端 HostExecutor）    │
+│  4. 发布包下载（download_url 非空的服务，wget + tar 解压）        │
+│     └─ 多机时: 在各服务自身主机的容器内执行                       │
+│  5. 依次在各服务容器中执行启动命令                                │
 │     ├─ predictor: start_ctr_9n_predictor.sh（模板生成）           │
 │     ├─ proxy: start_ctr_9n_proxy.sh（模板生成）                    │
 │     ├─ featureserver: start_ctr_9n_featureserver.sh（模板生成）     │
 │     ├─ remoteps-{0..N-1}: start_ctr_9n_remoteps-{idx}.sh（模板生成）│
 │     └─ 其余服务: 配置的 startup_command                           │
-│  5. 逐服务轮询 /brpc_metrics 就绪                                │
-│  6. 健康检查（benchmark 目标服务 brpc_metrics 探测）              │
-│  7. 执行 run_ctr_test.sh                                         │
+│  6. 逐服务轮询 /brpc_metrics 就绪（多机时各服务探测自身主机）     │
+│  7. 健康检查（benchmark 目标服务容器内 curl 127.0.0.1）           │
+│  8. 执行 run_ctr_test.sh                                         │
 │     ├─ SSH 凭据设置                                              │
 │     ├─ pip 依赖兜底（grpcio/protobuf/grpcio-tools）              │
 │     ├─ git clone 9n_model_proto                                  │
@@ -90,7 +95,7 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 │     └─ python3 ctr_bench_test.py                                 │
 │        ├─ acc: TFRecord → SequenceExample → gRPC → score diff    │
 │        └─ perf: 计时请求 → QPS / 延迟                             │
-│  8. 结果后处理（ctr_bench_postprocess.py）                       │
+│  9. 结果后处理（ctr_bench_postprocess.py）                       │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -103,15 +108,19 @@ tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
 | 函数 | 职责 |
 | --- | --- |
 | `get_allinone_services` | 解析 allinone 服务列表：可选服务过滤（enable_key）→ 分片展开（shard_count > 1 时生成 `{base}-{idx}` 条目，端口递增，startup_command 占位符替换）→ name/port 唯一性校验 |
-| `get_ctr_benchmark_endpoint` | 按 `benchmark_target_service` 返回 (host, port)：精确匹配 → 分片回退（`{target}-0`）→ 回退 9n_predictor |
-| `generate_ctr_download_command` | 生成发布包下载命令：`wget` .tgz → `tar xzf` 解压到 service_home；二进制已存在时跳过下载（幂等）；支持 http_proxy/https_proxy 代理设置；download_url 为空时返回空字符串 |
+| `get_ctr_benchmark_endpoint` | 按 `benchmark_target_service` 返回 (host, port)：多机时从 `resolve_ctr_service_hosts` 解析目标服务主机地址（支持分片名 `{target}-0` 回退 base_name 查映射）；单机回退 host_addr/127.0.0.1；精确匹配 → 分片回退（`{target}-0`）→ 回退 9n_predictor |
+| `resolve_ctr_service_hosts` | 从 `deployment.instances` 解析服务-主机映射：role（predictor/proxy/featureserver/remoteps）经 `CTR_INSTANCE_ROLE_MAP` 映射到服务 base_name；同服务多实例值为逗号分隔主机列表；同主机去重；无 instances 时返回空 dict |
+| `get_ctr_service_host` | 解析单个服务运行的主机地址（多实例取首个；单机返回空串表示本地） |
+| `is_ctr_multi_host` | 判断是否多机部署（deployment.instances 中至少 2 个不同主机） |
+| `generate_ctr_download_command` | 生成发布包下载命令：`wget` .tgz → `tar xzf` 解压到 service_home（接受 `output_file_path` 用于自动解析 home）；二进制已存在时跳过下载（幂等）；支持 http_proxy/https_proxy 代理设置；download_url 为空时返回空字符串 |
+| `_resolve_service_home` | 服务 home 路径解析：① task YAML 顶层显式配置（ctr_home/proxy_home 等）非空 → 直接使用（向后兼容）；② allinone_services 条目 `home` 字段非空 → 直接使用（与 download_url 同级）；③ ctr_config.json 顶层默认值非空 → 直接使用（向后兼容）；④ 均空 → 自动解析为 `{path_mapping_in_container(output_file_path)}/{CTR_SERVICE_DEFAULT_DIRS[base_name]}`，解压产物落在 outputs 目录 |
 | `resolve_ctr_image_name` | 按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析镜像名（所有 CTR allinone 服务统一使用；服务级 image_name 非空时优先） |
 | `generate_ctr_script` | 生成服务启动脚本（泛化版）：接受 `template_name`（默认 `ctr_predictor_template.sh`）、`params`（占位符字典）、`extensiable_param`（gflags 扩展参数）；占位符替换 + sed 注入扩展参数 + 写文件 chmod 755 |
-| `_build_script_params` | 构建 predictor 模板参数：PORT/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/BIN_PATH（ctr_home + predictor_bins_path 拼接，predictor_bins_path 默认空串时 BIN_PATH 即 ctr_home）/PREDICTOR_BINS_PATH |
-| `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认 `/workspace/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认 `/workspace/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认 `/workspace/9n_remoteps`） |
-| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`9n_predictor`（无 startup_command 时）走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/download_cmd/port/ready_endpoint/image_name；gpus/shm_size 由 scheduler 直接从 svc dict 读取，不在本函数返回 |
+| `_build_script_params` | 构建 predictor 模板参数：PORT（task YAML port > predictor 条目 port > 9010）/MODEL_PATH/MODEL_ID/CTR_HOME/HARDWARE_TYPE/GPU_MODEL_GFLAG/ENABLE_GE_INFER_ENGINE/VISIBLE_DEVICES/BIN_PATH（home + predictor_bins_path 拼接，predictor_bins_path 从 predictor 条目读取，默认空串时 BIN_PATH 即 home）/PREDICTOR_BINS_PATH |
+| `_build_service_script_params` | 构建非 predictor 服务模板参数（按 base_name 分发）：所有服务含 PORT + SHARD_INDEX/SHARD_COUNT（从 svc 的 shard_index/shard_count 读取，供模板分片 gflags 使用）；9n_proxy 额外含 PROXY_HOME（`proxy_home`，默认空 → 自动解析为 `{outputs}/9n_proxy`）；9n_featureserver 额外含 FEATURESERVER_HOME（`featureserver_home`，默认空 → 自动解析为 `{outputs}/9n_feature_server`）；9n_remoteps 额外含 REMOTEPS_HOME（`remoteps_home`，默认空 → 自动解析为 `{outputs}/9n_remoteps`） |
+| `generate_ctr_serv_commands` | 返回 `list[dict]`：遍历 allinone 服务，按启动方式优先级分发——`9n_predictor`（无 startup_command 时）走 predictor 模板、`script_template` 走指定模板（扩展参数从 `{base_name}_extensiable_param` 读取）、`startup_command` 直接使用；每项含 name/startup_cmd/download_cmd/port/ready_endpoint/image_name/host（多机时为服务所在主机，单机为空串）；gpus/shm_size 由 scheduler 直接从 svc dict 读取，不在本函数返回 |
 | `check_ctr_serv_ready` | HTTP GET `/brpc_metrics`，返回 200 视为就绪 |
-| `wait_ctr_serv_start` | 遍历所有启用服务，依次轮询各自端口的就绪探测端点，全部就绪才返回 True |
+| `wait_ctr_serv_start` | 遍历所有启用服务，依次轮询各自端口的就绪探测端点；多机时每服务从 `resolve_ctr_service_hosts` 解析自身主机地址探测（而非统一 host_addr），全部就绪才返回 True |
 | `update_gflag_file` / `update_dict_conf` | gflags 参数更新 / dict.conf 写入 + md5 校验文件（供单元测试和扩展使用） |
 
 **分片展开规则**（`get_allinone_services` 内部）：
@@ -198,24 +207,29 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 9n_remoteps 启动脚本模板，结构对齐 proxy/featureserver 模板，额外支持分片参数：
 
 1. **二进制检查**：验证 `{REMOTEPS_HOME}/bin/9n_remoteps` 存在
-2. **清理旧运行时目录**：`./logs`、`./jsf`、`./conf`
+2. **运行时目录隔离**：进入 `./9n_remoteps-{SHARD_INDEX}`（带分片索引，确保多分片
+   部署时各分片 gflags 隔离——各分片 ps_id 不同，不能共用同一 gflags 文件），
+   清理旧 `./logs`、`./jsf`、`./conf`
 3. **生成 conf/9n_remoteps.gflags**（heredoc）：对齐生产 ps-fundscale-unified 典型配置——
    - glog：`-log_dir=./logs`
    - 分片参数（核心）：`-ps_id={SHARD_INDEX}`、`-ps_count={SHARD_COUNT}`
      - `shard_count=1` 时：`ps_id=0, ps_count=1`（单分片即完整 PS）
      - `shard_count=N` 时：每分片 `ps_id=idx, ps_count=N`
-   - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=jdos_ps-fundscale-unified`
+   - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=xtask-ctr-test-remoteps`
    - `-platform=pred-gp-g36281m115486-ht-test`（测试场景加 `-test` 后缀）
    - compass 监控：`-compass_writer=true`、`-compass_file_suffix=ps_compass`
    - version manager：`-version_manager_conf_path=./conf/version_manager.conf`
-   - jimdb：`-jimdb_space_id=15181`、`-jimdb_token=...`、`-jimdb_cfs_url=cfs.jim.jd.local`
-   - `--business_domain=pred-fundscale-unified@pro@1786198555`（redis key 前缀）
+   - jimdb：`-jimdb_space_id=0`、`-jimdb_token=placeholder`、`-jimdb_cfs_url=127.0.0.1`
+     （占位值；启用 remoteps 时需通过 `9n_remoteps_extensiable_param` 注入真实测试集群凭据）
+   - `--business_domain=pred-fundscale-unified@test@0`（测试占位值，redis key 前缀；
+     需与 predictor 的 business_domain 保持一致）
    - `--ps_multi_model=true`、`--ps_unique_key=true`、`--ps_timeout_ms=20`
 4. **生成 conf/jsf-consumer.xml**：JSF 日志和注册中心配置（对齐其他模板）
 5. **生成 conf/version_manager.conf 占位**：空 JSON `{}`，内容由 DUCC 或镜像预置
 6. **扩展参数注入**：`9n_remoteps_extensiable_param` 通过 sed 原地更新或追加
-7. **后台启动**：`nohup` 启动二进制（`--flagfile`），PID 写入 `./logs/9n_remoteps.pid`，
-   sleep 2 后检查进程是否立即退出
+7. **后台启动**：`nohup` 启动二进制（`--flagfile` 指向生成的 gflags），PID 写入
+   `./logs/9n_remoteps.pid`，sleep 2 后检查进程是否立即退出；已在 RUNTIME_DIR 中，
+   不再 cd REMOTEPS_HOME（否则二进制会读发布包预置 conf 而非生成的 conf）
 
 模板占位符：`{PORT}`、`{REMOTEPS_HOME}`、`{SHARD_INDEX}`、`{SHARD_COUNT}`、`$CTR_EXTENSIABLE_GFLAGS`。
 
@@ -228,11 +242,11 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 
 | 位置 | 职责 |
 | --- | --- |
-| `_prepare_ctr_allinone_containers` | 为 allinone 每个服务创建独立容器：构建服务专属 engine_config（镜像/GPU/shm/端口）→ ContainerConfig + ContainerManager → 拉取镜像 → 创建/启动容器 → wait_for_container；容器命名 `{base_name}-{service_name}-{timestamp}`；predictor 同时存入 `state["container_config"]/["container_manager"]` 作为主容器；所有容器存入 `state["ctr_allinone_containers"]` |
-| `_start_ctr_allinone_services` | 依次在各服务容器中执行启动命令（predictor 走模板脚本，其余走 startup_command）→ sleep serving_wait_time → `wait_ctr_serv_start` 逐服务就绪 → 健康检查（benchmark 目标服务 brpc_metrics 探测，在主容器中执行） |
+| `_prepare_ctr_allinone_containers` | 为 allinone 每个服务创建独立容器：构建服务专属 engine_config（镜像/GPU/shm/端口）→ ContainerConfig + ContainerManager → 拉取镜像 → 创建/启动容器 → wait_for_container；容器命名 `{base_name}-{service_name}-{timestamp}`；predictor 同时存入 `state["container_config"]/["container_manager"]` 作为主容器；所有容器存入 `state["ctr_allinone_containers"]`（每项含 host 字段）。多机部署时：先 `sync_workspace_to_hosts` 将 workspace 同步到所有远端主机；每服务从 `resolve_ctr_service_hosts` 解析 svc_host，非本地时通过 `create_host_executor(svc_host)` 创建远端 executor 注入 ContainerManager，在远端主机上创建容器 |
+| `_start_ctr_allinone_services` | 依次在各服务容器中执行启动命令（predictor 走模板脚本，其余走 startup_command）→ sleep serving_wait_time → `wait_ctr_serv_start` 逐服务就绪（多机时每服务探测自身主机）→ 健康检查（在 benchmark 目标服务自己的容器中 `curl 127.0.0.1:{port}/brpc_metrics`，避免跨机网络问题；优先 target_entry，回退 main container） |
 | `_prepare_single_host_client_container` | CTR 分流：`engine_type == "ctr"` 时调用 `_prepare_ctr_allinone_containers` |
 | `_start_and_wait_service` | CTR 分流：CTR 恒走 allinone 路径，`state["ctr_allinone_containers"]` 缺失时 fail，否则调用 `_start_ctr_allinone_services` |
-| 下载阶段 | `_prepare_runtime_dependencies`：遍历 allinone 服务，`download_url` 非空时在对应容器执行 `generate_ctr_download_command`（wget + tar 解压，超时 600 秒），下载失败即 fail |
+| 下载阶段 | `_prepare_runtime_dependencies`：遍历 allinone 服务，`download_url` 非空时在对应容器执行 `generate_ctr_download_command`（wget + tar 解压，超时 600 秒），下载失败即 fail；多机时在各服务自身主机的容器内执行（日志标注 `on host {svc_host}`） |
 | 容器配置生成 | 每个服务的 `--gpus`/`--shm-size` 由 `_prepare_ctr_allinone_containers` 从服务级 svc dict 读取并覆盖 engine_config（顶层不再配置 gpus/shm_size）；`--security-opt seccomp=unconfined` 顶层配置对所有容器生效；`--network host`、`--privileged`；SSH 凭据挂载 `~/.ssh → /mnt/host-ssh:ro`（供 benchmark 客户端 git clone 9n_model_proto）；环境变量 `TERM=xterm`；所有服务镜像由 `get_allinone_services` 统一按 hardware_type 从顶层 `gpu_image_name`/`cpu_image_name`/`npu_image_name` 解析（服务级 image_name 非空时优先） |
 | benchmark 分发 | `benchmark_type == "ctr_bench"` → `generate_ctr_bench_script` |
 | `_cleanup_scheduler` | CTR 清理：遍历 `state["ctr_allinone_containers"]` 中所有容器依次停止删除 |
@@ -437,12 +451,31 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
 5. remoteps 分片 gflags（`-ps_id`/`-ps_count`）通过模板占位符 `{SHARD_INDEX}`/
    `{SHARD_COUNT}` 自动替换，与 `get_allinone_services` 的分片展开机制无缝衔接
 
+### 7.10 CTR 多机自管（不走 xLLM ranktable/HCCL 路径）
+
+**问题**：CTR 生产架构为 PS+VM 多机部署，需要将 predictor/proxy/featureserver/remoteps
+分布到不同主机。xTask 已有 xLLM 多机路径（ServiceLaunchPlan/ranktable/HCCL），但 CTR
+服务间无集合通信需求，ranktable/HCCL 完全不适用。
+
+**方案**：CTR 自管多机，与 xLLM 多机路径完全隔离：
+1. `engine_type == "ctr"` 时 scheduler 强制 `multi_host=False`，不进入 xLLM 多机分支
+2. 服务-主机映射由 `deployment.instances` 中的 `role` 字段指定，经
+   `CTR_INSTANCE_ROLE_MAP`（predictor→9n_predictor 等）映射到服务 base_name；
+   同服务多实例（分布式分片）值为逗号分隔主机列表
+3. `resolve_ctr_service_hosts()` 统一解析映射，下游（命令生成 host 字段、benchmark
+   端点、就绪探测）从该函数获取各服务主机地址
+4. 容器多主机化：`_prepare_ctr_allinone_containers` 先 `sync_workspace_to_hosts`
+   同步 workspace 到远端，再为每服务通过 `create_host_executor(svc_host)` 创建远端
+   executor 注入 ContainerManager，在远端主机上创建容器
+5. 健康检查在 benchmark 目标服务自己的容器内 `curl 127.0.0.1:{port}/brpc_metrics`，
+   避免跨机网络问题影响探测结果
+
 ## 8. 测试覆盖
 
 | 测试文件 | 覆盖范围 |
 | --- | --- |
 | `tests/test_ctr_bench.py` | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径、benchmark_target_service 端口切换 |
-| `tests/test_ctr_serv.py` | 下载命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测 |
+| `tests/test_ctr_serv.py` | 下载命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测、多机部署（resolve_ctr_service_hosts role 映射/多实例累积/去重/无效条目忽略、get_ctr_service_host、is_ctr_multi_host、benchmark 端点多机解析/分片名回退、wait 按服务探测自身主机、commands host 字段） |
 | `tests/test_task_scheduler.py` | CTR 容器配置（按 hardware_type 选镜像）、allinone 多容器创建、benchmark 分发、下载阶段集成 |
 | `tests/test_execution_workflow.py` | CTR 工作流端到端（含 allinone 分流） |
 | `tests/test_container_manager.py` | 容器创建、exec_in_container、路径映射 |

@@ -616,6 +616,18 @@ def generate_commands(
             startup_cmd = "\n".join(startup_parts)
             # Stash plans on task_config transiently for load stage via return side-channel
             task_config["_service_plans"] = plans
+        elif engine_type == "ctr":
+            # CTR 多机：服务-主机映射由 deployment.instances 指定，
+            # 启动命令结构与单机相同（list[dict]），scheduler 按各服务
+            # 的 host 字段在对应主机容器中执行。CTR 自管多机，不走
+            # xLLM ServiceLaunchPlan 路径。
+            from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+                generate_ctr_serv_commands,
+            )
+
+            startup_cmd = generate_ctr_serv_commands(
+                task_config, engine_config, output_file_path
+            )
         elif engine_type in ("vllm-ascend", "mindie"):
             # TODO: multi-host service-group startup for non-xLLM engines.
             logging.error(
@@ -1829,7 +1841,14 @@ def _load_task_and_engine(context):
     from xtask.core.service_group import is_multi_host_deployment
 
     service_plans = task_config.pop("_service_plans", None)
-    multi_host = False if external_service else is_multi_host_deployment(task_config)
+    # CTR 多机由 allinone 路径自管（服务-主机映射在 deployment.instances
+    # 中指定），不走 xLLM ServiceLaunchPlan / multi_host 分支。
+    is_ctr_engine_type = engine_config.get("engine_type") == "ctr"
+    multi_host = (
+        False
+        if (external_service or is_ctr_engine_type)
+        else is_multi_host_deployment(task_config)
+    )
     context.state.update(
         task_config=task_config,
         source_task_config=source_task_config,
@@ -1918,17 +1937,26 @@ def _prepare_ctr_allinone_containers(context):
     9n_featureserver、9n_remoteps（可选）等服务。各服务使用不同镜像，
     需分别创建容器并配置端口/GPU/共享内存。
 
+    多机部署：通过 deployment.instances 指定每个服务运行的主机，
+    远端主机经 SSH HostExecutor 创建/操作容器，workspace 需先同步
+    到远端（启动脚本/工具在远端容器的挂载路径下）。
+
     predictor 作为主容器（按 hardware_type 选择镜像），兼容现有启动/健康检查逻辑，
     同时存入 state["container_config"]/["container_manager"]。
 
     所有容器存入 state["ctr_allinone_containers"]：
-        {service_name: {"container_config": ..., "container_manager": ...}}
+        {service_name: {"container_config": ..., "container_manager": ...,
+                         "host": str}}
     """
     state = context.state
     task_config = state["task_config"]
     engine_config = state["engine_config"]
 
-    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import get_allinone_services
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        get_allinone_services,
+        resolve_ctr_service_hosts,
+    )
+    from xtask.utils.host_executor import create_host_executor, is_local_host
 
     try:
         services = get_allinone_services(task_config)
@@ -1940,6 +1968,36 @@ def _prepare_ctr_allinone_containers(context):
         _fail_stage(context, "No CTR allinone services configured")
         return
 
+    # 多机部署：解析服务-主机映射
+    service_hosts = resolve_ctr_service_hosts(task_config)
+    remote_hosts = set()
+    for svc in services:
+        svc_base = svc.get("base_name", svc.get("name", ""))
+        host_value = service_hosts.get(svc_base, "")
+        if host_value:
+            for h in host_value.split(","):
+                if h and not is_local_host(h):
+                    remote_hosts.add(h)
+
+    # 远端主机先同步 workspace（启动脚本/工具/配置在远端容器挂载路径下）
+    if remote_hosts:
+        try:
+            from xtask.utils.workspace_sync import sync_workspace_to_hosts
+
+            extra_paths = [context.output_file_path]
+            sync_workspace_to_hosts(
+                sorted(remote_hosts), extra_paths=extra_paths
+            )
+            logging.info(
+                "CTR multi-host: workspace synced to %d remote host(s): %s",
+                len(remote_hosts), ", ".join(sorted(remote_hosts)),
+            )
+        except Exception as exc:
+            _fail_stage(
+                context, f"CTR multi-host workspace sync failed: {exc}"
+            )
+            return
+
     allinone_containers = {}
     timestamp = int(time.time())
     case_name = task_config.get("case_name", "")
@@ -1948,6 +2006,13 @@ def _prepare_ctr_allinone_containers(context):
     for svc in services:
         name = svc.get("name", "")
         svc_port = int(svc.get("port", 9010))
+        svc_base = svc.get("base_name", name)
+
+        # 多机部署：解析本服务的主机（空/本地 → LocalHostExecutor）
+        svc_host = ""
+        host_value = service_hosts.get(svc_base, "")
+        if host_value:
+            svc_host = host_value.split(",")[0]
 
         # 构建本服务专属 engine_config：覆盖镜像/GPU/shm/端口
         svc_engine_config = dict(engine_config)
@@ -1974,15 +2039,25 @@ def _prepare_ctr_allinone_containers(context):
         # 容器名加服务后缀，确保各服务容器唯一
         container_config.container_name = f"{base_name}-{name}-{timestamp}"
 
+        # 多机部署：远端服务用 SSH executor 操作容器
+        if svc_host and not is_local_host(svc_host):
+            executor = create_host_executor(svc_host)
+            logging.info(
+                "CTR service %s: using remote host %s", name, svc_host,
+            )
+        else:
+            executor = None  # ContainerManager 默认 LocalHostExecutor
+
         container_manager = ContainerManager(
-            container_config, logging.getLogger()
+            container_config, logging.getLogger(), executor=executor
         )
 
         if not container_manager.check_runtime_available():
             _fail_stage(
                 context,
                 f"Container runtime {container_config.runtime} not available "
-                f"for CTR service {name}",
+                f"for CTR service {name}"
+                + (f" on host {svc_host}" if svc_host else ""),
             )
             return
 
@@ -2051,6 +2126,7 @@ def _prepare_ctr_allinone_containers(context):
         allinone_containers[name] = {
             "container_config": container_config,
             "container_manager": container_manager,
+            "host": svc_host,
         }
 
         # 9n_predictor 作为主容器，兼容现有启动/清理逻辑
@@ -2061,10 +2137,13 @@ def _prepare_ctr_allinone_containers(context):
 
     state["ctr_allinone_containers"] = allinone_containers
     state["init_entries"] = os.listdir(context.output_file_path)
+    hosts_summary = ", ".join(
+        f"{n}@{e.get('host') or 'local'}" for n, e in allinone_containers.items()
+    )
     logging.info(
         "CTR allinone: %d containers prepared (%s)",
         len(allinone_containers),
-        ", ".join(allinone_containers.keys()),
+        hosts_summary,
     )
 
 
@@ -2929,7 +3008,10 @@ def _prepare_runtime_dependencies(context):
 
         for svc in services:
             name = svc.get("name", "")
-            download_cmd = generate_ctr_download_command(task_config, svc)
+            download_cmd = generate_ctr_download_command(
+                task_config, svc,
+                output_file_path=context.output_file_path,
+            )
             if not download_cmd:
                 continue
 
@@ -2942,9 +3024,11 @@ def _prepare_runtime_dependencies(context):
 
             svc_manager = entry["container_manager"]
             svc_config = entry["container_config"]
+            svc_host = entry.get("host", "")
             logging.info(
-                "CTR service %s: downloading release package in container %s",
+                "CTR service %s: downloading release package in container %s%s",
                 name, svc_config.container_name,
+                f" on host {svc_host}" if svc_host else "",
             )
             download_result = svc_manager.exec_in_container(
                 svc_config.container_name,
@@ -3526,9 +3610,11 @@ def _start_ctr_allinone_services(context):
 
         svc_manager = entry["container_manager"]
         svc_config = entry["container_config"]
+        svc_host = entry.get("host", "")
         logging.info(
-            "CTR allinone: starting service %s in container %s",
+            "CTR allinone: starting service %s in container %s%s",
             name, svc_config.container_name,
+            f" on host {svc_host}" if svc_host else "",
         )
         startup_result = svc_manager.exec_in_container(
             svc_config.container_name,
@@ -3575,18 +3661,33 @@ def _start_ctr_allinone_services(context):
     else:
         logging.info("All CTR allinone services are ready.")
 
-    # 健康检查：对 benchmark 目标服务做 brpc_metrics 探测
+    # 健康检查：对 benchmark 目标服务做 brpc_metrics 探测。
+    # 多机部署时目标服务可能在远端主机——在其自身容器中执行 curl
+    # （127.0.0.1:port），避免跨机网络问题影响健康判定。
     from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
         get_ctr_benchmark_endpoint,
     )
 
-    host, port = get_ctr_benchmark_endpoint(task_config)
-    check_cmd = f"curl -i http://{host}:{port}/brpc_metrics"
-    # 在主容器（predictor）中执行健康检查
-    main_manager = state["container_manager"]
-    main_config = state["container_config"]
-    health_result = main_manager.exec_in_container(
-        main_config.container_name, check_cmd, timeout=30
+    _, port = get_ctr_benchmark_endpoint(task_config)
+    check_cmd = f"curl -i http://127.0.0.1:{port}/brpc_metrics"
+
+    # 优先在 benchmark 目标服务的容器中执行；回退到主容器
+    target_service = (
+        task_config.get("benchmark_target_service") or "9n_predictor"
+    )
+    target_entry = allinone_containers.get(target_service)
+    if target_entry is None:
+        # 分片服务回退到首个分片
+        target_entry = allinone_containers.get(f"{target_service}-0")
+    if target_entry is not None:
+        health_manager = target_entry["container_manager"]
+        health_container = target_entry["container_config"].container_name
+    else:
+        health_manager = state["container_manager"]
+        health_container = state["container_config"].container_name
+
+    health_result = health_manager.exec_in_container(
+        health_container, check_cmd, timeout=30
     )
     state["health_result"] = health_result
     state["service_healthy"] = (

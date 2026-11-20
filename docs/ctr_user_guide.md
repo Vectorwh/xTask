@@ -7,8 +7,10 @@
 
 ### 1.1 镜像
 
-CTR allinone 部署在同一宿主机上以独立容器运行多个服务，**所有服务统一使用同一种镜像**，
-按启动机器 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择：
+CTR allinone 部署以独立容器运行多个服务，默认在同一宿主机上，也可通过
+`deployment.instances` 将服务分布到多台主机（见 3.5 多机部署）。**所有服务统一使用
+同一种镜像**，按启动机器 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` /
+`npu_image_name` 选择：
 
 | 服务 | 镜像 | 端口 | 说明 |
 | --- | --- | --- | --- |
@@ -23,11 +25,21 @@ CTR allinone 部署在同一宿主机上以独立容器运行多个服务，**�
 
 ### 1.2 9n-predictor 发布包
 
-容器内需有 9n-predictor 发布包（默认路径 `/workspace/9n-predictor`，可通过 `ctr_home`
-配置）。xTask 不再支持容器内编译，改为下载安装包：各服务 `download_url` 非空时，
-`_prepare_runtime_dependencies` 阶段在对应容器内下载 `.tgz` 并解压到服务 home 目录，
-二进制位于 `{service_home}/bin/` 下（如 `/workspace/9n-predictor/bin/9n_predictor_server`）。
-`predictor_bins_path` 默认为空（bin/ 直接在 ctr_home 下），如发布包结构不同可显式指定子目录。
+容器内需有 9n-predictor 发布包。xTask 不再支持容器内编译，改为下载安装包：各服务
+`download_url` 非空时，`_prepare_runtime_dependencies` 阶段在对应容器内下载 `.tgz`
+并解压，二进制位于 `{service_home}/bin/` 下（如 `9n_predictor_server`）。
+
+**服务 home 路径解析优先级**（`_resolve_service_home`）：
+1. task YAML 顶层显式配置非空 → 直接使用（如 `ctr_home: /opt/9n-predictor`，向后兼容）
+2. allinone_services 条目的 `home` 字段非空 → 直接使用（与 `download_url` 同级配置）
+3. 均空 → 自动解析为 `{任务输出目录}/{服务默认目录}`（如 `{outputs}/9n-predictor`），
+   解压产物落在 outputs 目录中，便于多机场景统一管理
+
+默认目录映射：`9n_predictor→9n-predictor`、`9n_proxy→9n_proxy`、
+`9n_featureserver→9n_feature_server`、`9n_remoteps→9n_remoteps`。
+
+`predictor_bins_path` 配置在 9n_predictor 条目内，默认为空（bin/ 直接在 home 下），
+如发布包结构不同可显式指定子目录。
 
 ### 1.3 模型数据
 
@@ -95,23 +107,24 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `engine_type` | 是 | 固定写 `ctr` |
 | `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
 | `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
-| `port` | 否 | gRPC 服务端口，默认 9010（ctr_config.json `default_port`） |
+| `port` | 否 | gRPC 服务端口，默认取 allinone_services 中 9n_predictor 条目的 port（9010） |
 | `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定所有 CTR 服务镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
 | `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
 | `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
 | `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
-| `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认 `/workspace/9n-predictor` |
-| `predictor_bins_path` | 否 | predictor 二进制相对 ctr_home 的子路径，默认空（bin/ 直接在 ctr_home 下） |
+| `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认空（自动解析为 `{outputs}/9n-predictor`） |
+| `predictor_bins_path` | 否 | predictor 二进制相对 ctr_home 的子路径，默认空（bin/ 直接在 ctr_home 下）。配置在 allinone_services 的 9n_predictor 条目内，task YAML 顶层同名 key 向后兼容 |
 | `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
 | `benchmark_target_service` | 否 | benchmark 请求目标服务：`9n_predictor`（默认，直连）或 `9n_proxy`（经代理转发） |
 | `allinone_services` | 否 | 覆盖默认 allinone 服务列表（见 3.4） |
-| `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认 `/workspace/9n_proxy` |
-| `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认 `/workspace/9n_feature_server` |
+| `deployment` | 否 | 多机部署配置，`deployment.instances` 指定服务-主机映射（见 3.5） |
+| `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认空（自动解析为 `{outputs}/9n_proxy`） |
+| `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认空（自动解析为 `{outputs}/9n_feature_server`） |
 | `9n_proxy_extensiable_param` | 否 | proxy gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
 | `9n_featureserver_extensiable_param` | 否 | featureserver gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
-| `remoteps_home` | 否 | 容器内 remoteps 二进制根路径，默认 `/workspace/9n_remoteps` |
+| `remoteps_home` | 否 | 容器内 remoteps 二进制根路径，默认空（自动解析为 `{outputs}/9n_remoteps`） |
 | `9n_remoteps_extensiable_param` | 否 | remoteps gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
 
 ### 3.2 benchmark 字段
@@ -173,9 +186,11 @@ CTR allinone 在同一宿主机上以独立容器运行多个服务（9n_predict
 | `name` | 是 | 服务名，用于容器命名和日志标识 |
 | `image_name` | 否 | 容器镜像名（不含 image_home 前缀）；默认留空，由代码按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 统一解析；非空时优先使用该值（显式覆盖） |
 | `port` | 是 | 服务端口，各服务必须唯一 |
+| `home` | 否 | 服务发布包根路径（容器内），默认空（自动解析为 `{outputs}/{服务默认目录}`）；与 `download_url` 配对：从哪下载 → 解压到哪 |
+| `predictor_bins_path` | 否 | 仅 9n_predictor：二进制相对 home 的子路径，默认空（bin/ 直接在 home 下） |
 | `startup_command` | 是* | 启动命令（`script_template` 的服务可留空） |
 | `script_template` | 否 | 启动脚本模板名（位于 `xtask/serv_fmk/ctr_serv/`），如 `ctr_proxy_template.sh`；设置后从模板生成启动脚本（gflags heredoc + nohup），忽略 `startup_command` |
-| `ready_endpoint` | 否 | 就绪探测端点，默认 `brpc_metrics` |
+| `ready_endpoint` | 否 | 就绪探测端点，默认 `brpc_metrics`（代码内置 fallback） |
 | `gpus` | 否 | docker run --gpus，默认空（不分配 GPU） |
 | `shm_size` | 否 | docker run --shm-size，默认 `4g` |
 | `download_url` | 否 | 发布包下载地址；非空时在依赖准备阶段下载 `.tgz` 并解压到服务 home 目录 |
@@ -254,6 +269,80 @@ benchmark 请求可发到不同服务：
 - `9n_proxy`：经 proxy 转发，测试完整链路
 - 分片服务（如 `9n_remoteps`）：目标被分片展开后回退到首个分片 `{target}-0`
 
+### 3.5 多机部署（deployment.instances）
+
+CTR allinone 默认将所有服务部署在同一宿主机上。通过 `deployment.instances` 可以将
+服务分布到多台主机，模拟生产 PS+VM 多机架构：
+
+```yaml
+deployment:
+  instances:
+    - host: 10.0.0.1        # 主机 IP 或 SSH hostname
+      role: predictor       # 该主机运行 9n_predictor
+      device_ids: [0, 1]    # 该主机可见设备
+    - host: 10.0.0.2
+      role: proxy           # 该主机运行 9n_proxy
+    - host: 10.0.0.3
+      role: featureserver   # 该主机运行 9n_featureserver
+```
+
+**role 映射**：
+
+| role | 服务 | 说明 |
+| --- | --- | --- |
+| `predictor` | 9n_predictor | 推理服务 |
+| `proxy` | 9n_proxy | 代理服务 |
+| `featureserver` | 9n_featureserver | 特征服务 |
+| `remoteps` | 9n_remoteps | 远程 PS（可选） |
+
+role 也可直接写完整服务名（如 `9n_predictor`），效果与 `predictor` 相同。
+
+**多机行为**：
+
+- **服务-主机映射**：`resolve_ctr_service_hosts` 从 `deployment.instances` 解析每个
+  服务运行的主机；同一服务可多实例（多条 instance 同 role 不同 host），如分布式
+  predictor 分片，此时映射值为逗号分隔主机列表
+- **workspace 同步**：任务输出目录会自动同步（rsync）到所有远端主机，确保各主机
+  容器内启动脚本/配置文件可用
+- **远端容器**：每服务在各自主机上创建容器（通过 SSH HostExecutor 远程执行 docker）
+- **就绪探测**：每个服务在自身主机地址上探测 `/brpc_metrics`（而非统一 host_addr）
+- **健康检查**：在 benchmark 目标服务自己的容器中 `curl 127.0.0.1:{port}/brpc_metrics`
+  （避免跨机网络问题）
+- **benchmark 端点**：`benchmark_target_service` 指定的目标服务在远端时，请求自动
+  发到该服务所在主机地址
+
+**同主机多服务**：一条 instance 指定一个 role，同一主机可承载多个服务（多条 instance
+同 host 不同 role）。
+
+**多机 + remoteps 组合示例**（模拟生产 PS+VM 架构）：
+
+```yaml
+enable_remoteps: true
+enable_vvm: true                    # 启用 PS+VM 架构
+benchmark_target_service: 9n_proxy  # benchmark 经 proxy 转发
+deployment:
+  instances:
+    - host: 10.0.0.1
+      role: predictor
+      device_ids: [0, 1]
+    - host: 10.0.0.2
+      role: proxy
+    - host: 10.0.0.3
+      role: featureserver
+    - host: 10.0.0.4
+      role: remoteps
+# 跨机 PS 需要注入真实测试集群凭据
+serving_extensiable_param:
+  enable_vvm: true
+  business_domain: pred-fundscale-unified@pro@1786198555
+  jimdb_space_id: 15181
+  jimdb_token: <your-test-token>
+  jimdb_cfs_url: cfs.jim.jd.local
+```
+
+**注意**：CTR 多机不走 xLLM 的 ranktable/HCCL 路径（`engine_type: ctr` 时
+`multi_host` 强制为 False），服务-主机映射完全由 `deployment.instances` 控制。
+
 ## 4. 默认配置（config/ctr_config.json）
 
 任务 YAML 未声明的键回退到此配置：
@@ -263,20 +352,19 @@ benchmark 请求可发到不同服务：
 | `image_home` | `9n-predictor` | 镜像名前缀 |
 | `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件镜像（所有 CTR 服务统一使用） |
 | `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 硬件镜像（所有 CTR 服务统一使用） |
-| `npu_image_name` | `openeuler24.03-cann-dev` | NPU 硬件镜像（所有 CTR 服务统一使用） |
-| `default_port` | 9010 | 默认 gRPC 端口 |
-| `ctr_home` | `/workspace/9n-predictor` | 容器内发布包路径 |
-| `predictor_bins_path` | `""` | predictor 二进制子路径（空 = bin/ 在 ctr_home 下） |
-| `hardware_type` | gpu | 默认硬件类型（gpu/npu/cpu） |
+| `npu_image_name` | `openeuler24.03-cann9.0.0-dev` | NPU 硬件镜像（所有 CTR 服务统一使用） |
+| `https_proxy_url` / `http_proxy_url` | `http://bamboo-proxy.jd.com:80` | 下载发布包时代理 |
+| `serving_wait_time` | 10 | 后台启动后初始等待秒数 |
+| `benchmark_timeout` | 3600 | 基准测试超时秒数 |
 | `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt，对所有容器生效 |
-| `serving_ready_timeout` | 601 | 就绪超时秒数 |
-| `brpc_metrics_endpoint` | `brpc_metrics` | 就绪探测端点 |
-| `ready_check_interval` | 10 | 就绪轮询间隔秒数 |
-| `proxy_home` | `/workspace/9n_proxy` | 容器内 proxy 二进制根路径 |
-| `featureserver_home` | `/workspace/9n_feature_server` | 容器内 featureserver 二进制根路径 |
-| `remoteps_home` | `/workspace/9n_remoteps` | 容器内 remoteps 二进制根路径 |
 | `benchmark_target_service` | `9n_predictor` | benchmark 请求目标服务 |
-| `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4） |
+| `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4），各条目含 name/port/home/predictor_bins_path（仅 predictor）/download_url/gpus/shm_size/optional 等 |
+
+注：`ctr_home`/`proxy_home`/`featureserver_home`/`remoteps_home`/`predictor_bins_path`
+已移入 allinone_services 条目（`home`/`predictor_bins_path` 字段），task YAML 顶层
+同名 key 保留向后兼容。`hardware_type` 为每任务属性，应在 task YAML 中指定
+（未指定时回退 `gpu`）。`serving_ready_timeout`/`ready_check_interval` 在 task YAML
+中指定（代码内置 fallback 601/10）。
 
 ## 5. 输出说明
 
@@ -394,3 +482,16 @@ CTR service 9n_proxy failed to start within 601 seconds (port 9011).
 分片展开后端口从 `port` 递增到 `port + shard_count - 1`，若该范围与其他服务端口
 重叠，`get_allinone_services` 会抛出 `Duplicate service ports` 错误。解决方式：
 调整 `port` 或 `shard_count` 使端口范围不重叠。
+
+### 多机部署失败
+
+多机部署（`deployment.instances`）常见问题：
+- **SSH 连接失败**：检查 `config/ssh_hosts.json` 中是否已配置远端主机凭据，
+  远端主机需可免密登录且安装 docker
+- **workspace 同步失败**：任务输出目录通过 rsync 同步到远端，检查网络连通性
+  和远端磁盘空间
+- **远端容器创建失败**：远端主机需预拉取 CTR 镜像（按 `hardware_type` 对应的
+  顶层镜像名），或确保可访问镜像仓库
+- **服务间网络不通**：各服务在自己的主机上探测 `/brpc_metrics`，但跨机服务调用
+  （如 predictor → remoteps）需确保主机间网络可达；健康检查在目标服务自身容器内
+  执行 `curl 127.0.0.1`，不受跨机网络影响
