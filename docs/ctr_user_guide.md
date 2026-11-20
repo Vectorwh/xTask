@@ -35,8 +35,9 @@ CTR allinone 部署以独立容器运行多个服务，默认在同一宿主机�
 3. 均空 → 自动解析为 `{任务输出目录}/{服务默认目录}`（如 `{outputs}/9n-predictor`），
    解压产物落在 outputs 目录中，便于多机场景统一管理
 
-默认目录映射：`9n_predictor→9n-predictor`、`9n_proxy→9n_proxy`、
+默认目录映射：`9n_predictor→9n-predictor`、`9n_proxy→9n-proxy`、
 `9n_featureserver→9n_feature_server`、`9n_remoteps→9n_remoteps`。
+home 目录与模板 RUNTIME_DIR 不同名（连字符 vs 下划线），避免运行时文件写入发布包目录。
 
 `predictor_bins_path` 配置在 9n_predictor 条目内，默认为空（bin/ 直接在 home 下），
 如发布包结构不同可显式指定子目录。

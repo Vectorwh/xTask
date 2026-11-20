@@ -372,12 +372,19 @@ CTR_SERVICE_HOME_KEYS = {
     "9n_remoteps": "remoteps_home",
 }
 
-# 各服务在 outputs 目录下的默认子目录名。
+# 各服务在 outputs 目录下的默认子目录名（发布包解压目录）。
 # home 配置键值为空时，发布包解压到 {output_dir}/{default_dir} 下，
 # 避免解压到 /workspace 顶层污染 xTask 工作目录。
+#
+# 命名约定：home 目录与模板 RUNTIME_DIR 必须不同名，避免运行时
+# conf/logs/core 写入发布包目录（rm -rf ./conf 清理时误删发布包文件）。
+# predictor: home=9n-predictor（连字符）vs runtime=9n_predictor（下划线）
+# proxy:     home=9n-proxy（连字符）vs runtime=9n_proxy（下划线）
+# featureserver: home=9n_feature_server vs runtime=9n_featureserver
+# remoteps:  home=9n_remoteps vs runtime=9n_remoteps-{SHARD_INDEX}
 CTR_SERVICE_DEFAULT_DIRS = {
     "9n_predictor": "9n-predictor",
-    "9n_proxy": "9n_proxy",
+    "9n_proxy": "9n-proxy",
     "9n_featureserver": "9n_feature_server",
     "9n_remoteps": "9n_remoteps",
 }
