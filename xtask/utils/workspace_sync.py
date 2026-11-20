@@ -103,6 +103,8 @@ def sync_workspace_to_executor(
         # same large partition, so /tmp (a small shared rootfs) can no longer
         # become the bottleneck ("No space left on device" on 2026-11-23).
         remote_tar = f"{remote}/.xtask_ws_sync_{os.getpid()}.tar.gz"
+        # 清理之前失败运行残留的 tar 包，避免远端空间耗尽
+        executor.run(f"rm -f {remote}/.xtask_ws_sync_*.tar.gz", timeout=30)
         mkdir = executor.run(f"mkdir -p {remote}", timeout=60)
         if not mkdir.success:
             logging.error(
@@ -113,6 +115,8 @@ def sync_workspace_to_executor(
             return False
         if not executor.upload(tar_path, remote_tar):
             logging.error("Failed to upload workspace tarball to %s", remote)
+            # 上传失败时清理远端可能残留的部分 tar 包
+            executor.run(f"rm -f {remote_tar}", timeout=30)
             return False
 
         # Prior syncs may leave read-only files under pkg/ (mode 550); make writable first.
