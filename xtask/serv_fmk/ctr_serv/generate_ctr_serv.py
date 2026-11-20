@@ -232,11 +232,18 @@ def get_allinone_services(config, defaults=None):
             if svc.get("name") == "9n_predictor":
                 svc["port"] = int(top_port)
 
-    # 分片展开：shard_count > 1 的服务按分片数生成多个条目
+    # 分片展开：shard_count > 1 的服务按分片数生成多个条目。
+    # 支持 task YAML 便捷覆盖：{base_name}_shard_count > 服务条目 shard_count，
+    # 与 {base_name}_download_url 同模式，无需重写整个 allinone_services 列表。
     expanded = []
     for svc in enabled:
-        shard_count = int(svc.get("shard_count", 1) or 1)
         base_name = svc.get("name", "")
+        override_key = f"{base_name}_shard_count"
+        override_val = config.get(override_key)
+        if override_val is not None:
+            shard_count = int(override_val)
+        else:
+            shard_count = int(svc.get("shard_count", 1) or 1)
         base_port = int(svc.get("port", 9010))
         startup_tpl = svc.get("startup_command", "")
 

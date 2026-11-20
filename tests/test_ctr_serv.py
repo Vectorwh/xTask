@@ -922,6 +922,44 @@ class GetAllinoneServicesTests(unittest.TestCase):
             "rps --idx=1 --var=${shard_index} --n=2"
         )
 
+    def test_top_level_shard_count_override(self):
+        """task YAML 的 {base_name}_shard_count 覆盖服务条目 shard_count。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
+            {"name": "9n_remoteps", "port": 8010, "optional": False,
+             "shard_count": 1, "startup_command": "rps --idx={shard_index}"},
+        ]
+        # task YAML 便捷覆盖：9n_remoteps_shard_count=2 覆盖条目内 shard_count=1
+        services = ctr.get_allinone_services(
+            {"9n_remoteps_shard_count": 2},
+            defaults={"allinone_services": services_def,
+                      "gpu_image_name": "pred-gpu-img"}
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["9n_predictor", "9n_remoteps-0", "9n_remoteps-1"])
+        ports = [s["port"] for s in services if s["name"] != "9n_predictor"]
+        self.assertEqual(ports, [8010, 8011])
+        # 分片元数据正确
+        rps0 = next(s for s in services if s["name"] == "9n_remoteps-0")
+        self.assertEqual(rps0["shard_index"], 0)
+        self.assertEqual(rps0["shard_count"], 2)
+        self.assertEqual(rps0["base_name"], "9n_remoteps")
+        self.assertEqual(rps0["startup_command"], "rps --idx=0")
+
+    def test_top_level_shard_count_override_absent_uses_entry_value(self):
+        """无 {base_name}_shard_count 覆盖时沿用服务条目 shard_count。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 8010, "optional": False,
+             "shard_count": 1, "startup_command": "rps"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
+        )
+        # 无覆盖，shard_count=1 不展开
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0]["name"], "9n_remoteps")
+
     def test_shard_count_1_no_expansion(self):
         """shard_count=1（默认）不展开，name 无后缀。"""
         services_def = [

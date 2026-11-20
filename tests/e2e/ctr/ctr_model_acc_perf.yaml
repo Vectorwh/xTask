@@ -10,6 +10,7 @@ metrics: [acc, perf]                # 选择跑精度、性能或两者
 serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
 enable_remoteps: true               # 启用可选服务 9n_remoteps（参数服务器，默认关闭）
+9n_remoteps_shard_count: 2          # task YAML 便捷覆盖：remoteps 分片数（{base_name}_shard_count > 服务条目 shard_count），展开为 9n_remoteps-0/9n_remoteps-1
 deployment:                         # 多机部署：predictor 独占 NPU 机器，其余服务部署到另一台
   instances:
     - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
