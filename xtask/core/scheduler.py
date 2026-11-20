@@ -3035,6 +3035,21 @@ def _prepare_runtime_dependencies(context):
         services = get_allinone_services(task_config)
         allinone_containers = state.get("ctr_allinone_containers", {})
 
+        # 确保 outputs 目录对所有服务容器可写：CPU 镜像（optimus）默认以
+        # 非 root 用户运行，无法在 root 属主的 outputs 目录下创建服务子目录。
+        # 用主容器（predictor，root 运行）预先放开写权限。
+        from xtask.utils.container_manager import path_mapping_in_container
+
+        output_container_path = path_mapping_in_container(
+            context.output_file_path
+        )
+        container_manager.exec_in_container(
+            container_config.container_name,
+            f"chmod -R a+rwX {shlex.quote(output_container_path)} "
+            f"2>/dev/null || true",
+            timeout=60,
+        )
+
         for svc in services:
             name = svc.get("name", "")
             download_cmd = generate_ctr_download_command(
@@ -3063,6 +3078,7 @@ def _prepare_runtime_dependencies(context):
                 svc_config.container_name,
                 download_cmd,
                 timeout=600,
+                user="root",
             )
             if not download_result.success:
                 parts = []
@@ -3649,6 +3665,7 @@ def _start_ctr_allinone_services(context):
             svc_config.container_name,
             startup_cmd,
             timeout=engine_config.get("startup_timeout", 300),
+            user="root",
         )
         if not startup_result.success:
             # 脚本 echo 错误到 stdout（如 "exited immediately" + 日志 tail），
