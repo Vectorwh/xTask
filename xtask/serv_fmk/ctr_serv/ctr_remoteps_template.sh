@@ -49,7 +49,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -logbufsecs=0
 -logtostderr=false
 -use_multi_inference=false
--jsf_consumer_file=./conf/jsf-consumer.xml
+# conf_path(./conf) 为基底目录，jsf_consumer_file 只填文件名，避免 ./conf/./conf/ 双重拼接
+-jsf_consumer_file=jsf-consumer.xml
 -jsf_support=true
 
 -jsf_iface=com.jd.NineNService.Predictor
