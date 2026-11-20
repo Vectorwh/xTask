@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple
 
-from xtask.utils.container_manager import ContainerManager, ContainerConfig
+from xtask.utils.container_manager import ContainerManager, ContainerConfig, build_image_url
 from xtask.utils.config_parser import get_xtask_config_data
 from xtask.serv_fmk.serv_common import wait_serv_start
 from xtask.core.result_processor import verify_result, write_result
@@ -2086,8 +2086,8 @@ def _prepare_ctr_allinone_containers(context):
             )
             return
 
-        image_url = (
-            f"{container_config.image_home}:{container_config.image_name}"
+        image_url = build_image_url(
+            container_config.image_home, container_config.image_name
         )
         if not container_manager.image_exists(image_url):
             logging.info(
@@ -2310,7 +2310,9 @@ def _prepare_vbench_container(context, service_manager, service_config):
                 else None
             ),
         )
-        image_url = f"{vbench_config.image_home}:{vbench_config.image_name}"
+        image_url = build_image_url(
+            vbench_config.image_home, vbench_config.image_name
+        )
         if not manager.image_exists(image_url) and not manager.pull_image(image_url):
             _fail_stage(context, f"Failed to pull VBench image {image_url}")
             return
@@ -2420,7 +2422,9 @@ def _prepare_single_host_client_container(context):
         )
         return
 
-    image_url = f"{container_config.image_home}:{container_config.image_name}"
+    image_url = build_image_url(
+        container_config.image_home, container_config.image_name
+    )
     serving_name = engine_config.get("serving_container_name")
     if serving_name and container_manager.container_exists(serving_name):
         logging.info(f"Container {serving_name} already exists")
@@ -2819,9 +2823,9 @@ def _prepare_container_multi_host(context):
             container_id = inspect_result.stdout.strip() or name
             logging.info("Reusing existing container %s on %s", name, plan.host)
         else:
-            image_url = (
-                f"{runtime.container_config.image_home}:"
-                f"{runtime.container_config.image_name}"
+            image_url = build_image_url(
+                runtime.container_config.image_home,
+                runtime.container_config.image_name,
             )
             if not manager.image_exists(image_url):
                 logging.info("Image %s not found on %s, pulling...", image_url, plan.host)

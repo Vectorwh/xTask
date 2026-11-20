@@ -18,6 +18,25 @@ import yaml
 from xtask.utils.config_parser import get_xtask_config_data
 
 
+def build_image_url(image_home: str, image_name: str) -> str:
+    """构建容器镜像完整引用。
+
+    image_name 为纯 tag（不含 ':' 或 '/'）时拼接 image_home 前缀；
+    image_name 已是完整镜像引用（含 ':' 如带 registry 地址，或含 '/'
+    如 namespaced 路径）时原样返回，避免产生非法引用。
+
+    Args:
+        image_home: 镜像仓库名（如 9n-predictor）
+        image_name: 镜像 tag 或完整镜像引用
+
+    Returns:
+        str: 完整镜像引用
+    """
+    if ":" in image_name or "/" in image_name:
+        return image_name
+    return f"{image_home}:{image_name}"
+
+
 @dataclass
 class ContainerConfig:
     """Container configuration"""
@@ -270,7 +289,9 @@ class ContainerManager:
         if image_url is None:
             if self.config is None:
                 raise ValueError("No image name provided and no config set")
-            image_url = f"{self.config.image_home}:{self.config.image_name}"
+            image_url = build_image_url(
+                self.config.image_home, self.config.image_name
+            )
         
         runtime = self.config.runtime if self.config else "docker"
         
@@ -301,7 +322,9 @@ class ContainerManager:
         if image_url is None:
             if self.config is None:
                 raise ValueError("No image name provided and no config set")
-            image_url = f"{self.config.image_home}:{self.config.image_name}"
+            image_url = build_image_url(
+                self.config.image_home, self.config.image_name
+            )
         runtime = self.config.runtime if self.config else "docker"
         
         logging.info(f"Pulling image: {image_url}")
@@ -380,7 +403,7 @@ class ContainerManager:
         runtime = config.runtime
         
         # Check if image exists, pull if not
-        image_url = f"{config.image_home}:{config.image_name}"
+        image_url = build_image_url(config.image_home, config.image_name)
         if not self.image_exists(image_url):
             logging.info(f"Image '{image_url}' not found, attempting to pull...")
             if not self.pull_image(image_url):
@@ -499,7 +522,7 @@ class ContainerManager:
             cmd_parts.append("-t")
         
         # Add image name
-        cmd_parts.append(f"{config.image_home}:{config.image_name}")
+        cmd_parts.append(build_image_url(config.image_home, config.image_name))
         
         # Add entrypoint if specified
         if config.entrypoint:
