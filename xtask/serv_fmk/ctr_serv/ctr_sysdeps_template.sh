@@ -25,19 +25,14 @@ fi
 
 log "Installing system dependencies (libzip.so.2, libmsgpack.so.3)..."
 
-# 1. 更新系统并安装构建工具
-dnf update -y || log "WARNING: dnf update failed, continuing..."
-dnf groupinstall -y "Development Tools" || log "WARNING: dnf groupinstall failed, continuing..."
-dnf install -y cmake gcc gcc-c++ make || log "WARNING: build tools install failed, continuing..."
-
-# 2. 安装 libzip / msgpack
+# 1. 安装 libzip / msgpack（dnf 预编译包，无需构建工具链）
 dnf install -y libzip libzip-devel || log "WARNING: libzip install failed, continuing..."
 dnf install -y msgpack msgpack-devel || log "WARNING: msgpack install failed, continuing..."
 
-# 3. 刷新动态库缓存
+# 2. 刷新动态库缓存
 ldconfig
 
-# 4. 验证
+# 3. 验证
 log "Verifying system dependencies..."
 MISSING=""
 has_lib "libzip.so.2" || MISSING="${MISSING} libzip.so.2"
