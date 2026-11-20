@@ -78,7 +78,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --max_retry=1
 
 # jsf common setting
---jsf_consumer_file=./conf/jsf-consumer.xml
+# conf_path(./conf) 为基底目录，jsf_consumer_file 只填文件名，避免 ./conf/./conf/ 双重拼接
+--jsf_consumer_file=jsf-consumer.xml
 --jsf_iface=com.jd.NineNService.Proxy
 # 测试场景别名加 -test 后缀，避免注册到生产别名
 --jsf_alias=proxy-fundscale-unirank-ht-test
@@ -189,6 +190,10 @@ RATELIMIT_EOF
 # 3. 扩展参数注入（serving_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
+
+# 3.1 设置动态库搜索路径：发布包 lib/ 含二进制依赖的共享库，
+# cd 到 RUNTIME_DIR 后需显式导出，否则报 cannot open shared object file
+export LD_LIBRARY_PATH="${PROXY_HOME}/lib:${LD_LIBRARY_PATH}"
 
 # 4. 后台启动 9n_proxy（对齐 predictor 模板：nohup + PID + 立即退出检查）
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；

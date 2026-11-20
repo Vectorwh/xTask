@@ -65,7 +65,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -logtostderr=false
 -minloglevel=0
 -use_multi_inference=false
--jsf_consumer_file=./conf/jsf-consumer.xml
+# conf_path(./conf) 为基底目录，jsf_consumer_file 只填文件名，避免 ./conf/./conf/ 双重拼接
+-jsf_consumer_file=jsf-consumer.xml
 -jsf_support=true
 -jsf_iface=com.jd.NineNService.Predictor
 -compass_log_ratio=1000
@@ -256,6 +257,11 @@ EOF
 
 # 5. 生成 dict.conf 的 md5 校验文件
 md5sum ./conf/dict.conf > "${DICT_CONF_STATUS_FILE}"
+
+# 5.1 设置动态库搜索路径：发布包 lib/ 含二进制依赖的共享库，
+# cd 到 RUNTIME_DIR 后需显式导出，否则报 cannot open shared object file；
+# 先于硬件分支设置，GPU 分支的 ${LD_LIBRARY_PATH} 会保留此路径
+export LD_LIBRARY_PATH="{BIN_PATH}/lib:${LD_LIBRARY_PATH}"
 
 # 6. 设置运行环境（按硬件类型 hardware_type）
 # GPU: LD_LIBRARY_PATH 对齐 cuda12.8 镜像:

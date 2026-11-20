@@ -110,6 +110,10 @@ fi
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
 
+# 3.1 设置动态库搜索路径：发布包 lib/ 含二进制依赖的共享库，
+# cd 到 RUNTIME_DIR 后需显式导出，否则报 cannot open shared object file
+export LD_LIBRARY_PATH="${REMOTEPS_HOME}/lib:${LD_LIBRARY_PATH}"
+
 # 4. 后台启动 9n_remoteps（对齐 predictor/proxy/featureserver 模板）
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。

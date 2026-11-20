@@ -1408,10 +1408,12 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
 
     def test_proxy_jsf_consumer_file_path_fixed(self):
-        """proxy gflags 的 jsf_consumer_file 指向 ./conf/jsf-consumer.xml。
+        """proxy gflags 的 jsf_consumer_file 只填文件名，由 conf_path 拼接。
 
-        回归测试：旧模板写 --jsf_consumer_file=./jsf-consumer.xml，
-        但文件实际生成在 ./conf/jsf-consumer.xml，路径不匹配。
+        回归测试：旧模板写 --jsf_consumer_file=./conf/jsf-consumer.xml，
+        但二进制将 --conf_path=./conf 作为基底拼到其前，
+        产生 ./conf/./conf/jsf-consumer.xml 双重拼接导致启动失败。
+        修复后 jsf_consumer_file 只填纯文件名 jsf-consumer.xml。
         """
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
@@ -1430,10 +1432,43 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(proxy_script) as f:
                 content = f.read()
         self.assertIn(
+            "--jsf_consumer_file=jsf-consumer.xml", content
+        )
+        self.assertIn("--conf_path=./conf", content)
+        self.assertNotIn(
             "--jsf_consumer_file=./conf/jsf-consumer.xml", content
         )
+
+    def test_predictor_jsf_consumer_file_path_fixed(self):
+        """predictor gflags 的 jsf_consumer_file 只填文件名，由 conf_path 拼接。
+
+        回归测试：旧模板写 -jsf_consumer_file=./conf/jsf-consumer.xml，
+        但二进制将 --conf_path=./conf 作为基底拼到其前，
+        产生 ./conf/./conf/jsf-consumer.xml 双重拼接导致启动失败。
+        修复后 jsf_consumer_file 只填纯文件名 jsf-consumer.xml。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            predictor_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(predictor_script) as f:
+                content = f.read()
+        self.assertIn(
+            "-jsf_consumer_file=jsf-consumer.xml", content
+        )
+        self.assertIn("--conf_path=./conf", content)
         self.assertNotIn(
-            "--jsf_consumer_file=./jsf-consumer.xml", content
+            "-jsf_consumer_file=./conf/jsf-consumer.xml", content
         )
 
     def test_featureserver_libfg_absolute_path(self):
@@ -1464,6 +1499,52 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             content,
         )
         self.assertNotIn("--onefg_dynamic_lib_path=./lib/libfg.so", content)
+
+    def test_all_scripts_export_ld_library_path(self):
+        """所有服务脚本导出 LD_LIBRARY_PATH 含发布包 lib/ 目录。
+
+        cd 到 RUNTIME_DIR 后二进制依赖发布包 lib/ 中的共享库
+        （如 onefs 依赖 libzip.so.2），不导出则报
+        cannot open shared object file: No such file or directory。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            scripts = {
+                "predictor": os.path.join(
+                    tmp, "start_ctr_9n_predictor.sh"),
+                "proxy": os.path.join(tmp, "start_ctr_9n_proxy.sh"),
+                "featureserver": os.path.join(
+                    tmp, "start_ctr_9n_featureserver.sh"),
+            }
+            contents = {}
+            for name, path in scripts.items():
+                with open(path) as f:
+                    contents[name] = f.read()
+        # predictor: {BIN_PATH} 占位符替换为 home（bins_path 为空）
+        self.assertIn(
+            'export LD_LIBRARY_PATH="/workspace/9n-predictor/lib:',
+            contents["predictor"],
+        )
+        # proxy/featureserver: 使用 shell 变量引用，占位符在 HOME 赋值处替换
+        self.assertIn(
+            'export LD_LIBRARY_PATH="${PROXY_HOME}/lib:',
+            contents["proxy"],
+        )
+        self.assertIn(
+            'export LD_LIBRARY_PATH="${FEATURESERVER_HOME}/lib:',
+            contents["featureserver"],
+        )
 
     def test_remoteps_runtime_dir_with_shard_index(self):
         """remoteps RUNTIME_DIR 带 SHARD_INDEX，多分片 gflags 互不覆盖。

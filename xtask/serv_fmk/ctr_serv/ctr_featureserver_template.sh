@@ -129,6 +129,10 @@ fi
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
 
+# 3.1 设置动态库搜索路径：发布包 lib/ 含 libzip.so.2、libfg.so 等依赖库，
+# cd 到 RUNTIME_DIR 后需显式导出，否则 onefs 报 cannot open shared object file
+export LD_LIBRARY_PATH="${FEATURESERVER_HOME}/lib:${LD_LIBRARY_PATH}"
+
 # 4. 后台启动 9n_feature_server（对齐 predictor/proxy 模板）
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。
