@@ -1479,12 +1479,12 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
 
     def test_proxy_jsf_consumer_file_path_fixed(self):
-        """proxy gflags 的 jsf_consumer_file 只填文件名，由 conf_path 拼接。
+        """proxy gflags 的 jsf_consumer_file 需带 ./conf/ 前缀。
 
-        回归测试：旧模板写 --jsf_consumer_file=./conf/jsf-consumer.xml，
-        但二进制将 --conf_path=./conf 作为基底拼到其前，
-        产生 ./conf/./conf/jsf-consumer.xml 双重拼接导致启动失败。
-        修复后 jsf_consumer_file 只填纯文件名 jsf-consumer.xml。
+        回归测试：二进制按 jsf_consumer_file 值原样相对 CWD 打开，
+        不与 conf_path 拼接（日志证据：报 jsf-consumer.xml: cannot open file）。
+        脚本 cd 到 RUNTIME_DIR 后 conf/ 在其下，因此必须写
+        ./conf/jsf-consumer.xml；只填文件名会找不到文件。
         """
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
@@ -1503,20 +1503,20 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(proxy_script) as f:
                 content = f.read()
         self.assertIn(
-            "--jsf_consumer_file=jsf-consumer.xml", content
+            "--jsf_consumer_file=./conf/jsf-consumer.xml", content
         )
         self.assertIn("--conf_path=./conf", content)
         self.assertNotIn(
-            "--jsf_consumer_file=./conf/jsf-consumer.xml", content
+            "--jsf_consumer_file=jsf-consumer.xml\n", content
         )
 
     def test_predictor_jsf_consumer_file_path_fixed(self):
-        """predictor gflags 的 jsf_consumer_file 只填文件名，由 conf_path 拼接。
+        """predictor gflags 的 jsf_consumer_file 需带 ./conf/ 前缀。
 
-        回归测试：旧模板写 -jsf_consumer_file=./conf/jsf-consumer.xml，
-        但二进制将 --conf_path=./conf 作为基底拼到其前，
-        产生 ./conf/./conf/jsf-consumer.xml 双重拼接导致启动失败。
-        修复后 jsf_consumer_file 只填纯文件名 jsf-consumer.xml。
+        回归测试：二进制按 jsf_consumer_file 值原样相对 CWD 打开，
+        不与 conf_path 拼接（日志证据：报 jsf-consumer.xml: cannot open file）。
+        脚本 cd 到 RUNTIME_DIR 后 conf/ 在其下，因此必须写
+        ./conf/jsf-consumer.xml；只填文件名会找不到文件。
         """
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
@@ -1535,11 +1535,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(predictor_script) as f:
                 content = f.read()
         self.assertIn(
-            "-jsf_consumer_file=jsf-consumer.xml", content
+            "-jsf_consumer_file=./conf/jsf-consumer.xml", content
         )
         self.assertIn("--conf_path=./conf", content)
         self.assertNotIn(
-            "-jsf_consumer_file=./conf/jsf-consumer.xml", content
+            "-jsf_consumer_file=jsf-consumer.xml\n", content
         )
 
     def test_featureserver_libfg_absolute_path(self):
