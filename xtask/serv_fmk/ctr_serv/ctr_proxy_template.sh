@@ -78,9 +78,10 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --max_retry=1
 
 # jsf common setting
-# jsf_consumer_file 相对 CWD（RUNTIME_DIR）解析，需带 ./conf/ 前缀；
-# 二进制不与 conf_path 拼接（同 predictor，日志证据：报文件名原样 cannot open file）
---jsf_consumer_file=./conf/jsf-consumer.xml
+# jsf_consumer_file 由二进制与 --conf_path 拼接解析（日志证据：
+# ./conf/ + ./conf/jsf-consumer.xml = ./conf/./conf/jsf-consumer.xml cannot open file），
+# 因此只写文件名，由 --conf_path=./conf 提供目录前缀
+--jsf_consumer_file=jsf-consumer.xml
 --jsf_iface=com.jd.NineNService.Proxy
 # 测试场景别名加 -test 后缀，避免注册到生产别名
 --jsf_alias=proxy-fundscale-unirank-ht-test

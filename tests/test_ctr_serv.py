@@ -1510,12 +1510,12 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
 
     def test_proxy_jsf_consumer_file_path_fixed(self):
-        """proxy gflags 的 jsf_consumer_file 需带 ./conf/ 前缀。
+        """proxy gflags 的 jsf_consumer_file 只写文件名。
 
-        回归测试：二进制按 jsf_consumer_file 值原样相对 CWD 打开，
-        不与 conf_path 拼接（日志证据：报 jsf-consumer.xml: cannot open file）。
-        脚本 cd 到 RUNTIME_DIR 后 conf/ 在其下，因此必须写
-        ./conf/jsf-consumer.xml；只填文件名会找不到文件。
+        回归测试：proxy 二进制将 --conf_path 与 --jsf_consumer_file
+        拼接解析（日志证据：./conf/ + ./conf/jsf-consumer.xml =
+        ./conf/./conf/jsf-consumer.xml cannot open file），
+        因此只写文件名，由 --conf_path=./conf 提供目录前缀。
         """
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
@@ -1534,11 +1534,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(proxy_script) as f:
                 content = f.read()
         self.assertIn(
-            "--jsf_consumer_file=./conf/jsf-consumer.xml", content
+            "--jsf_consumer_file=jsf-consumer.xml", content
         )
         self.assertIn("--conf_path=./conf", content)
         self.assertNotIn(
-            "--jsf_consumer_file=jsf-consumer.xml\n", content
+            "--jsf_consumer_file=./conf/jsf-consumer.xml", content
         )
 
     def test_predictor_jsf_consumer_file_path_fixed(self):
