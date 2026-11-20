@@ -92,6 +92,9 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 # jsf fserving
 --jsf_featureserver_service=com.jd.NineNService.Feature
+# featureserver JSF 别名（ChannelManager 创建 channel 需要，缺失报 name is empty）
+# 对齐 ctr_featureserver_template.sh 的 --platform
+--jsf_featureserver_alias=fs-fundscale-unirank-combo-ht-test
 
 # jsf featuredump
 --jsf_featuredump_service=com.jd.NineNService.Feature
@@ -173,7 +176,25 @@ cat > ./conf/timeout.json << 'TIMEOUT_EOF'
 TIMEOUT_EOF
 
 # 2.4 本地限流配置（对齐 9n-proxy conf/ratelimit.json 格式）
-cat > ./conf/ratelimit.json << 'RATELIMIT_EOF'
+cat > ./conf/ratelimit.json << 'RATELIMIT_EOF
+
+# 2.5 本地分片配置（shard module 从 --conf_path 加载 shard.json）
+# 定义模型分片拓扑：每个模型的分片数及各分片对应的 predictor 别名列表。
+# 单分片场景：shard_count=1，predictor 别名对齐 routing.json / predictor 模板。
+# 缺失时 proxy 回退 flags settings（日志告警），生成后消除 open file failed。
+cat > ./conf/shard.json << SHARD_EOF
+{
+    "model_shard_conf_list": [
+        {
+            "model_name": "{MODEL_ID}",
+            "shard_count": 1,
+            "shard_predictor_alias_list": [
+                ["pred-fundscale-unirank-ht-8layer-v6-2-test"]
+            ]
+        }
+    ]
+}
+SHARD_EOF'
 {
     "rate_limit_conf_map": {
         "default": {
@@ -187,6 +208,24 @@ cat > ./conf/ratelimit.json << 'RATELIMIT_EOF'
     }
 }
 RATELIMIT_EOF
+
+# 2.5 本地分片配置（shard module 从 --conf_path 加载 shard.json）
+# 定义模型分片拓扑：每个模型的分片数及各分片对应的 predictor 别名列表。
+# 单分片场景：shard_count=1，predictor 别名对齐 routing.json / predictor 模板。
+# 缺失时 proxy 回退 flags settings（日志告警），生成后消除 open file failed。
+cat > ./conf/shard.json << SHARD_EOF
+{
+    "model_shard_conf_list": [
+        {
+            "model_name": "{MODEL_ID}",
+            "shard_count": 1,
+            "shard_predictor_alias_list": [
+                ["pred-fundscale-unirank-ht-8layer-v6-2-test"]
+            ]
+        }
+    ]
+}
+SHARD_EOF
 
 # 3. 扩展参数注入（serving_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾

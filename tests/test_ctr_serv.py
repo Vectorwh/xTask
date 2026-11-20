@@ -1358,7 +1358,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertNotIn('$/workspace', content)
 
     def test_proxy_local_conf_files_generated(self):
-        """enable_ucc=false 时 proxy 脚本生成本地 routing/timeout/ratelimit conf。"""
+        """enable_ucc=false 时 proxy 脚本生成本地 routing/timeout/ratelimit/shard conf。"""
         task_config = {"hardware_type": "gpu", "port": 9010,
                        "served_model_name": "ctr-model"}
         with tempfile.TemporaryDirectory() as tmp:
@@ -1382,6 +1382,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn("cat > ./conf/routing.json", content)
         self.assertIn("cat > ./conf/timeout.json", content)
         self.assertIn("cat > ./conf/ratelimit.json", content)
+        self.assertIn("cat > ./conf/shard.json", content)
         # routing.json 含 MODEL_ID 路由到 predictor/featureserver JSF 别名
         self.assertIn("ctr-model", content)
         self.assertIn("pred-fundscale-unirank-ht-8layer-v6-2-test", content)
@@ -1389,6 +1390,36 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn("--conf_path=./conf", content)
         self.assertIn("--routing_file=routing.json", content)
         self.assertIn("--conf_timeout_file=timeout.json", content)
+
+    def test_proxy_featureserver_alias_in_gflags(self):
+        """proxy gflags 含 --jsf_featureserver_alias，对齐 featureserver --platform。
+
+        回归测试：缺失时 ChannelManager::AddChannel name is empty
+        (jsf_service: com.jd.NineNService.Feature)，channel 创建失败。
+        """
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            proxy_script = os.path.join(tmp, "start_ctr_9n_proxy.sh")
+            with open(proxy_script) as f:
+                content = f.read()
+        self.assertIn(
+            "--jsf_featureserver_alias=fs-fundscale-unirank-combo-ht-test",
+            content,
+        )
+        self.assertIn(
+            "--jsf_featureserver_service=com.jd.NineNService.Feature", content
+        )
 
     def test_predictor_ratelimit_json_generated(self):
         """enable_ucc=false 时 predictor 脚本生成本地 ratelimit.json。"""
