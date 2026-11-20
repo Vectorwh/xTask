@@ -176,25 +176,7 @@ cat > ./conf/timeout.json << 'TIMEOUT_EOF'
 TIMEOUT_EOF
 
 # 2.4 本地限流配置（对齐 9n-proxy conf/ratelimit.json 格式）
-cat > ./conf/ratelimit.json << 'RATELIMIT_EOF
-
-# 2.5 本地分片配置（shard module 从 --conf_path 加载 shard.json）
-# 定义模型分片拓扑：每个模型的分片数及各分片对应的 predictor 别名列表。
-# 单分片场景：shard_count=1，predictor 别名对齐 routing.json / predictor 模板。
-# 缺失时 proxy 回退 flags settings（日志告警），生成后消除 open file failed。
-cat > ./conf/shard.json << SHARD_EOF
-{
-    "model_shard_conf_list": [
-        {
-            "model_name": "{MODEL_ID}",
-            "shard_count": 1,
-            "shard_predictor_alias_list": [
-                ["pred-fundscale-unirank-ht-8layer-v6-2-test"]
-            ]
-        }
-    ]
-}
-SHARD_EOF'
+cat > ./conf/ratelimit.json << 'RATELIMIT_EOF'
 {
     "rate_limit_conf_map": {
         "default": {
