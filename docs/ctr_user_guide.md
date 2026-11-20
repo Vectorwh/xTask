@@ -354,7 +354,7 @@ serving_extensiable_param:
 | --- | --- | --- |
 | `image_home` | `9n-predictor` | 镜像名前缀 |
 | `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件镜像（所有 CTR 服务统一使用） |
-| `cpu_image_name` | `openeuler24.03-cpu-dev` | CPU 硬件镜像（所有 CTR 服务统一使用） |
+| `cpu_image_name` | `jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-1.16.9-tf2.6.3-py38-cpu.119488976` | CPU 硬件镜像（所有 CTR 服务统一使用） |
 | `npu_image_name` | `openeuler24.03-cann9.0.0-dev` | NPU 硬件镜像（所有 CTR 服务统一使用） |
 | `https_proxy_url` / `http_proxy_url` | `http://bamboo-proxy.jd.com:80` | 下载发布包时代理 |
 | `serving_wait_time` | 10 | 后台启动后初始等待秒数 |

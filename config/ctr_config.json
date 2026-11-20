@@ -2,7 +2,7 @@
     "CTR_CONFIG": {
         "image_home": "9n-predictor",
         "gpu_image_name": "openeuler-cuda12.8-torch2.10-dev-20261008",
-        "cpu_image_name": "openeuler24.03-cpu-dev",
+        "cpu_image_name": "jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-1.16.9-tf2.6.3-py38-cpu.119488976",
         "npu_image_name": "openeuler24.03-cann9.0.0-dev",
         "https_proxy_url": "http://bamboo-proxy.jd.com:80",
         "http_proxy_url": "http://bamboo-proxy.jd.com:80",

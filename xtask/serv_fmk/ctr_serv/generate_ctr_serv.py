@@ -962,43 +962,6 @@ def generate_ctr_script(
     return output_file, path_mapping_in_container(output_file_path)
 
 
-# 系统依赖安装脚本模板/输出文件名
-SYSDEPS_TEMPLATE_NAME = "ctr_sysdeps_template.sh"
-SYSDEPS_SCRIPT_NAME = "install_ctr_sysdeps.sh"
-
-
-def generate_ctr_sysdeps_script(output_file_path):
-    """生成 CTR 系统依赖安装脚本（install_ctr_sysdeps.sh）。
-
-    确保 libzip.so.2 和 libmsgpack.so.3 在 OpenEuler 容器内可用：
-    dnf 官方源优先安装，soname 版本不匹配时源码编译回退。
-    脚本幂等——库已存在时快速跳过，不阻塞服务启动。
-
-    Args:
-        output_file_path: 脚本输出目录
-
-    Returns:
-        str: 生成的脚本文件名，模板缺失时返回空字符串
-    """
-    template_path = os.path.join(
-        "xtask/serv_fmk/ctr_serv/", SYSDEPS_TEMPLATE_NAME
-    )
-    if not os.path.isfile(template_path):
-        logging.warning("sysdeps template not found: %s", template_path)
-        return ""
-
-    with open(template_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    os.makedirs(output_file_path, exist_ok=True)
-    script_full_path = os.path.join(output_file_path, SYSDEPS_SCRIPT_NAME)
-    with open(script_full_path, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.chmod(script_full_path, 0o755)
-    logging.info("generate ctr sysdeps script: %s", script_full_path)
-    return SYSDEPS_SCRIPT_NAME
-
-
 def generate_ctr_serv_commands(
     task_config, framework_config, output_file_path=None, instance=None
 ):
@@ -1053,10 +1016,6 @@ def generate_ctr_serv_commands(
     # 由 scheduler 按服务名在对应主机容器中执行）。
     service_hosts = resolve_ctr_service_hosts(task_config)
 
-    # 生成系统依赖安装脚本（libzip.so.2 / libmsgpack.so.3），
-    # 各模板服务 startup_cmd 前置执行；库已存在时幂等跳过。
-    sysdeps_script = generate_ctr_sysdeps_script(output_file_path)
-
     commands = []
     for svc in services:
         name = svc.get("name", "")
@@ -1075,11 +1034,8 @@ def generate_ctr_serv_commands(
                     "generate ctr script failed for service %s.", name
                 )
                 return []
-            sysdeps_prefix = (
-                f"bash {sysdeps_script}; " if sysdeps_script else ""
-            )
             startup_cmd = (
-                f"cd {script_path}; {sysdeps_prefix}"
+                f"cd {script_path}; "
                 f"bash {start_serv_script};"
             )
         elif script_template:
@@ -1104,11 +1060,8 @@ def generate_ctr_serv_commands(
                     "(template %s).", name, script_template,
                 )
                 return []
-            sysdeps_prefix = (
-                f"bash {sysdeps_script}; " if sysdeps_script else ""
-            )
             startup_cmd = (
-                f"cd {script_path}; {sysdeps_prefix}"
+                f"cd {script_path}; "
                 f"bash {start_serv_script};"
             )
         elif startup_command:
