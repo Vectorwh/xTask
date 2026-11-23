@@ -2,7 +2,7 @@
     "CTR_CONFIG": {
         "image_home": "9n-predictor",
         "gpu_image_name": "openeuler-cuda12.8-torch2.10-dev-20261008",
-        "cpu_image_name": "jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-v1.5.0-tf1.15.4-py37-cuda10.0-gpu",
+        "cpu_image_name": "openeuler24.03-cpu-dev",
         "npu_image_name": "openeuler24.03-cann9.0.0-dev",
         "https_proxy_url": "http://bamboo-proxy.jd.com:80",
         "http_proxy_url": "http://bamboo-proxy.jd.com:80",
@@ -29,7 +29,7 @@
                 "script_template": "ctr_proxy_template.sh",
                 "gpus": "",
                 "shm_size": "4g",
-                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-proxy/9n_proxy_server_R2.3.7.tgz",
+                "download_url": "./9n_proxy_server_R2.3.9.tgz",
                 "optional": false
             },
             {
@@ -39,7 +39,7 @@
                 "script_template": "ctr_featureserver_template.sh",
                 "gpus": "",
                 "shm_size": "4g",
-                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-feature/R2.4/onefs_r2.4.7.tgz",
+                "download_url": "./onefs_r2.4.9.tgz",
                 "optional": false
             },
             {
@@ -49,7 +49,7 @@
                 "script_template": "ctr_remoteps_template.sh",
                 "gpus": "",
                 "shm_size": "4g",
-                "download_url": "https://tensorflow-public-repo.s3-internal.cn-north-1.jdcloud-oss.com/ps_online/9n_predictor_ps_R2.3.0_bf16.tgz",
+                "download_url": "./9n_predictor_ps_R2.4.2.tgz",
                 "optional": true,
                 "enable_key": "enable_remoteps",
                 "shard_count": 1
