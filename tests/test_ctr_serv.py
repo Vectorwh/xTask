@@ -2460,6 +2460,64 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         # flatten_cmd 以 if [ ! -f ... ] 开头，检查二进制不存在时才执行
         self.assertIn("if [ ! -f '/workspace/9n-predictor/bin/9n_predictor_server' ]", cmd)
 
+    def test_local_relative_path_uses_cp(self):
+        """download_url 为本地相对路径时用 cp 替代 wget。"""
+        svc = self._svc(download_url="./9n_proxy_server_R2.3.9.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # 不使用 wget
+        self.assertNotIn("wget", cmd)
+        # 用 cp 从 /workspace 下的绝对路径复制
+        self.assertIn("cp '/workspace/9n_proxy_server_R2.3.9.tgz'", cmd)
+        # 仍包含 tar 解压和扁平化/校验逻辑
+        self.assertIn("tar xzf", cmd)
+        self.assertIn("ERROR: binary not found at", cmd)
+
+    def test_local_absolute_path_uses_cp(self):
+        """download_url 为容器内绝对路径时原样使用 cp。"""
+        svc = self._svc(download_url="/data/release/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertNotIn("wget", cmd)
+        self.assertIn("cp '/data/release/pred.tgz'", cmd)
+
+    def test_local_bare_filename_resolves_to_workspace(self):
+        """download_url 为纯文件名（无 ./ 前缀）时解析到 /workspace 下。"""
+        svc = self._svc(download_url="onefs_r2.4.9.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("cp '/workspace/onefs_r2.4.9.tgz'", cmd)
+
+    def test_local_path_includes_existence_check(self):
+        """本地路径下载前检查文件是否存在，不存在则报错退出。"""
+        svc = self._svc(download_url="./pkg.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("if [ ! -f '/workspace/pkg.tgz' ]", cmd)
+        self.assertIn("ERROR: local release package not found at /workspace/pkg.tgz", cmd)
+
+    def test_local_path_no_proxy_env(self):
+        """本地路径下载不包含代理环境变量。"""
+        svc = self._svc(download_url="./pkg.tgz")
+        config = {"https_proxy_url": "http://proxy.jd.local:8080"}
+        cmd = ctr.generate_ctr_download_command(
+            config, svc, defaults=self._defaults()
+        )
+        self.assertNotIn("export https_proxy", cmd)
+
+    def test_remote_url_still_uses_wget(self):
+        """远程 URL 仍使用 wget（回归测试）。"""
+        svc = self._svc(download_url="https://oss.example.com/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("wget --no-verbose", cmd)
+        self.assertNotIn("cp '", cmd)
+
 
 class CtrMultiHostDeploymentTests(unittest.TestCase):
     """CTR 多机部署相关函数单元测试。

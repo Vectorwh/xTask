@@ -650,6 +650,37 @@ def _get_service_home(config, svc, defaults=None, output_file_path=None):
     )
 
 
+# 容器内 workspace 挂载点（ContainerConfig.working_dir）
+_CTR_CONTAINER_WORKSPACE = "/workspace"
+
+
+def _is_remote_download_url(url):
+    """判断 download_url 是否为远程 URL（http/https/ftp）。
+
+    非远程 URL 视为本地路径（如 ./pkg.tgz 或 /data/pkg.tgz），
+    在容器内通过 cp 复制而非 wget 下载。
+    """
+    stripped = str(url or "").strip()
+    return stripped.startswith(("http://", "https://", "ftp://"))
+
+
+def _resolve_local_download_path(download_url):
+    """将本地 download_url 解析为容器内绝对路径。
+
+    容器 working_dir 为 /workspace，宿主机 workspace 通过 volume
+    挂载到容器 /workspace，因此：
+      - 相对路径（./pkg.tgz 或 pkg.tgz）→ /workspace/pkg.tgz
+      - 绝对路径（/data/pkg.tgz）→ 原样返回（假定已是容器内路径）
+    """
+    path = str(download_url or "").strip()
+    if path.startswith("/"):
+        return path
+    # 去掉 ./ 前缀后拼接到 /workspace
+    while path.startswith("./"):
+        path = path[2:]
+    return f"{_CTR_CONTAINER_WORKSPACE}/{path}"
+
+
 def generate_ctr_download_command(
     config, svc, defaults=None, output_file_path=None
 ):
@@ -743,14 +774,26 @@ def generate_ctr_download_command(
         f"fi"
     )
 
-    # 幂等：二进制已存在则跳过；否则下载+解压+扁平化+校验+清理
+    # 获取方式：远程 URL 用 wget，本地路径用 cp（容器内 /workspace 下）
+    if _is_remote_download_url(download_url):
+        fetch_cmd = f"{proxy_env}wget --no-verbose -O {tgz_path} '{download_url}'"
+    else:
+        local_path = _resolve_local_download_path(download_url)
+        fetch_cmd = (
+            f"if [ ! -f '{local_path}' ]; then "
+            f"echo 'ERROR: local release package not found at {local_path}'; "
+            f"exit 1; "
+            f"fi && "
+            f"cp '{local_path}' {tgz_path}"
+        )
+
+    # 幂等：二进制已存在则跳过；否则获取+解压+扁平化+校验+清理
     return (
         f"if [ -f '{binary_path}' ]; then "
         f"echo 'Binary already exists at {binary_path}, skipping download.'; "
         f"else "
         f"mkdir -p {service_home} && "
-        f"{proxy_env}"
-        f"wget --no-verbose -O {tgz_path} '{download_url}' && "
+        f"{fetch_cmd} && "
         f"cd {service_home} && "
         f"tar xzf {tgz_path} && "
         f"rm -f {tgz_path} && "
