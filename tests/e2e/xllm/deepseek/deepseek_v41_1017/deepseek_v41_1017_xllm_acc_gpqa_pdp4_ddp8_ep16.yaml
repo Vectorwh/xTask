@@ -212,7 +212,7 @@ deployment:
       rpc_server_max_concurrency: 256
       max_concurrency: 256
       load_balance_policy: CAR
-      flow_max_queue_wait_ms: 15000
+      flow_max_queue_wait_ms: 600000
       flow_max_queued_requests_per_tenant: 512
       flow_max_queued_tokens_per_tenant: 8388608
       default_request_deadline_ms: 3600000
@@ -224,6 +224,11 @@ deployment:
       batch_credit_max_grant_units_per_router_tenant: 4096
       batch_credit_tenant_buckets: 1
       batch_credit_max_grant_units: 4096
+      # 2026-11-24 daily: first-output watchdog (60s) and vLLM HTTP timeout
+      # (60s) truncate requests before first token on long-queue PD cases;
+      # raise them to 1h to match the business deadline.
+      first_output_watchdog_timeout_ms: 3600000
+      vllm_http_timeout_ms: 3600000
     transfer_port_base: 26000
     service_binary_profile: auto
     etcd:
