@@ -233,30 +233,55 @@ RL_EOF
 $CTR_EXTENSIABLE_GFLAGS
 
 # 4. 更新模型注册 dict.conf
-# 模型数据目录自动探测（predictor 的 LocalVersionManager 扫描 path 下数字版本号子目录加载模型）：
-# 第一阶段——定位版本目录（包含 tf_models/ 的目录）：
+# 模型数据目录自动探测（predictor 的 LocalVersionManager 扫描 path 下
+# 纯数字命名的子目录作为版本号，从中加载模型文件）：
+# 第一阶段——定位版本目录（含 tf_models/ 的目录），每步验证目录存在：
 # 1. {MODEL_PATH}/tf_models 存在 → {MODEL_PATH} 即版本目录
-# 2. {MODEL_PATH} basename 为 tf_models → 父目录为版本目录
+# 2. {MODEL_PATH} basename 为 tf_models 且自身存在 → 父目录为版本目录
 # 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → {MODEL_PATH}/{MODEL_ID} 为版本目录
-# 4. 回退 {MODEL_PATH}/{MODEL_ID}，再回退 {MODEL_PATH}
-# 第二阶段——版本目录名为纯数字（时间戳版本号如 20261025123225299）时，
-# dict.conf path 取其父目录（模型根目录），LocalVersionManager 从中扫描版本号子目录；
-# 版本目录名非数字（扁平结构无版本子目录）时 path 直接指向该目录。
-VERSION_DIR="{MODEL_PATH}"
+# 4. {MODEL_PATH}/{MODEL_ID} 存在 → 取该目录
+# 5. {MODEL_PATH} 本身存在 → 取该目录
+# 6. 回退：{MODEL_PATH} 形如 <root>/<version>/tf_models 且该路径不存在时，
+#    尝试 <root>/tf_models（YAML 按生产结构填写但测试机为扁平结构）
+# 第二阶段——确保 path 下存在数字版本号子目录：
+# - 版本目录名纯数字（如 20261025123225299）→ path 取父目录（模型根目录），
+#   LocalVersionManager 从中扫描到该版本号子目录
+# - 版本目录名非数字（扁平结构）→ 在运行时目录下创建符号链接伪造数字
+#   版本号子目录，LocalVersionManager 经符号链接加载实际模型文件
+VERSION_DIR=""
 if [ -d "{MODEL_PATH}/tf_models" ]; then
     VERSION_DIR="{MODEL_PATH}"
-elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
+elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ] && [ -d "{MODEL_PATH}" ]; then
     VERSION_DIR="$(dirname "{MODEL_PATH}")"
 elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
     VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
 elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
     VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
+elif [ -d "{MODEL_PATH}" ]; then
+    VERSION_DIR="{MODEL_PATH}"
+elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
+    _MODEL_ROOT_GUESS="$(dirname "$(dirname "{MODEL_PATH}")")"
+    if [ -d "${_MODEL_ROOT_GUESS}/tf_models" ]; then
+        VERSION_DIR="${_MODEL_ROOT_GUESS}"
+    fi
 fi
+
+if [ -z "${VERSION_DIR}" ]; then
+    echo "ERROR: model_path not found or no model files: {MODEL_PATH}" >&2
+    exit 1
+fi
+
 if [[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]; then
     MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"
 else
-    MODEL_DATA_PATH="${VERSION_DIR}"
+    # 扁平结构：创建符号链接伪造数字版本号子目录供 LocalVersionManager 扫描
+    MODEL_LINK_ROOT="$(pwd)/model_versions"
+    rm -rf "${MODEL_LINK_ROOT}"
+    mkdir -p "${MODEL_LINK_ROOT}"
+    ln -sfn "${VERSION_DIR}" "${MODEL_LINK_ROOT}/00000000000000000"
+    MODEL_DATA_PATH="${MODEL_LINK_ROOT}"
 fi
+echo "INFO: model detection: VERSION_DIR=${VERSION_DIR} MODEL_DATA_PATH=${MODEL_DATA_PATH}"
 
 cat > "${DICT_CONF_FILE}" << EOF
 [

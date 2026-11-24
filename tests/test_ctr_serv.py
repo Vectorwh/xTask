@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -564,7 +565,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
 
     def test_dict_conf_model_path_auto_detection(self):
-        """dict.conf 模型路径两阶段探测：先定位版本目录，再按版本号决定模型根目录。"""
+        """dict.conf 模型路径两阶段探测：定位版本目录 + 确保 path 下有数字版本号子目录。"""
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -575,21 +576,16 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 第一阶段——VERSION_DIR 定位版本目录（4 步 if/elif）：
-            # 初始默认值为 {MODEL_PATH}
-            self.assertIn('VERSION_DIR="/mnt/models/ctr"', content)
+            # 第一阶段——VERSION_DIR 初始为空，6 步 if/elif 逐级探测：
+            self.assertIn('VERSION_DIR=""', content)
             # 1. {MODEL_PATH}/tf_models 存在 → {MODEL_PATH} 即版本目录
             self.assertIn(
                 'if [ -d "/mnt/models/ctr/tf_models" ]; then',
                 content,
             )
-            # 2. basename 为 tf_models → 父目录为版本目录
+            # 2. basename 为 tf_models 且自身存在 → 父目录为版本目录
             self.assertIn(
-                'elif [ "$(basename "/mnt/models/ctr")" = "tf_models" ]; then',
-                content,
-            )
-            self.assertIn(
-                'VERSION_DIR="$(dirname "/mnt/models/ctr")"',
+                'elif [ "$(basename "/mnt/models/ctr")" = "tf_models" ] && [ -d "/mnt/models/ctr" ]; then',
                 content,
             )
             # 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在
@@ -597,13 +593,21 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'elif [ -d "/mnt/models/ctr/ctr-model/tf_models" ]; then',
                 content,
             )
-            # 4. 回退 {MODEL_PATH}/{MODEL_ID}
+            # 4. {MODEL_PATH}/{MODEL_ID} 存在
             self.assertIn(
-                'VERSION_DIR="/mnt/models/ctr/ctr-model"',
+                'elif [ -d "/mnt/models/ctr/ctr-model" ]; then',
                 content,
             )
-            # 第二阶段——版本目录名纯数字时取模型根目录（父目录），
-            # 否则直接使用版本目录（扁平结构）
+            # 5. {MODEL_PATH} 本身存在
+            self.assertIn(
+                'elif [ -d "/mnt/models/ctr" ]; then',
+                content,
+            )
+            # 6. 扁平结构回退（model_path 含不存在的版本号目录时上溯）
+            self.assertIn("_MODEL_ROOT_GUESS=", content)
+            # 未找到任何模型目录时报错退出
+            self.assertIn('if [ -z "${VERSION_DIR}" ]; then', content)
+            # 第二阶段——纯数字取父目录，非数字创建符号链接伪造版本号
             self.assertIn(
                 '[[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]',
                 content,
@@ -612,9 +616,20 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"',
                 content,
             )
-            self.assertIn('MODEL_DATA_PATH="${VERSION_DIR}"', content)
+            self.assertIn('ln -sfn "${VERSION_DIR}"', content)
+            self.assertIn("/00000000000000000", content)
+            self.assertIn('MODEL_LINK_ROOT="$(pwd)/model_versions"', content)
+            # 诊断输出
+            self.assertIn('echo "INFO: model detection:', content)
             # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
             self.assertIn('"update_interval": -1', content)
+
+    def _extract_detection_snippet(self, content):
+        """从生成的脚本中提取模型路径两阶段探测代码片段。"""
+        return re.search(
+            r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
+            content, re.DOTALL,
+        )
 
     def test_dict_conf_version_dir_numeric_goes_to_model_root(self):
         """版本目录名纯数字时 MODEL_DATA_PATH 取模型根目录。
@@ -642,24 +657,28 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             # 提取探测片段并实际执行，验证 MODEL_DATA_PATH 解析正确
-            import re
-            snippet = re.search(
-                r'(VERSION_DIR=".*?\nif \[ -d.*?\nfi\nif \[\[.*?\nfi)',
-                content, re.DOTALL,
-            )
+            snippet = self._extract_detection_snippet(content)
             self.assertIsNotNone(snippet, "脚本应包含两阶段探测逻辑")
             result = subprocess.run(
                 ["bash", "-c", snippet.group(1) + '\necho "$MODEL_DATA_PATH"'],
                 capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            # 输出末行为 MODEL_DATA_PATH（首行为 INFO 诊断行）
+            last_line = result.stdout.strip().split("\n")[-1]
             self.assertEqual(
-                result.stdout.strip(), model_root,
+                last_line, model_root,
                 "版本目录名纯数字时 MODEL_DATA_PATH 应为模型根目录",
             )
 
-    def test_dict_conf_flat_structure_keeps_version_dir(self):
-        """扁平结构（版本目录名非数字）时 MODEL_DATA_PATH 保持版本目录。"""
+    def test_dict_conf_flat_structure_creates_symlink_farm(self):
+        """扁平结构（版本目录名非数字）时创建符号链接伪造数字版本号目录。
+
+        LocalVersionManager 仅识别纯数字命名的子目录作为版本号，
+        扁平结构 model_dir/tf_models 无版本号子目录 →
+        在 model_versions/ 下创建 00000000000000000 符号链接指向 model_dir，
+        path 指向 model_versions/ 供 LocalVersionManager 扫描加载。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             model_dir = os.path.join(tmp, "flat-model")
             tf_models_dir = os.path.join(model_dir, "tf_models")
@@ -677,20 +696,75 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            import re
-            snippet = re.search(
-                r'(VERSION_DIR=".*?\nif \[ -d.*?\nfi\nif \[\[.*?\nfi)',
-                content, re.DOTALL,
-            )
+            snippet = self._extract_detection_snippet(content)
             self.assertIsNotNone(snippet)
+            # 在临时目录中执行，符号链接创建在 {tmp}/model_versions/
             result = subprocess.run(
-                ["bash", "-c", snippet.group(1) + '\necho "$MODEL_DATA_PATH"'],
+                ["bash", "-c",
+                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
                 capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            last_line = result.stdout.strip().split("\n")[-1]
+            self.assertTrue(
+                last_line.endswith("/model_versions"),
+                f"扁平结构时 MODEL_DATA_PATH 应指向 model_versions，实际: {last_line}",
+            )
+            # 符号链接 00000000000000000 应存在且指向版本目录
+            link_path = os.path.join(last_line, "00000000000000000")
+            self.assertTrue(
+                os.path.islink(link_path), "应创建数字版本号符号链接",
+            )
             self.assertEqual(
-                result.stdout.strip(), model_dir,
-                "扁平结构时 MODEL_DATA_PATH 应为版本目录本身",
+                os.path.realpath(link_path), os.path.realpath(model_dir),
+                "符号链接应指向版本目录",
+            )
+
+    def test_dict_conf_nonexistent_version_falls_back_to_flat(self):
+        """YAML 按生产结构填写但测试机为扁平结构时回退到 <root>/tf_models。
+
+        model_path = <root>/<version>/tf_models 且 <version> 不存在 →
+        第 6 步回退尝试 <root>/tf_models（扁平结构），
+        创建符号链接伪造数字版本号目录。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            model_root = os.path.join(tmp, "model-root")
+            tf_models_dir = os.path.join(model_root, "tf_models")
+            os.makedirs(tf_models_dir)
+            # model_path 指向不存在的版本号目录下的 tf_models
+            fake_version_path = os.path.join(
+                model_root, "20261025123225299", "tf_models"
+            )
+
+            config = self._task_config(
+                model_path=fake_version_path, served_model_name="test-model"
+            )
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(config, tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            snippet = self._extract_detection_snippet(content)
+            self.assertIsNotNone(snippet)
+            result = subprocess.run(
+                ["bash", "-c",
+                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            last_line = result.stdout.strip().split("\n")[-1]
+            self.assertTrue(
+                last_line.endswith("/model_versions"),
+                f"回退后应创建符号链接，实际: {last_line}",
+            )
+            link_path = os.path.join(last_line, "00000000000000000")
+            self.assertEqual(
+                os.path.realpath(link_path), os.path.realpath(model_root),
+                "符号链接应指向回退发现的扁平模型目录",
             )
 
     def test_gflags_generated_inline_with_heredoc(self):
@@ -2047,7 +2121,6 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         LocalVersionManager 扫描 model_root 下版本号子目录，
         version_manager.conf path/cfsPath 必须指向 model_root。
         """
-        import re
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
         defaults["allinone_services"] = (
@@ -2081,7 +2154,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             snippet = re.search(
-                r'(VERSION_DIR=".*?\nif \[ -d.*?\nfi\nif \[\[.*?\nfi)',
+                r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
                 content, re.DOTALL,
             )
             self.assertIsNotNone(snippet, "remoteps 脚本应包含两阶段探测")
@@ -2090,9 +2163,72 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+            last_line = result.stdout.strip().split("\n")[-1]
             self.assertEqual(
-                result.stdout.strip(), model_root,
+                last_line, model_root,
                 "版本目录名纯数字时 path/cfsPath 应为模型根目录",
+            )
+
+    def test_remoteps_flat_structure_creates_symlink_farm(self):
+        """remoteps 扁平结构时创建符号链接伪造数字版本号目录。
+
+        LocalVersionManager 仅识别纯数字命名的子目录作为版本号，
+        扁平结构无版本号子目录 → 创建 00000000000000000 符号链接。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 1}]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            model_dir = os.path.join(tmp, "flat-sparse")
+            tf_models_dir = os.path.join(model_dir, "tf_models")
+            os.makedirs(tf_models_dir)
+            task_config = {
+                "hardware_type": "gpu", "port": 9010,
+                "served_model_name": "test-model-001",
+                "model_path": tf_models_dir,
+            }
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(script_path) as f:
+                content = f.read()
+            snippet = re.search(
+                r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
+                content, re.DOTALL,
+            )
+            self.assertIsNotNone(snippet)
+            result = subprocess.run(
+                ["bash", "-c",
+                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
+                capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            last_line = result.stdout.strip().split("\n")[-1]
+            self.assertTrue(
+                last_line.endswith("/model_versions"),
+                f"扁平结构时 path/cfsPath 应指向 model_versions，实际: {last_line}",
+            )
+            link_path = os.path.join(last_line, "00000000000000000")
+            self.assertTrue(
+                os.path.islink(link_path), "应创建数字版本号符号链接",
+            )
+            self.assertEqual(
+                os.path.realpath(link_path), os.path.realpath(model_dir),
+                "符号链接应指向版本目录",
             )
 
     def test_featureserver_template_fs_config_model_configs(self):
