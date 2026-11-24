@@ -899,6 +899,9 @@ def generate_ctr_lib_download_command(
 
     # 定位并复制动态库：libfg 包内部结构未知（可能扁平或含嵌套目录），
     # 用 find 在解压目录中按 *.so / *.so.* 定位全部动态库并复制到 lib/。
+    # 同时匹配符号链接（-type l）——libssl.so.10 等依赖通常是指向
+    # libssl.so.1.0.2k 的符号链接，仅 -type f 会漏掉链接名导致 dlopen
+    # 找不到依赖库；cp -fL 解引用链接生成真实文件。
     # find 未命中时返回 0（非错误），由后续 verify_cmd 校验兜底。
     #
     # 重要：本命令通过 exec_in_container 的 sh -c "<cmd>" 执行
@@ -909,8 +912,8 @@ def generate_ctr_lib_download_command(
     #      再将 \\ 转义为 \，容器内 find 收到 \( \) 和 \;
     #   3. find -exec 的 {} 写成 {{}}（f-string 转义）
     relocate_cmd = (
-        f"find {lib_extract} -type f \\\\( -name '*.so' -o -name '*.so.*' \\\\) "
-        f"-exec cp -f {{}} {lib_dir}/ \\\\; 2>/dev/null || true"
+        f"find {lib_extract} \\\\( -type f -o -type l \\\\) \\\\( -name '*.so' -o -name '*.so.*' \\\\) "
+        f"-exec cp -fL {{}} {lib_dir}/ \\\\; 2>/dev/null || true"
     )
 
     # 校验：libfg.so 不在预期路径则报错（列出 lib/ 实际内容辅助排查），

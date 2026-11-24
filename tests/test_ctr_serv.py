@@ -2604,6 +2604,20 @@ class GenerateCtrLibDownloadCommandTests(unittest.TestCase):
         self.assertIn("-name '*.so'", cmd)
         self.assertIn("/workspace/9n_feature_server/lib/", cmd)
 
+    def test_find_matches_symlinks_for_lib_dependencies(self):
+        """find 同时匹配普通文件和符号链接，cp -fL 解引用生成真实文件。
+
+        libssl.so.10 等依赖在包内通常是指向 libssl.so.1.0.2k 的符号链接，
+        仅 -type f 会漏掉链接名导致 dlopen 找不到依赖库。
+        """
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        # 同时匹配 -type f 和 -type l
+        self.assertIn("-type f -o -type l", cmd)
+        # cp -fL 解引用符号链接
+        self.assertIn("cp -fL", cmd)
+
     def test_idempotent_skip_when_libfg_exists(self):
         """libfg.so 已存在时跳过下载（幂等设计）。"""
         cmd = ctr.generate_ctr_lib_download_command(
