@@ -64,7 +64,18 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --conf_timeout_file=timeout.json
 --routing_file=routing.json
 
-# 本地 allinone 部署关闭 DUCC，回退本地 conf（routing.json/timeout.json/ratelimit.json）
+# 本地 allinone 部署关闭 DUCC，回退本地 conf（routing.json/timeout.json/ratelimit.json/shard.json）
+#
+# 已知启动日志 ERROR（enable_ucc=false 时的二进制启动时序问题，不影响功能）：
+#   1. shard_module.cc: "shard conf json2pb error: ucc shard conf err: model_shard_conf_list:
+#      Cannot find field." — shard module 启动时先尝试 UCC 拉取分片配置，UCC 关闭返回空
+#      响应导致 json2pb 解析失败，随后回退加载本地 ./conf/shard.json（见 2.5 节）。
+#   2. channel_manager.cc: "ChannelManager::AddChannel name is empty, jsf_service:
+#      com.jd.NineNService.Feature" — ChannelManager 启动时先尝试 UCC 获取 channel 名称，
+#      UCC 关闭返回空名称，随后回退使用 --jsf_featureserver_alias gflag 创建 channel。
+#   3. ucc_client.cc: "ucc disable." — INFO 日志，确认 UCC 已关闭。
+# 上述 ERROR 均出现在 "ucc disable." INFO 之前，属 UCC 路径的预期失败。
+# 验证回退成功：确认其后无新增同类 ERROR，且测试请求可正常路由到 predictor/featureserver。
 --enable_ucc=false
 
 ################################################################################
