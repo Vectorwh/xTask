@@ -29,6 +29,44 @@ from xtask.core.xllm_service_config import (
 )
 
 
+
+def _extract_task_hosts(task_config: dict) -> list:
+    """Collect all unique host IPs/addresses from a task config.
+
+    Scans deployment.master_host, pd_instances/service_instances/instances
+    node hosts, and xllm_service coordinator/router hosts. Returns a
+    sorted list suitable for appending to no_proxy.
+    """
+    hosts: set = set()
+    deployment = task_config.get("deployment") or {}
+
+    master = deployment.get("master_host")
+    if master:
+        hosts.add(str(master))
+
+    for key in ("pd_instances", "service_instances", "instances"):
+        for instance in deployment.get(key) or []:
+            if isinstance(instance, dict):
+                h = instance.get("host") or instance.get("group_master_host")
+                if h:
+                    hosts.add(str(h))
+                for node in instance.get("nodes") or []:
+                    if isinstance(node, dict) and node.get("host"):
+                        hosts.add(str(node.get("host")))
+
+    xs = deployment.get("xllm_service") or {}
+    for key in ("coordinators", "routers"):
+        for member in xs.get(key) or []:
+            if isinstance(member, dict) and member.get("host"):
+                hosts.add(str(member.get("host")))
+
+    # Also pick up top-level host_addr if it is a real IP
+    addr = task_config.get("host_addr") or ""
+    if addr and addr not in ("0.0.0.0", ""):
+        hosts.add(str(addr))
+
+    return sorted(hosts)
+
 class Json_Reader:
     """XLLM配置管理类"""
     
@@ -268,6 +306,21 @@ class ContainerConfigBuilder:
         
         # 添加框架配置中的环境变量
         environment.update(engine_config.get("environment", {}))
+
+        # Replace CIDR-based no_proxy (not honored by Python urllib/aiohttp)
+        # with actual host IPs from the task config, so benchmark requests
+        # bypass the HTTP proxy for all in-case addresses.
+        _task_hosts = _extract_task_hosts(task_config)
+        if _task_hosts:
+            _base_np = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+            _existing_np = {
+                h.strip()
+                for h in environment.get("no_proxy", "").split(",")
+                if h.strip() and "/" not in h
+            }
+            _merged_np = _base_np | _existing_np | set(_task_hosts)
+            environment["no_proxy"] = ",".join(sorted(_merged_np))
+            environment["NO_PROXY"] = environment["no_proxy"]
         
         # 构建容器配置
         container_config = ContainerConfig(
