@@ -140,7 +140,8 @@ JSF_EOF
 #   extractorConfig cache 参数: 对齐生产值（缓存关闭，测试场景无需缓存）
 #   fgConfig.dagsLocalPath: FG DAG 目录路径
 #   fgConfig.is_tensor_response: false（返回原始特征而非 tensor）
-# 模型数据目录自动探测（同 predictor/remoteps 模板逻辑）：
+# 模型数据目录自动探测（featureserver 定位版本目录用于 feature_def.json/dags，
+# 与 predictor/remoteps 不同：后者的 LocalVersionManager 需要模型根目录）：
 # 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
 # 2. {MODEL_PATH} basename 为 tf_models → 取父目录
 # 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → 模型在 {MODEL_ID} 子目录下

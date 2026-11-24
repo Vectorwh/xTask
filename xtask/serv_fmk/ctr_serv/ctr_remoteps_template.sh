@@ -116,20 +116,29 @@ JSF_EOF
 #   path: 模型数据根目录
 #   cfsPath: 模型数据目录，LocalVersionManager 扫描其下数字版本号子目录加载模型
 #   dataClassName: 数据管理器类名，SparseTable 对应稀疏参数表
-# 模型数据目录自动探测（同 predictor 模板逻辑）：
-# 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
-# 2. {MODEL_PATH} basename 为 tf_models → 取父目录
-# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → 模型在 {MODEL_ID} 子目录下
+# 模型数据目录自动探测（remoteps 的 LocalVersionManager 扫描 cfsPath 下数字版本号子目录加载模型）：
+# 第一阶段——定位版本目录（包含 tf_models/ 的目录）：
+# 1. {MODEL_PATH}/tf_models 存在 → {MODEL_PATH} 即版本目录
+# 2. {MODEL_PATH} basename 为 tf_models → 父目录为版本目录
+# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → {MODEL_PATH}/{MODEL_ID} 为版本目录
 # 4. 回退 {MODEL_PATH}/{MODEL_ID}，再回退 {MODEL_PATH}
-MODEL_DATA_PATH="{MODEL_PATH}"
+# 第二阶段——版本目录名为纯数字（时间戳版本号如 20261025123225299）时，
+# path/cfsPath 取其父目录（模型根目录），LocalVersionManager 从中扫描版本号子目录；
+# 版本目录名非数字（扁平结构无版本子目录）时直接指向该目录。
+VERSION_DIR="{MODEL_PATH}"
 if [ -d "{MODEL_PATH}/tf_models" ]; then
-    MODEL_DATA_PATH="{MODEL_PATH}"
+    VERSION_DIR="{MODEL_PATH}"
 elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
-    MODEL_DATA_PATH="$(dirname "{MODEL_PATH}")"
+    VERSION_DIR="$(dirname "{MODEL_PATH}")"
 elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
-    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+    VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
 elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
-    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+    VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
+fi
+if [[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]; then
+    MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"
+else
+    MODEL_DATA_PATH="${VERSION_DIR}"
 fi
 
 cat > ./conf/version_manager.conf << EOF
