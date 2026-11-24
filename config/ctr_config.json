@@ -40,6 +40,7 @@
                 "gpus": "",
                 "shm_size": "4g",
                 "download_url": "./onefs_r2.4.9.tgz",
+                "lib_download_url": "http://storage.jd.local/pinoctl/onefg/libfg_2_3_10_pb392.tgz",
                 "optional": false
             },
             {

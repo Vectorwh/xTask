@@ -2519,6 +2519,168 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
         self.assertNotIn("cp '", cmd)
 
 
+class GenerateCtrLibDownloadCommandTests(unittest.TestCase):
+    """generate_ctr_lib_download_command 单元测试（lib 依赖包下载模式）。
+
+    覆盖 featureserver libfg 等动态库依赖包的下载+解压+复制命令生成，
+    以及 _get_service_lib_download_url 的 URL 解析优先级。
+    """
+
+    LIB_URL = "http://storage.jd.local/pinoctl/onefg/libfg_2_3_10_pb392.tgz"
+
+    def _svc(self, **overrides):
+        svc = {
+            "name": "9n_featureserver",
+            "base_name": "9n_featureserver",
+            "lib_download_url": self.LIB_URL,
+        }
+        svc.update(overrides)
+        return svc
+
+    def _defaults(self, **overrides):
+        defaults = {
+            "featureserver_home": "/workspace/9n_feature_server",
+            "allinone_services": [],
+        }
+        defaults.update(overrides)
+        return defaults
+
+    # ---- _get_service_lib_download_url ----
+
+    def test_url_resolver_empty_when_no_url(self):
+        """服务条目无 lib_download_url 时解析为空字符串。"""
+        url = ctr._get_service_lib_download_url(
+            {}, self._svc(lib_download_url=""), defaults=self._defaults()
+        )
+        self.assertEqual(url, "")
+
+    def test_url_resolver_reads_svc_field(self):
+        """URL 解析读取服务条目 lib_download_url 字段。"""
+        url = ctr._get_service_lib_download_url(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertEqual(url, self.LIB_URL)
+
+    def test_url_resolver_task_config_overrides_svc(self):
+        """task YAML {base_name}_lib_download_url 优先于服务条目。"""
+        config = {
+            "9n_featureserver_lib_download_url": "http://override.example.com/lib.tgz"
+        }
+        url = ctr._get_service_lib_download_url(
+            config, self._svc(), defaults=self._defaults()
+        )
+        self.assertEqual(url, "http://override.example.com/lib.tgz")
+
+    def test_url_resolver_task_config_empty_disables(self):
+        """task YAML 显式置空 lib_download_url 时解析为空。"""
+        config = {"9n_featureserver_lib_download_url": ""}
+        url = ctr._get_service_lib_download_url(
+            config, self._svc(), defaults=self._defaults()
+        )
+        self.assertEqual(url, "")
+
+    # ---- generate_ctr_lib_download_command ----
+
+    def test_returns_empty_when_no_lib_download_url(self):
+        """lib_download_url 为空时返回空字符串。"""
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(lib_download_url=""), defaults=self._defaults()
+        )
+        self.assertEqual(cmd, "")
+
+    def test_generates_wget_tar_find_command(self):
+        """远程 URL 生成 wget+tar+find 下载解压复制命令。"""
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn("wget --no-verbose", cmd)
+        self.assertIn(self.LIB_URL, cmd)
+        self.assertIn("tar xzf", cmd)
+        # 临时文件路径用 base_name
+        self.assertIn("/tmp/9n_featureserver_lib.tgz", cmd)
+        self.assertIn("/tmp/9n_featureserver_lib_extract", cmd)
+        # find 定位 .so 文件并复制到 {service_home}/lib/
+        self.assertIn("find /tmp/9n_featureserver_lib_extract", cmd)
+        self.assertIn("-name '*.so'", cmd)
+        self.assertIn("/workspace/9n_feature_server/lib/", cmd)
+
+    def test_idempotent_skip_when_libfg_exists(self):
+        """libfg.so 已存在时跳过下载（幂等设计）。"""
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn("if [ -f '", cmd)
+        self.assertIn("skipping lib download", cmd)
+        # libfg.so 路径：{featureserver_home}/lib/libfg.so
+        self.assertIn(
+            "/workspace/9n_feature_server/lib/libfg.so", cmd
+        )
+
+    def test_libfg_verify_path(self):
+        """校验 libfg.so 位于 {service_home}/lib/libfg.so。"""
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn(
+            "if [ ! -f '/workspace/9n_feature_server/lib/libfg.so' ]", cmd
+        )
+        self.assertIn("ERROR: libfg.so not found at", cmd)
+
+    def test_task_config_lib_url_overrides_svc(self):
+        """task YAML 的 {base_name}_lib_download_url 优先于服务定义。"""
+        config = {
+            "9n_featureserver_lib_download_url": "http://override.example.com/lib.tgz"
+        }
+        cmd = ctr.generate_ctr_lib_download_command(
+            config, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn("http://override.example.com/lib.tgz", cmd)
+        self.assertNotIn(self.LIB_URL, cmd)
+
+    def test_task_config_empty_lib_url_disables_download(self):
+        """task YAML 显式置空 lib_download_url 时禁用下载。"""
+        config = {"9n_featureserver_lib_download_url": ""}
+        cmd = ctr.generate_ctr_lib_download_command(
+            config, self._svc(), defaults=self._defaults()
+        )
+        self.assertEqual(cmd, "")
+
+    def test_proxy_env_included_when_configured(self):
+        """配置代理时下载命令包含 proxy 环境变量。"""
+        config = {"https_proxy_url": "http://proxy.jd.local:8080"}
+        cmd = ctr.generate_ctr_lib_download_command(
+            config, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn("export https_proxy=http://proxy.jd.local:8080", cmd)
+
+    def test_local_path_uses_cp(self):
+        """lib_download_url 为本地路径时用 cp 替代 wget。"""
+        svc = self._svc(lib_download_url="./libfg.tgz")
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertNotIn("wget", cmd)
+        self.assertIn("cp '/workspace/libfg.tgz'", cmd)
+        # 本地路径包含存在性检查
+        self.assertIn("if [ ! -f '/workspace/libfg.tgz' ]", cmd)
+
+    def test_cleanup_temp_files(self):
+        """命令包含临时文件清理。"""
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, self._svc(), defaults=self._defaults()
+        )
+        self.assertIn("rm -f /tmp/9n_featureserver_lib.tgz", cmd)
+        self.assertIn("rm -rf /tmp/9n_featureserver_lib_extract", cmd)
+
+    def test_svc_home_field_used_for_lib_dir(self):
+        """服务条目 home 字段决定 lib 目录位置。"""
+        svc = self._svc(home="/opt/9n_feature_server")
+        cmd = ctr.generate_ctr_lib_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        self.assertIn("/opt/9n_feature_server/lib/libfg.so", cmd)
+
+
 class CtrMultiHostDeploymentTests(unittest.TestCase):
     """CTR 多机部署相关函数单元测试。
 

@@ -3028,6 +3028,7 @@ def _prepare_runtime_dependencies(context):
     if is_ctr_engine:
         from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
             generate_ctr_download_command,
+            generate_ctr_lib_download_command,
             get_allinone_services,
         )
 
@@ -3098,6 +3099,47 @@ def _prepare_runtime_dependencies(context):
                 name,
                 (download_result.stdout or "").strip().splitlines()[-1]
                 if download_result.stdout else "ok",
+            )
+
+            # lib 依赖包下载（如 featureserver 的 libfg）：主发布包
+            # 有时不含全部动态库，lib_download_url 非空时独立下载解压
+            # 到 {service_home}/lib/，供启动脚本 LD_LIBRARY_PATH 加载。
+            lib_download_cmd = generate_ctr_lib_download_command(
+                task_config, svc,
+                output_file_path=context.output_file_path,
+            )
+            if not lib_download_cmd:
+                continue
+
+            logging.info(
+                "CTR service %s: downloading lib package in container %s%s",
+                name, svc_config.container_name,
+                f" on host {svc_host}" if svc_host else "",
+            )
+            lib_result = svc_manager.exec_in_container(
+                svc_config.container_name,
+                lib_download_cmd,
+                timeout=600,
+                user="root",
+            )
+            if not lib_result.success:
+                parts = []
+                if lib_result.stdout and lib_result.stdout.strip():
+                    parts.append(f"stdout: {lib_result.stdout.strip()}")
+                if lib_result.stderr and lib_result.stderr.strip():
+                    parts.append(f"stderr: {lib_result.stderr.strip()}")
+                detail = "; ".join(parts) or "unknown error"
+                _fail_stage(
+                    context,
+                    f"CTR service {name} lib package download "
+                    f"failed: {detail}",
+                )
+                return
+            logging.info(
+                "CTR service %s: lib package ready (%s)",
+                name,
+                (lib_result.stdout or "").strip().splitlines()[-1]
+                if lib_result.stdout else "ok",
             )
 
     else:

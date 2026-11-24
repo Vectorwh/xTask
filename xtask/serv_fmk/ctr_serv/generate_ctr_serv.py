@@ -804,6 +804,145 @@ def generate_ctr_download_command(
     )
 
 
+def _get_service_lib_download_url(config, svc, defaults=None):
+    """解析服务 lib 依赖包下载 URL（如 featureserver 的 libfg）。
+
+    优先级：task YAML 的 {base_name}_lib_download_url > 服务条目
+    lib_download_url，与 _get_service_download_url 同模式。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict
+        defaults: ctr_config.json 默认值字典（保留接口对称，当前未使用）
+
+    Returns:
+        str: lib 下载 URL，空字符串表示无 lib 依赖需下载
+    """
+    base_name = svc.get("base_name", svc.get("name", ""))
+
+    # task YAML 便捷覆盖：{base_name}_lib_download_url
+    override_key = f"{base_name}_lib_download_url"
+    override_url = config.get(override_key)
+    if override_url is not None:
+        return str(override_url).strip()
+
+    # 服务条目中的 lib_download_url（ctr_config.json 或 task YAML）
+    return str(svc.get("lib_download_url", "") or "").strip()
+
+
+def generate_ctr_lib_download_command(
+    config, svc, defaults=None, output_file_path=None
+):
+    """生成 CTR 服务 lib 依赖包下载+解压命令（如 featureserver 的 libfg）。
+
+    主发布包（download_url）有时不含全部动态库依赖（如 featureserver
+    的 libfg.so 需独立获取）。本命令下载 lib .tgz 包，解压后将包内所有
+    .so 文件复制到 {service_home}/lib/，供启动脚本通过
+    LD_LIBRARY_PATH 和 --onefg_dynamic_lib_path 加载。
+
+    幂等设计：{service_home}/lib/libfg.so 已存在时跳过下载。
+
+    Args:
+        config: 任务配置（task_config）
+        svc: 服务条目 dict（含 name/base_name/lib_download_url 等）
+        defaults: ctr_config.json 默认值字典
+        output_file_path: 任务输出目录（宿主机路径），home 为空时
+            lib 解压到 {output_dir}/{service_dir}/lib 下
+
+    Returns:
+        str: lib 下载命令字符串；lib_download_url 为空时返回空字符串
+    """
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+
+    lib_url = _get_service_lib_download_url(config, svc, defaults)
+    if not lib_url:
+        return ""
+
+    base_name = svc.get("base_name", svc.get("name", ""))
+    service_home = _get_service_home(
+        config, svc, defaults, output_file_path=output_file_path
+    )
+    lib_dir = f"{service_home}/lib"
+    libfg_path = f"{lib_dir}/libfg.so"
+
+    # 代理设置（与主发布包下载一致：内网 OSS 可能需要代理）
+    https_proxy = (
+        config.get("https_proxy_url")
+        or defaults.get("https_proxy_url", "")
+    )
+    http_proxy = (
+        config.get("http_proxy_url")
+        or defaults.get("http_proxy_url", "")
+    )
+    proxy_env = ""
+    if https_proxy:
+        proxy_env += f"export https_proxy={https_proxy}; "
+    if http_proxy:
+        proxy_env += f"export http_proxy={http_proxy}; "
+
+    lib_tgz = f"/tmp/{base_name}_lib.tgz"
+    lib_extract = f"/tmp/{base_name}_lib_extract"
+
+    # 获取方式：远程 URL 用 wget，本地路径用 cp（容器内 /workspace 下）
+    if _is_remote_download_url(lib_url):
+        fetch_cmd = f"{proxy_env}wget --no-verbose -O {lib_tgz} '{lib_url}'"
+    else:
+        local_path = _resolve_local_download_path(lib_url)
+        fetch_cmd = (
+            f"if [ ! -f '{local_path}' ]; then "
+            f"echo 'ERROR: local lib package not found at {local_path}'; "
+            f"exit 1; "
+            f"fi && "
+            f"cp '{local_path}' {lib_tgz}"
+        )
+
+    # 定位并复制动态库：libfg 包内部结构未知（可能扁平或含嵌套目录），
+    # 用 find 在解压目录中按 *.so / *.so.* 定位全部动态库并复制到 lib/。
+    # find 未命中时返回 0（非错误），由后续 verify_cmd 校验兜底。
+    #
+    # 重要：本命令通过 exec_in_container 的 sh -c "<cmd>" 执行
+    # （shell=True），因此：
+    #   1. 不能使用双引号——会破坏外层 sh -c "..." 的引号配对
+    #   2. find 分组的 \( \) 和 -exec 终结符 \; 必须写成 \\\\( \\\\)
+    #      和 \\\\;——外层 double-quote 中 \\\\ 转义为 \\，宿主 shell
+    #      再将 \\ 转义为 \，容器内 find 收到 \( \) 和 \;
+    #   3. find -exec 的 {} 写成 {{}}（f-string 转义）
+    relocate_cmd = (
+        f"find {lib_extract} -type f \\\\( -name '*.so' -o -name '*.so.*' \\\\) "
+        f"-exec cp -f {{}} {lib_dir}/ \\\\; 2>/dev/null || true"
+    )
+
+    # 校验：libfg.so 不在预期路径则报错（列出 lib/ 实际内容辅助排查），
+    # 避免延迟到启动脚本才失败。
+    verify_cmd = (
+        f"if [ ! -f '{libfg_path}' ]; then "
+        f"echo 'ERROR: libfg.so not found at {libfg_path} "
+        f"after lib package extraction'; "
+        f"find {lib_dir} -maxdepth 3 2>/dev/null | head -30; "
+        f"exit 1; "
+        f"fi"
+    )
+
+    # 幂等：libfg.so 已存在则跳过；否则获取+解压+复制+校验+清理
+    return (
+        f"if [ -f '{libfg_path}' ]; then "
+        f"echo 'libfg.so already exists at {libfg_path}, "
+        f"skipping lib download.'; "
+        f"else "
+        f"mkdir -p {lib_dir} && "
+        f"{fetch_cmd} && "
+        f"rm -rf {lib_extract} && mkdir -p {lib_extract} && "
+        f"tar xzf {lib_tgz} -C {lib_extract} && "
+        f"rm -f {lib_tgz} && "
+        f"{relocate_cmd} && "
+        f"rm -rf {lib_extract} && "
+        f"{verify_cmd} && "
+        f"echo 'Downloaded and extracted {lib_url} to {lib_dir}'; "
+        f"fi"
+    )
+
+
 def _build_script_params(config, output_file_path=None):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
