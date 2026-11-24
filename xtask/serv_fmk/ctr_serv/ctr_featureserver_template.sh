@@ -130,11 +130,63 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 </configuration>
 JSF_EOF
 
-# 2.2 fs_config.json 占位（featureserver 启动需要，内容由 DUCC 或本地热更新填充）
-# 若容器内已有 fs_config.json 则跳过（镜像预置或挂载）
-if [ ! -f ./conf/fs_config.json ]; then
-    echo '{}' > ./conf/fs_config.json
+# 2.2 fs_config.json（featureserver 模型配置，强依赖）
+# enable_fs_hot_update=true 时二进制解析本文件注册模型特征提取器；
+# 空对象 {} 缺少 modelConfigs 键，导致 "parse json failed: key not found,
+# key=model_configs" 启动失败（onefs_resource.cc 解析报错）。
+# 字段对齐生产 fs_config.json 结构（camelCase）：
+#   modelName: 模型名称，与 predictor/remoteps 的 MODEL_ID 一致
+#   extractorConfig.featureDefLocalPath: feature_def.json 路径
+#   extractorConfig cache 参数: 对齐生产值（缓存关闭，测试场景无需缓存）
+#   fgConfig.dagsLocalPath: FG DAG 目录路径
+#   fgConfig.is_tensor_response: false（返回原始特征而非 tensor）
+# 模型数据目录自动探测（同 predictor/remoteps 模板逻辑）：
+# 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
+# 2. {MODEL_PATH} basename 为 tf_models → 取父目录
+# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → 模型在 {MODEL_ID} 子目录下
+# 4. 回退 {MODEL_PATH}/{MODEL_ID}，再回退 {MODEL_PATH}
+MODEL_DATA_PATH="{MODEL_PATH}"
+if [ -d "{MODEL_PATH}/tf_models" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}"
+elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
+    MODEL_DATA_PATH="$(dirname "{MODEL_PATH}")"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
 fi
+
+# 探测 feature_def.json 和 dags 目录（模型数据目录优先，发布包 conf/ 回退）
+FEATURE_DEF_PATH="${MODEL_DATA_PATH}/feature_def.json"
+DAGS_PATH="${MODEL_DATA_PATH}/dags"
+if [ ! -f "${FEATURE_DEF_PATH}" ] && [ -f "{FEATURESERVER_HOME}/conf/feature_def.json" ]; then
+    FEATURE_DEF_PATH="{FEATURESERVER_HOME}/conf/feature_def.json"
+fi
+if [ ! -d "${DAGS_PATH}" ] && [ -d "{FEATURESERVER_HOME}/conf/onefg/dags" ]; then
+    DAGS_PATH="{FEATURESERVER_HOME}/conf/onefg/dags"
+fi
+
+cat > ./conf/fs_config.json << EOF
+{
+  "modelConfigs": [
+    {
+      "extractorConfig": {
+        "cache_common_capacity_threshold": 1000000,
+        "cache_item_capacity_threshold": 1000000,
+        "cache_ttl": 60,
+        "featureDefLocalPath": "${FEATURE_DEF_PATH}",
+        "is_feature_cache_enable": false,
+        "is_rt_feature_cache_enable": false
+      },
+      "fgConfig": {
+        "dagsLocalPath": "${DAGS_PATH}",
+        "is_tensor_response": false
+      },
+      "modelName": "{MODEL_ID}"
+    }
+  ]
+}
+EOF
 
 # 3. 扩展参数注入（9n_featureserver_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾

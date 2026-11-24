@@ -1892,6 +1892,52 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             self.assertNotIn("{MODEL_ID}", content)
             self.assertNotIn("{MODEL_PATH}", content)
 
+    def test_featureserver_template_fs_config_model_configs(self):
+        """featureserver 模板生成 fs_config.json modelConfigs 数组。
+
+        根因：旧模板 echo '{}' 写入空对象，onefs_resource.cc:84
+        rapidjson 解析报 key not found: model_configs → Init dynamic
+        config fail → 进程退出。
+        修复：改为 modelConfigs 数组，含 extractorConfig/fgConfig/modelName
+        （camelCase，对齐生产 fs_config.json 结构）。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["featureserver_home"] = "/workspace/9n_feature_server"
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "served_model_name": "fs-model-001",
+            "model_path": "/data/fs-model-001",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            script_path = os.path.join(tmp, "start_ctr_9n_featureserver.sh")
+            self.assertTrue(os.path.exists(script_path))
+            with open(script_path) as f:
+                content = f.read()
+            # 不再写入空对象 {}（根因：key not found: model_configs）
+            self.assertNotIn("echo '{}'", content)
+            # modelConfigs 数组 + camelCase 字段（对齐生产结构）
+            self.assertIn("fs_config.json", content)
+            self.assertIn("modelConfigs", content)
+            self.assertIn("extractorConfig", content)
+            self.assertIn("fgConfig", content)
+            self.assertIn('"modelName": "fs-model-001"', content)
+            self.assertIn("featureDefLocalPath", content)
+            self.assertIn("dagsLocalPath", content)
+            # 模板占位符已全部替换（{FEATURESERVER_HOME} 不检查：
+            # shell 变量 ${FEATURESERVER_HOME} 含该子串，属正常引用）
+            self.assertNotIn("{MODEL_ID}", content)
+            self.assertNotIn("{MODEL_PATH}", content)
+
     def test_no_production_pollution_in_scripts(self):
         """生成的服务脚本不得包含生产环境关键配置（防回退）。"""
         defaults = copy.deepcopy(self.MOCK_DEFAULTS)
@@ -2090,6 +2136,28 @@ class BuildServiceScriptParamsTests(unittest.TestCase):
         """served_model_name 缺失时 MODEL_ID 回退到 model_id 字段。"""
         svc = {"name": "9n_remoteps", "port": 8010,
                "base_name": "9n_remoteps"}
+        params = ctr._build_service_script_params(
+            {"model_id": "fallback-id", "model_path": "/data"},
+            svc, defaults={},
+        )
+        self.assertEqual(params["MODEL_ID"], "fallback-id")
+
+    def test_featureserver_params_include_model_id_and_path(self):
+        """featureserver 参数包含 MODEL_ID/MODEL_PATH（fs_config.json 需要）。"""
+        svc = {"name": "9n_featureserver", "port": 9012,
+               "base_name": "9n_featureserver"}
+        params = ctr._build_service_script_params(
+            {"served_model_name": "model-a", "model_path": "/data/models"},
+            svc,
+            defaults={"featureserver_home": "/workspace/9n_feature_server"},
+        )
+        self.assertEqual(params["MODEL_ID"], "model-a")
+        self.assertEqual(params["MODEL_PATH"], "/data/models")
+
+    def test_featureserver_model_id_falls_back_to_model_id_key(self):
+        """served_model_name 缺失时 MODEL_ID 回退到 model_id 字段。"""
+        svc = {"name": "9n_featureserver", "port": 9012,
+               "base_name": "9n_featureserver"}
         params = ctr._build_service_script_params(
             {"model_id": "fallback-id", "model_path": "/data"},
             svc, defaults={},

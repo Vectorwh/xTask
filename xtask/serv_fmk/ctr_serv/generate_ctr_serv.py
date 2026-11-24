@@ -1066,6 +1066,13 @@ def _build_service_script_params(
         params["FEATURESERVER_HOME"] = _resolve_service_home(
             config, svc, defaults, output_file_path
         )
+        # MODEL_ID: fs_config.json 中 modelConfigs[].modelName，
+        # 与 predictor/remoteps 的模型 ID 保持一致
+        params["MODEL_ID"] = config.get(
+            "served_model_name", config.get("model_id", "")
+        )
+        # MODEL_PATH: 模型数据目录，用于探测 feature_def.json 和 dags
+        params["MODEL_PATH"] = config.get("model_path", "")
     elif base_name == "9n_remoteps":
         params["REMOTEPS_HOME"] = _resolve_service_home(
             config, svc, defaults, output_file_path
