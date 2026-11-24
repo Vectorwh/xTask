@@ -603,11 +603,9 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'elif [ -d "/mnt/models/ctr" ]; then',
                 content,
             )
-            # 6. 扁平结构回退（model_path 含不存在的版本号目录时上溯）
-            self.assertIn("_MODEL_ROOT_GUESS=", content)
             # 未找到任何模型目录时报错退出
             self.assertIn('if [ -z "${VERSION_DIR}" ]; then', content)
-            # 第二阶段——纯数字取父目录，非数字创建符号链接伪造版本号
+            # 第二阶段——纯数字取父目录，非数字报错退出（不支持扁平结构）
             self.assertIn(
                 '[[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]',
                 content,
@@ -616,9 +614,8 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"',
                 content,
             )
-            self.assertIn('ln -sfn "${_item}"', content)
-            self.assertIn("/00000000000000000", content)
-            self.assertIn('MODEL_LINK_ROOT="$(pwd)/model_versions"', content)
+            self.assertIn("is not numeric", content)
+            self.assertNotIn("model_versions", content)
             # 诊断输出
             self.assertIn('echo "INFO: model detection:', content)
             # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
@@ -671,13 +668,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 "版本目录名纯数字时 MODEL_DATA_PATH 应为模型根目录",
             )
 
-    def test_dict_conf_flat_structure_creates_symlink_farm(self):
-        """扁平结构（版本目录名非数字）时创建真实目录+内部符号链接伪造数字版本号目录。
+    def test_dict_conf_non_numeric_version_dir_exits(self):
+        """版本目录名非数字时报错退出（LocalVersionManager 不支持扁平结构）。
 
-        LocalVersionManager 仅识别纯数字命名的真实子目录作为版本号，
-        扁平结构 model_dir/tf_models 无版本号子目录 →
-        在 model_versions/ 下创建真实目录 00000000000000000，
-        内部对模型文件/子目录逐个建符号链接，path 指向 model_versions/。
+        扁平结构 model_dir/tf_models 无版本号子目录，
+        LocalVersionManager 无法加载 → 脚本报错退出，不再伪造 model_versions。
         """
         with tempfile.TemporaryDirectory() as tmp:
             model_dir = os.path.join(tmp, "flat-model")
@@ -698,88 +693,19 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             snippet = self._extract_detection_snippet(content)
             self.assertIsNotNone(snippet)
-            # 在临时目录中执行，model_versions/ 创建在 {tmp}/model_versions/
             result = subprocess.run(
                 ["bash", "-c",
                  f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
                 capture_output=True, text=True, timeout=5,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            last_line = result.stdout.strip().split("\n")[-1]
-            self.assertTrue(
-                last_line.endswith("/model_versions"),
-                f"扁平结构时 MODEL_DATA_PATH 应指向 model_versions，实际: {last_line}",
+            self.assertNotEqual(
+                result.returncode, 0, "非数字版本目录应报错退出",
             )
-            # 00000000000000000 应为真实目录（LocalVersionManager 拒绝符号链接）
-            version_dir_path = os.path.join(last_line, "00000000000000000")
-            self.assertTrue(
-                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
-                "数字版本号目录应为真实目录而非符号链接",
-            )
-            # 内部 tf_models 应为符号链接，指向原始模型目录中的 tf_models
-            inner_link = os.path.join(version_dir_path, "tf_models")
-            self.assertTrue(
-                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
-            )
-            self.assertEqual(
-                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
-                "内部符号链接应指向原始 tf_models 目录",
-            )
-
-    def test_dict_conf_nonexistent_version_falls_back_to_flat(self):
-        """YAML 按生产结构填写但测试机为扁平结构时回退到 <root>/tf_models。
-
-        model_path = <root>/<version>/tf_models 且 <version> 不存在 →
-        第 6 步回退尝试 <root>/tf_models（扁平结构），
-        创建符号链接伪造数字版本号目录。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            model_root = os.path.join(tmp, "model-root")
-            tf_models_dir = os.path.join(model_root, "tf_models")
-            os.makedirs(tf_models_dir)
-            # model_path 指向不存在的版本号目录下的 tf_models
-            fake_version_path = os.path.join(
-                model_root, "20261025123225299", "tf_models"
-            )
-
-            config = self._task_config(
-                model_path=fake_version_path, served_model_name="test-model"
-            )
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ):
-                ctr.generate_ctr_script(config, tmp)
-            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
-                encoding="utf-8"
-            )
-            snippet = self._extract_detection_snippet(content)
-            self.assertIsNotNone(snippet)
-            result = subprocess.run(
-                ["bash", "-c",
-                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            last_line = result.stdout.strip().split("\n")[-1]
-            self.assertTrue(
-                last_line.endswith("/model_versions"),
-                f"回退后应创建 model_versions，实际: {last_line}",
-            )
-            # 00000000000000000 应为真实目录，内部 tf_models 符号链接指向回退目录
-            version_dir_path = os.path.join(last_line, "00000000000000000")
-            self.assertTrue(
-                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
-                "数字版本号目录应为真实目录而非符号链接",
-            )
-            inner_link = os.path.join(version_dir_path, "tf_models")
-            self.assertTrue(
-                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
-            )
-            self.assertEqual(
-                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
-                "内部符号链接应指向回退发现的 tf_models 目录",
+            self.assertIn("is not numeric", result.stderr)
+            # 不应创建 model_versions 目录
+            self.assertFalse(
+                os.path.exists(os.path.join(tmp, "model_versions")),
+                "不应创建 model_versions 目录",
             )
 
     def test_gflags_generated_inline_with_heredoc(self):
@@ -2184,12 +2110,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 "版本目录名纯数字时 path/cfsPath 应为模型根目录",
             )
 
-    def test_remoteps_flat_structure_creates_symlink_farm(self):
-        """remoteps 扁平结构时创建真实目录+内部符号链接伪造数字版本号目录。
+    def test_remoteps_non_numeric_version_dir_exits(self):
+        """remoteps 版本目录名非数字时报错退出（不支持扁平结构）。
 
-        LocalVersionManager 仅识别纯数字命名的真实子目录作为版本号，
-        扁平结构无版本号子目录 → 创建真实目录 00000000000000000，
-        内部对模型文件/子目录逐个建符号链接。
+        扁平结构无版本号子目录，LocalVersionManager 无法加载 →
+        脚本报错退出，不再伪造 model_versions。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2232,26 +2157,13 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                  f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
                 capture_output=True, text=True, timeout=5,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            last_line = result.stdout.strip().split("\n")[-1]
-            self.assertTrue(
-                last_line.endswith("/model_versions"),
-                f"扁平结构时 path/cfsPath 应指向 model_versions，实际: {last_line}",
+            self.assertNotEqual(
+                result.returncode, 0, "非数字版本目录应报错退出",
             )
-            # 00000000000000000 应为真实目录（LocalVersionManager 拒绝符号链接）
-            version_dir_path = os.path.join(last_line, "00000000000000000")
-            self.assertTrue(
-                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
-                "数字版本号目录应为真实目录而非符号链接",
-            )
-            # 内部 tf_models 应为符号链接，指向原始模型目录中的 tf_models
-            inner_link = os.path.join(version_dir_path, "tf_models")
-            self.assertTrue(
-                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
-            )
-            self.assertEqual(
-                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
-                "内部符号链接应指向原始 tf_models 目录",
+            self.assertIn("is not numeric", result.stderr)
+            self.assertFalse(
+                os.path.exists(os.path.join(tmp, "model_versions")),
+                "不应创建 model_versions 目录",
             )
 
     def test_featureserver_template_fs_config_model_configs(self):
