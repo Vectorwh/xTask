@@ -19,6 +19,17 @@ if [ ! -f "${FEATURESERVER_BIN}" ]; then
     exit 1
 fi
 
+# 0. 安装系统依赖：onefs 运行时依赖 libzip，CentOS7 基底镜像可能未预装。
+# 幂等：已安装则跳过；容器内通常以 root 运行，sudo 不可用时直接 yum。
+if ! rpm -q libzip >/dev/null 2>&1; then
+    echo "Installing libzip (onefs runtime dependency)..."
+    if command -v sudo >/dev/null 2>&1; then
+        sudo yum install -y libzip
+    else
+        yum install -y libzip
+    fi
+fi
+
 # 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
 # conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删掉先启动服务的配置）。
 RUNTIME_DIR="./9n_featureserver"
