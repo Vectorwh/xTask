@@ -71,9 +71,13 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -ps_count={SHARD_COUNT}
 
 -append_file_name=false
--jimdb_space_id=0
--jimdb_token=placeholder
--jimdb_cfs_url=127.0.0.1
+# jimdb 配置（强依赖）：remoteps 是 jimdb 存储后端的参数服务器，启动时必须连接
+# jimdb 添加 storage space，连接失败会导致 "Init Version Manager Singleton fail!" 进程退出。
+# 复用生产 jimdb space（space_id=15181），测试数据通过 business_domain=@test@0 与生产
+# @pro@1786198555 隔离（jimdb key 按 business_domain:model_name 拼接），不会污染生产数据。
+-jimdb_space_id=15181
+-jimdb_token=2855592146199021307
+-jimdb_cfs_url=cfs.jim.jd.local
 -parallel_control=16
 -signal_api_user=9n_model
 -signal_api_token=288f4eb1

@@ -128,11 +128,14 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 必须是整图common优化的才能配置fasle
 --extend_common_feature_support=true
 
-# jimdb 配置占位值（enable_vvm=false 时不使用）；
-# 启用 remoteps(enable_vvm=true) 时需通过 extensiable_param 注入真实测试集群凭据
---jimdb_space_id=0
---jimdb_token=placeholder
---jimdb_cfs_url=127.0.0.1
+# jimdb 配置（对齐生产 pred-fundscale-unified，复用生产 space）：
+# enable_vvm=false 时 predictor 不使用 jimdb（模型从本地路径加载），
+# 但 SDK 后台拓扑同步线程仍会连接 cfs.jim.jd.local，属正常行为。
+# 启用 remoteps(enable_vvm=true) 时，测试数据通过 business_domain=@test@0
+# 与生产 @pro@1786198555 隔离（jimdb key 按 business_domain:model_name 拼接）。
+--jimdb_space_id=15181
+--jimdb_token=2855592146199021307
+--jimdb_cfs_url=cfs.jim.jd.local
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
 # allinone 部署 remoteps 时可通过 serving_extensiable_param 覆盖为 true

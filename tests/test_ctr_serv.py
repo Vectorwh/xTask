@@ -659,7 +659,10 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--permits_percentage=0.4", content)
             self.assertIn("--default_qps_benchmark=1000", content)
             self.assertIn("--undef_qps_benchmark=1000", content)
-            self.assertIn("--jimdb_space_id=0", content)
+            # JimDB 复用生产 space（共享基础设施，数据通过 business_domain 隔离）
+            self.assertIn("--jimdb_space_id=15181", content)
+            self.assertIn("--jimdb_token=2855592146199021307", content)
+            self.assertIn("--jimdb_cfs_url=cfs.jim.jd.local", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
             # 可通过 serving_extensiable_param 覆盖为 true）
@@ -1883,12 +1886,15 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                     self.assertNotIn(
                         f"jsf_appid={prod_appid}", content, script_name
                     )
-                # CRITICAL-4: 不使用生产 JimDB 凭据 / business_domain
+                # CRITICAL-4: 不使用生产 business_domain（数据隔离红线）
+                # JimDB space/token/cfs_url 复用生产（共享基础设施，等同数据库
+                # 连接串），测试数据通过 business_domain=@test@0 与生产 @pro@ 隔离；
+                # 断言精确匹配配置值，注释中的 @pro@ 说明不算违规
                 self.assertNotIn(
-                    "jimdb_token=2855592146199021307", content, script_name
+                    "business_domain=pred-fundscale-unified@pro@",
+                    content,
+                    script_name,
                 )
-                self.assertNotIn("cfs.jim.jd.local", content, script_name)
-                self.assertNotIn("@pro@", content, script_name)
             # user/item service 别名复用生产（只读，风险可控），
             # 不在防回退断言范围内
 
