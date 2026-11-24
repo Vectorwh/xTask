@@ -1,8 +1,8 @@
 # tests/e2e/ctr/ctr_model_acc_perf.yaml
 case_name: ctr_model_acc_perf
 engine_type: ctr                    # 必须为 ctr
-model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models  # 直接指向 tf_models 目录（含 tensor_stream.conf/assets.extra；dict.conf 注册路径由模板自动取父目录）
-served_model_name: twin-cross-120g-model-v3-ol        # 模型标识
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online/20261025123225299/tf_models  # 直接指向 tf_models 目录（含 tensor_stream.conf/assets.extra；dict.conf 注册路径由模板自动取父目录）
+served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识
 port: 8010                          # gRPC 服务端口（对齐生产 8010）
 hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
