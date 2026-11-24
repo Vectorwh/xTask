@@ -116,50 +116,14 @@ JSF_EOF
 #   path: 模型数据根目录
 #   cfsPath: 模型数据目录，LocalVersionManager 扫描其下数字版本号子目录加载模型
 #   dataClassName: 数据管理器类名，SparseTable 对应稀疏参数表
-# 模型数据目录自动探测（remoteps 的 LocalVersionManager 扫描 cfsPath 下
-# 纯数字命名的子目录作为版本号，从中加载模型文件）：
-# 第一阶段——定位版本目录（含 tf_models/ 的目录），每步验证目录存在：
-# 1. {MODEL_PATH}/tf_models 存在 → {MODEL_PATH} 即版本目录
-# 2. {MODEL_PATH} basename 为 tf_models 且自身存在 → 父目录为版本目录
-# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → {MODEL_PATH}/{MODEL_ID} 为版本目录
-# 4. {MODEL_PATH}/{MODEL_ID} 存在 → 取该目录
-# 5. {MODEL_PATH} 本身存在 → 取该目录
-# 第二阶段——版本目录名必须纯数字（如 20261025123225299），
-# path/cfsPath 取父目录（模型根目录），LocalVersionManager 从中扫描到该版本号子目录。
-# 非数字命名报错退出（LocalVersionManager 不支持扁平结构）。
-VERSION_DIR=""
-if [ -d "{MODEL_PATH}/tf_models" ]; then
-    VERSION_DIR="{MODEL_PATH}"
-elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ] && [ -d "{MODEL_PATH}" ]; then
-    VERSION_DIR="$(dirname "{MODEL_PATH}")"
-elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
-    VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
-elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
-    VERSION_DIR="{MODEL_PATH}/{MODEL_ID}"
-elif [ -d "{MODEL_PATH}" ]; then
-    VERSION_DIR="{MODEL_PATH}"
-fi
-
-if [ -z "${VERSION_DIR}" ]; then
-    echo "ERROR: model_path not found or no model files: {MODEL_PATH}" >&2
-    exit 1
-fi
-
-if [[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]; then
-    MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"
-else
-    echo "ERROR: version dir name is not numeric (LocalVersionManager requires numeric version subdirectory): ${VERSION_DIR}" >&2
-    exit 1
-fi
-echo "INFO: model detection: VERSION_DIR=${VERSION_DIR} MODEL_DATA_PATH=${MODEL_DATA_PATH}"
-
+# 直接写入 {MODEL_PATH}，LocalVersionManager 自行扫描其下数字版本号子目录加载模型。
 cat > ./conf/version_manager.conf << EOF
 [
   {
     "id": "{MODEL_ID}",
     "updateInterval": -1,
-    "path": "${MODEL_DATA_PATH}",
-    "cfsPath": "${MODEL_DATA_PATH}",
+    "path": "{MODEL_PATH}",
+    "cfsPath": "{MODEL_PATH}",
     "dataClassName": "SparseTable"
   }
 ]

@@ -2,8 +2,6 @@
 import copy
 import json
 import os
-import re
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -564,8 +562,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 "mkdir -p ./logs ./jsf ./ducc_data", content
             )
 
-    def test_dict_conf_model_path_auto_detection(self):
-        """dict.conf 模型路径两阶段探测：定位版本目录 + 确保 path 下有数字版本号子目录。"""
+    def test_dict_conf_model_path_direct(self):
+        """dict.conf 直接写入 model_path，无探测逻辑。
+
+        LocalVersionManager 自行扫描 path 下数字版本号子目录加载模型，
+        模板不做任何目录结构探测/校验。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
                 container_manager,
@@ -576,137 +578,15 @@ class GenerateCtrScriptTests(unittest.TestCase):
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
-            # 第一阶段——VERSION_DIR 初始为空，6 步 if/elif 逐级探测：
-            self.assertIn('VERSION_DIR=""', content)
-            # 1. {MODEL_PATH}/tf_models 存在 → {MODEL_PATH} 即版本目录
-            self.assertIn(
-                'if [ -d "/mnt/models/ctr/tf_models" ]; then',
-                content,
-            )
-            # 2. basename 为 tf_models 且自身存在 → 父目录为版本目录
-            self.assertIn(
-                'elif [ "$(basename "/mnt/models/ctr")" = "tf_models" ] && [ -d "/mnt/models/ctr" ]; then',
-                content,
-            )
-            # 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在
-            self.assertIn(
-                'elif [ -d "/mnt/models/ctr/ctr-model/tf_models" ]; then',
-                content,
-            )
-            # 4. {MODEL_PATH}/{MODEL_ID} 存在
-            self.assertIn(
-                'elif [ -d "/mnt/models/ctr/ctr-model" ]; then',
-                content,
-            )
-            # 5. {MODEL_PATH} 本身存在
-            self.assertIn(
-                'elif [ -d "/mnt/models/ctr" ]; then',
-                content,
-            )
-            # 未找到任何模型目录时报错退出
-            self.assertIn('if [ -z "${VERSION_DIR}" ]; then', content)
-            # 第二阶段——纯数字取父目录，非数字报错退出（不支持扁平结构）
-            self.assertIn(
-                '[[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]',
-                content,
-            )
-            self.assertIn(
-                'MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"',
-                content,
-            )
-            self.assertIn("is not numeric", content)
-            self.assertNotIn("model_versions", content)
-            # 诊断输出
-            self.assertIn('echo "INFO: model detection:', content)
-            # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
+            # dict.conf 直接写入 {MODEL_PATH} 替换后的值
+            self.assertIn('"path": "/mnt/models/ctr"', content)
+            # 含 update_interval:-1（禁止自动更新模型注册）
             self.assertIn('"update_interval": -1', content)
-
-    def _extract_detection_snippet(self, content):
-        """从生成的脚本中提取模型路径两阶段探测代码片段。"""
-        return re.search(
-            r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
-            content, re.DOTALL,
-        )
-
-    def test_dict_conf_version_dir_numeric_goes_to_model_root(self):
-        """版本目录名纯数字时 MODEL_DATA_PATH 取模型根目录。
-
-        生产结构 model_root/20261025123225299/tf_models →
-        LocalVersionManager 扫描 model_root 下版本号子目录加载模型，
-        dict.conf path 必须指向 model_root 而非版本目录。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            model_root = os.path.join(tmp, "unirank-model")
-            version_dir = os.path.join(model_root, "20261025123225299")
-            tf_models_dir = os.path.join(version_dir, "tf_models")
-            os.makedirs(tf_models_dir)
-
-            config = self._task_config(
-                model_path=tf_models_dir, served_model_name="test-model"
-            )
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ):
-                ctr.generate_ctr_script(config, tmp)
-            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
-                encoding="utf-8"
-            )
-            # 提取探测片段并实际执行，验证 MODEL_DATA_PATH 解析正确
-            snippet = self._extract_detection_snippet(content)
-            self.assertIsNotNone(snippet, "脚本应包含两阶段探测逻辑")
-            result = subprocess.run(
-                ["bash", "-c", snippet.group(1) + '\necho "$MODEL_DATA_PATH"'],
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            # 输出末行为 MODEL_DATA_PATH（首行为 INFO 诊断行）
-            last_line = result.stdout.strip().split("\n")[-1]
-            self.assertEqual(
-                last_line, model_root,
-                "版本目录名纯数字时 MODEL_DATA_PATH 应为模型根目录",
-            )
-
-    def test_dict_conf_non_numeric_version_dir_exits(self):
-        """版本目录名非数字时报错退出（LocalVersionManager 不支持扁平结构）。
-
-        扁平结构 model_dir/tf_models 无版本号子目录，
-        LocalVersionManager 无法加载 → 脚本报错退出，不再伪造 model_versions。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            model_dir = os.path.join(tmp, "flat-model")
-            tf_models_dir = os.path.join(model_dir, "tf_models")
-            os.makedirs(tf_models_dir)
-
-            config = self._task_config(
-                model_path=tf_models_dir, served_model_name="test-model"
-            )
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ):
-                ctr.generate_ctr_script(config, tmp)
-            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
-                encoding="utf-8"
-            )
-            snippet = self._extract_detection_snippet(content)
-            self.assertIsNotNone(snippet)
-            result = subprocess.run(
-                ["bash", "-c",
-                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertNotEqual(
-                result.returncode, 0, "非数字版本目录应报错退出",
-            )
-            self.assertIn("is not numeric", result.stderr)
-            # 不应创建 model_versions 目录
-            self.assertFalse(
-                os.path.exists(os.path.join(tmp, "model_versions")),
-                "不应创建 model_versions 目录",
-            )
+            # 无探测逻辑
+            self.assertNotIn("VERSION_DIR", content)
+            self.assertNotIn("MODEL_DATA_PATH", content)
+            self.assertNotIn("is not numeric", content)
+            self.assertNotIn("model_versions", content)
 
     def test_gflags_generated_inline_with_heredoc(self):
         """gflags 文件由 heredoc 内置生成，含正确 port 和 gpu_model。"""
@@ -2051,120 +1931,14 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             self.assertIn('"updateInterval": -1', content)
             self.assertIn('"cfsPath"', content)
             self.assertIn('"dataClassName": "SparseTable"', content)
+            # path/cfsPath 直接写入 model_path 原值，无探测逻辑
+            self.assertIn('"path": "/data/test-model-001"', content)
+            self.assertIn('"cfsPath": "/data/test-model-001"', content)
+            self.assertNotIn("VERSION_DIR", content)
+            self.assertNotIn("MODEL_DATA_PATH", content)
             # 模板占位符已全部替换
             self.assertNotIn("{MODEL_ID}", content)
             self.assertNotIn("{MODEL_PATH}", content)
-
-    def test_remoteps_version_dir_numeric_goes_to_model_root(self):
-        """remoteps 版本目录名纯数字时 path/cfsPath 指向模型根目录。
-
-        生产结构 model_root/20261025123225299/tf_models →
-        LocalVersionManager 扫描 model_root 下版本号子目录，
-        version_manager.conf path/cfsPath 必须指向 model_root。
-        """
-        defaults = dict(self.MOCK_DEFAULTS)
-        defaults["remoteps_home"] = "/workspace/9n_remoteps"
-        defaults["allinone_services"] = (
-            self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 8010,
-                "script_template": "ctr_remoteps_template.sh",
-                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
-                "optional": False, "shard_count": 1}]
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            model_root = os.path.join(tmp, "sparse-model")
-            version_dir = os.path.join(model_root, "20261025123225299")
-            tf_models_dir = os.path.join(version_dir, "tf_models")
-            os.makedirs(tf_models_dir)
-            task_config = {
-                "hardware_type": "gpu", "port": 9010,
-                "served_model_name": "test-model-001",
-                "model_path": tf_models_dir,
-            }
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ), mock.patch.object(
-                ctr, "_load_ctr_config_defaults", return_value=defaults,
-            ):
-                ctr.generate_ctr_serv_commands(
-                    task_config, {}, output_file_path=tmp
-                )
-            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
-            with open(script_path) as f:
-                content = f.read()
-            snippet = re.search(
-                r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
-                content, re.DOTALL,
-            )
-            self.assertIsNotNone(snippet, "remoteps 脚本应包含两阶段探测")
-            result = subprocess.run(
-                ["bash", "-c", snippet.group(1) + '\necho "$MODEL_DATA_PATH"'],
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            last_line = result.stdout.strip().split("\n")[-1]
-            self.assertEqual(
-                last_line, model_root,
-                "版本目录名纯数字时 path/cfsPath 应为模型根目录",
-            )
-
-    def test_remoteps_non_numeric_version_dir_exits(self):
-        """remoteps 版本目录名非数字时报错退出（不支持扁平结构）。
-
-        扁平结构无版本号子目录，LocalVersionManager 无法加载 →
-        脚本报错退出，不再伪造 model_versions。
-        """
-        defaults = dict(self.MOCK_DEFAULTS)
-        defaults["remoteps_home"] = "/workspace/9n_remoteps"
-        defaults["allinone_services"] = (
-            self.MOCK_DEFAULTS["allinone_services"]
-            + [{"name": "9n_remoteps", "port": 8010,
-                "script_template": "ctr_remoteps_template.sh",
-                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
-                "optional": False, "shard_count": 1}]
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            model_dir = os.path.join(tmp, "flat-sparse")
-            tf_models_dir = os.path.join(model_dir, "tf_models")
-            os.makedirs(tf_models_dir)
-            task_config = {
-                "hardware_type": "gpu", "port": 9010,
-                "served_model_name": "test-model-001",
-                "model_path": tf_models_dir,
-            }
-            with mock.patch.object(
-                container_manager,
-                "path_mapping_in_container",
-                side_effect=lambda p: p,
-            ), mock.patch.object(
-                ctr, "_load_ctr_config_defaults", return_value=defaults,
-            ):
-                ctr.generate_ctr_serv_commands(
-                    task_config, {}, output_file_path=tmp
-                )
-            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
-            with open(script_path) as f:
-                content = f.read()
-            snippet = re.search(
-                r'(VERSION_DIR=""\n.*?echo "INFO: model detection[^\n]*)',
-                content, re.DOTALL,
-            )
-            self.assertIsNotNone(snippet)
-            result = subprocess.run(
-                ["bash", "-c",
-                 f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
-                capture_output=True, text=True, timeout=5,
-            )
-            self.assertNotEqual(
-                result.returncode, 0, "非数字版本目录应报错退出",
-            )
-            self.assertIn("is not numeric", result.stderr)
-            self.assertFalse(
-                os.path.exists(os.path.join(tmp, "model_versions")),
-                "不应创建 model_versions 目录",
-            )
 
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。
