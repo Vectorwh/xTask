@@ -246,8 +246,9 @@ $CTR_EXTENSIABLE_GFLAGS
 # 第二阶段——确保 path 下存在数字版本号子目录：
 # - 版本目录名纯数字（如 20261025123225299）→ path 取父目录（模型根目录），
 #   LocalVersionManager 从中扫描到该版本号子目录
-# - 版本目录名非数字（扁平结构）→ 在运行时目录下创建符号链接伪造数字
-#   版本号子目录，LocalVersionManager 经符号链接加载实际模型文件
+# - 版本目录名非数字（扁平结构）→ 在运行时目录下创建真实目录伪造数字
+#   版本号子目录，内部对模型文件/子目录逐个建符号链接（LocalVersionManager
+#   只认真实目录，符号链接会被拒绝）
 VERSION_DIR=""
 if [ -d "{MODEL_PATH}/tf_models" ]; then
     VERSION_DIR="{MODEL_PATH}"
@@ -274,19 +275,17 @@ fi
 if [[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]; then
     MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"
 else
-    # 扁平结构：创建符号链接伪造数字版本号子目录供 LocalVersionManager 扫描。
-    # 生产模型根目录含 update_version.json 指定当前版本号（major_version），
-    # LocalVersionManager 据此确定加载哪个版本目录——符号链接场景需同步伪造。
+    # 扁平结构：创建真实目录伪造数字版本号子目录供 LocalVersionManager 扫描。
+    # LocalVersionManager 只认真实目录（readdir d_type=DT_DIR），符号链接
+    # （DT_LNK）会被拒绝并报 "update_version dir is not version_number"，
+    # 故版本号目录必须是真实目录，内部对模型文件/子目录逐个建符号链接。
     MODEL_LINK_ROOT="$(pwd)/model_versions"
     rm -rf "${MODEL_LINK_ROOT}"
-    mkdir -p "${MODEL_LINK_ROOT}"
-    ln -sfn "${VERSION_DIR}" "${MODEL_LINK_ROOT}/00000000000000000"
-    cat > "${MODEL_LINK_ROOT}/update_version.json" << UV_EOF
-{
-  "major_version": "00000000000000000",
-  "inc_versions": null
-}
-UV_EOF
+    mkdir -p "${MODEL_LINK_ROOT}/00000000000000000"
+    for _item in "${VERSION_DIR}"/*; do
+        [ -e "${_item}" ] || continue
+        ln -sfn "${_item}" "${MODEL_LINK_ROOT}/00000000000000000/$(basename "${_item}")"
+    done
     MODEL_DATA_PATH="${MODEL_LINK_ROOT}"
 fi
 echo "INFO: model detection: VERSION_DIR=${VERSION_DIR} MODEL_DATA_PATH=${MODEL_DATA_PATH}"

@@ -616,16 +616,9 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 'MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"',
                 content,
             )
-            self.assertIn('ln -sfn "${VERSION_DIR}"', content)
+            self.assertIn('ln -sfn "${_item}"', content)
             self.assertIn("/00000000000000000", content)
             self.assertIn('MODEL_LINK_ROOT="$(pwd)/model_versions"', content)
-            # 符号链接场景同步伪造 update_version.json（生产模型根目录含此文件
-            # 指定 major_version，LocalVersionManager 据此确定当前版本）
-            self.assertIn(
-                'cat > "${MODEL_LINK_ROOT}/update_version.json"', content,
-            )
-            self.assertIn('"major_version": "00000000000000000"', content)
-            self.assertIn('"inc_versions": null', content)
             # 诊断输出
             self.assertIn('echo "INFO: model detection:', content)
             # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
@@ -679,12 +672,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
 
     def test_dict_conf_flat_structure_creates_symlink_farm(self):
-        """扁平结构（版本目录名非数字）时创建符号链接伪造数字版本号目录。
+        """扁平结构（版本目录名非数字）时创建真实目录+内部符号链接伪造数字版本号目录。
 
-        LocalVersionManager 仅识别纯数字命名的子目录作为版本号，
+        LocalVersionManager 仅识别纯数字命名的真实子目录作为版本号，
         扁平结构 model_dir/tf_models 无版本号子目录 →
-        在 model_versions/ 下创建 00000000000000000 符号链接指向 model_dir，
-        path 指向 model_versions/ 供 LocalVersionManager 扫描加载。
+        在 model_versions/ 下创建真实目录 00000000000000000，
+        内部对模型文件/子目录逐个建符号链接，path 指向 model_versions/。
         """
         with tempfile.TemporaryDirectory() as tmp:
             model_dir = os.path.join(tmp, "flat-model")
@@ -705,7 +698,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             )
             snippet = self._extract_detection_snippet(content)
             self.assertIsNotNone(snippet)
-            # 在临时目录中执行，符号链接创建在 {tmp}/model_versions/
+            # 在临时目录中执行，model_versions/ 创建在 {tmp}/model_versions/
             result = subprocess.run(
                 ["bash", "-c",
                  f'cd "{tmp}" && {snippet.group(1)}\necho "$MODEL_DATA_PATH"'],
@@ -717,33 +710,21 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 last_line.endswith("/model_versions"),
                 f"扁平结构时 MODEL_DATA_PATH 应指向 model_versions，实际: {last_line}",
             )
-            # 符号链接 00000000000000000 应存在且指向版本目录
-            link_path = os.path.join(last_line, "00000000000000000")
+            # 00000000000000000 应为真实目录（LocalVersionManager 拒绝符号链接）
+            version_dir_path = os.path.join(last_line, "00000000000000000")
             self.assertTrue(
-                os.path.islink(link_path), "应创建数字版本号符号链接",
+                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
+                "数字版本号目录应为真实目录而非符号链接",
+            )
+            # 内部 tf_models 应为符号链接，指向原始模型目录中的 tf_models
+            inner_link = os.path.join(version_dir_path, "tf_models")
+            self.assertTrue(
+                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
             )
             self.assertEqual(
-                os.path.realpath(link_path), os.path.realpath(model_dir),
-                "符号链接应指向版本目录",
+                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
+                "内部符号链接应指向原始 tf_models 目录",
             )
-            # update_version.json 应存在且 major_version 指向伪造版本号
-            uv_path = os.path.join(last_line, "update_version.json")
-            self.assertTrue(
-                os.path.isfile(uv_path), "应创建 update_version.json",
-            )
-            with open(uv_path) as f:
-                uv = json.load(f)
-            self.assertEqual(uv["major_version"], "00000000000000000")
-            self.assertIsNone(uv["inc_versions"])
-            # update_version.json 应存在且 major_version 指向伪造版本号
-            uv_path = os.path.join(last_line, "update_version.json")
-            self.assertTrue(
-                os.path.isfile(uv_path), "应创建 update_version.json",
-            )
-            with open(uv_path) as f:
-                uv = json.load(f)
-            self.assertEqual(uv["major_version"], "00000000000000000")
-            self.assertIsNone(uv["inc_versions"])
 
     def test_dict_conf_nonexistent_version_falls_back_to_flat(self):
         """YAML 按生产结构填写但测试机为扁平结构时回退到 <root>/tf_models。
@@ -784,12 +765,21 @@ class GenerateCtrScriptTests(unittest.TestCase):
             last_line = result.stdout.strip().split("\n")[-1]
             self.assertTrue(
                 last_line.endswith("/model_versions"),
-                f"回退后应创建符号链接，实际: {last_line}",
+                f"回退后应创建 model_versions，实际: {last_line}",
             )
-            link_path = os.path.join(last_line, "00000000000000000")
+            # 00000000000000000 应为真实目录，内部 tf_models 符号链接指向回退目录
+            version_dir_path = os.path.join(last_line, "00000000000000000")
+            self.assertTrue(
+                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
+                "数字版本号目录应为真实目录而非符号链接",
+            )
+            inner_link = os.path.join(version_dir_path, "tf_models")
+            self.assertTrue(
+                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
+            )
             self.assertEqual(
-                os.path.realpath(link_path), os.path.realpath(model_root),
-                "符号链接应指向回退发现的扁平模型目录",
+                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
+                "内部符号链接应指向回退发现的 tf_models 目录",
             )
 
     def test_gflags_generated_inline_with_heredoc(self):
@@ -2195,10 +2185,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             )
 
     def test_remoteps_flat_structure_creates_symlink_farm(self):
-        """remoteps 扁平结构时创建符号链接伪造数字版本号目录。
+        """remoteps 扁平结构时创建真实目录+内部符号链接伪造数字版本号目录。
 
-        LocalVersionManager 仅识别纯数字命名的子目录作为版本号，
-        扁平结构无版本号子目录 → 创建 00000000000000000 符号链接。
+        LocalVersionManager 仅识别纯数字命名的真实子目录作为版本号，
+        扁平结构无版本号子目录 → 创建真实目录 00000000000000000，
+        内部对模型文件/子目录逐个建符号链接。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2247,23 +2238,21 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 last_line.endswith("/model_versions"),
                 f"扁平结构时 path/cfsPath 应指向 model_versions，实际: {last_line}",
             )
-            link_path = os.path.join(last_line, "00000000000000000")
+            # 00000000000000000 应为真实目录（LocalVersionManager 拒绝符号链接）
+            version_dir_path = os.path.join(last_line, "00000000000000000")
             self.assertTrue(
-                os.path.islink(link_path), "应创建数字版本号符号链接",
+                os.path.isdir(version_dir_path) and not os.path.islink(version_dir_path),
+                "数字版本号目录应为真实目录而非符号链接",
+            )
+            # 内部 tf_models 应为符号链接，指向原始模型目录中的 tf_models
+            inner_link = os.path.join(version_dir_path, "tf_models")
+            self.assertTrue(
+                os.path.islink(inner_link), "内部 tf_models 应为符号链接",
             )
             self.assertEqual(
-                os.path.realpath(link_path), os.path.realpath(model_dir),
-                "符号链接应指向版本目录",
+                os.path.realpath(inner_link), os.path.realpath(tf_models_dir),
+                "内部符号链接应指向原始 tf_models 目录",
             )
-            # update_version.json 应存在且 major_version 指向伪造版本号
-            uv_path = os.path.join(last_line, "update_version.json")
-            self.assertTrue(
-                os.path.isfile(uv_path), "应创建 update_version.json",
-            )
-            with open(uv_path) as f:
-                uv = json.load(f)
-            self.assertEqual(uv["major_version"], "00000000000000000")
-            self.assertIsNone(uv["inc_versions"])
 
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。
