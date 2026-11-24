@@ -1070,6 +1070,14 @@ def _build_service_script_params(
         params["REMOTEPS_HOME"] = _resolve_service_home(
             config, svc, defaults, output_file_path
         )
+        # MODEL_ID: version_manager.conf 中模型注册 ID，必须与 predictor
+        # 写入 jimdb 的 model_id 一致（key 格式 business_domain:model_id）
+        params["MODEL_ID"] = config.get(
+            "served_model_name", config.get("model_id", "")
+        )
+        # MODEL_PATH: 模型数据目录，version_manager.conf 的 path/cfsPath
+        # 指向此目录（模板内自动探测 tf_models 子目录结构）
+        params["MODEL_PATH"] = config.get("model_path", "")
 
     return params
 

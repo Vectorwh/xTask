@@ -107,10 +107,42 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 </configuration>
 JSF_EOF
 
-# 2.2 version_manager.conf 占位（remoteps 启动需要，内容由 DUCC 或镜像预置）
-if [ ! -f ./conf/version_manager.conf ]; then
-    echo '{}' > ./conf/version_manager.conf
+# 2.2 version_manager.conf（remoteps 模型注册配置，强依赖）
+# ps_multi_model=true 时二进制按 JSON 数组解析本文件，遍历元素注册模型；
+# 空对象 {} 会导致 document.Size()=0 → 零模型注册 → Init() 无限重试（10s 间隔）。
+# 字段名用 camelCase（protobuf JSON 映射），对齐源码 conf/version_manager.conf 示例：
+#   id: 模型 ID，必须与 predictor 写入 jimdb 的 model_id 一致（key 格式 business_domain:model_id）
+#   updateInterval: 版本更新间隔（秒），-1 表示不自动更新（测试场景静态模型）
+#   path: 模型数据根目录
+#   cfsPath: 模型数据目录，LocalVersionManager 扫描其下数字版本号子目录加载模型
+#   dataClassName: 数据管理器类名，SparseTable 对应稀疏参数表
+# 模型数据目录自动探测（同 predictor 模板逻辑）：
+# 1. {MODEL_PATH}/tf_models 存在 → model_path 已是版本目录
+# 2. {MODEL_PATH} basename 为 tf_models → 取父目录
+# 3. {MODEL_PATH}/{MODEL_ID}/tf_models 存在 → 模型在 {MODEL_ID} 子目录下
+# 4. 回退 {MODEL_PATH}/{MODEL_ID}，再回退 {MODEL_PATH}
+MODEL_DATA_PATH="{MODEL_PATH}"
+if [ -d "{MODEL_PATH}/tf_models" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}"
+elif [ "$(basename "{MODEL_PATH}")" = "tf_models" ]; then
+    MODEL_DATA_PATH="$(dirname "{MODEL_PATH}")"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}/tf_models" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
+elif [ -d "{MODEL_PATH}/{MODEL_ID}" ]; then
+    MODEL_DATA_PATH="{MODEL_PATH}/{MODEL_ID}"
 fi
+
+cat > ./conf/version_manager.conf << EOF
+[
+  {
+    "id": "{MODEL_ID}",
+    "updateInterval": -1,
+    "path": "${MODEL_DATA_PATH}",
+    "cfsPath": "${MODEL_DATA_PATH}",
+    "dataClassName": "SparseTable"
+  }
+]
+EOF
 
 # 3. 扩展参数注入（9n_remoteps_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾
