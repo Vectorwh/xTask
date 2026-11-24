@@ -925,6 +925,26 @@ def generate_aisbench_script(
             update_cmd = update_generation_kwargs(generation_kwargs, api_type_file)
             shell_content.extend(update_cmd)
 
+        # gedit 两段式的 encoder_url 落盘链路独立于 host_port：生成模板把
+        # encoder_url 默认成直连 encoder 端口，而 apply_gedit_services_
+        # to_task_config（route_gedit_traffic 开关）只改 task_config 字典，
+        # 不会传导到复制出的模型配置文件。这里从（已被 apply 改写的）
+        # task_config.generation_kwargs.encoder_url 取值 sed 进配置文件，
+        # 保证阶段1（/v1/embeddings）与主端点走同一路径。route_gedit_
+        # traffic 打开时无论 yaml/模板给出什么 encoder_url 都强制跟随主
+        # 端点（host_addr/port 已被 apply 改写为 router），两段流量同路径。
+        if str(api_type or "").startswith("gedit"):
+            route_gedit_traffic = (
+                (task_config.get("deployment") or {}).get("xllm_service") or {}
+            ).get("route_gedit_traffic") is True
+            gedit_encoder_url = generation_kwargs.get("encoder_url") if generation_kwargs else None
+            if route_gedit_traffic:
+                gedit_encoder_url = f"http://{api_address}:{api_port}"
+            if gedit_encoder_url:
+                shell_content.append(
+                    f'sed -i "s#encoder_url\\s*=\\s*[^,]*,#encoder_url=\\\'{gedit_encoder_url}\\\'#,g" {api_type_file}'
+                )
+
         if dump_eval_details:
             dump_eval_details_str = "--dump-eval-details "
         else:
@@ -1037,6 +1057,27 @@ def generate_aisbench_script(
         if generation_kwargs:  # 如果有需要更新的参数
             update_cmd = update_generation_kwargs(generation_kwargs, api_type_file)
             shell_content.extend(update_cmd)
+
+        # gedit 两段式 perf 路径的 encoder_url 落盘（同 acc 路径：模板默认
+        # 直连地址，apply 的 route_gedit_traffic 改写只落在 task_config，
+        # 这里从改写后的 generation_kwargs 取值 sed 进模型配置文件，保证
+        # 阶段1（/v1/embeddings）与主端点走同一路径）。perf 的 encoder_url
+        # 可能在 benchmark.perf 顶层（yaml 惯用位置）或 generation_kwargs
+        # 里，两处都查。route_gedit_traffic 打开时主端点已是 router
+        # （host_addr/port 被 apply 改写），encoder_url 无论显式配置还是
+        # 默认值都强制跟随主端点，保证两段流量走同一路径。
+        if str(api_type or "").startswith("gedit"):
+            route_gedit_traffic = (
+                (task_config.get("deployment") or {}).get("xllm_service") or {}
+            ).get("route_gedit_traffic") is True
+            gedit_encoder_url = (generation_kwargs.get("encoder_url") if generation_kwargs else None) \
+                or perf_cfg.get("encoder_url")
+            if route_gedit_traffic:
+                gedit_encoder_url = f"http://{api_address}:{api_port}"
+            if gedit_encoder_url:
+                shell_content.append(
+                    f'sed -i "s#encoder_url\\s*=\\s*[^,]*,#encoder_url=\\\'{gedit_encoder_url}\\\'#,g" {api_type_file}'
+                )
 
         if dataset_name == "syn" and task_config.get("benchmark").get("benchmark_type") == "aisbench":
             syn_config_file, shell_content = get_syn_config_file(shell_content)
