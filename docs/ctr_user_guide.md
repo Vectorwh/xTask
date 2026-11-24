@@ -8,15 +8,15 @@
 ### 1.1 镜像
 
 CTR allinone 部署以独立容器运行多个服务，默认在同一宿主机上，也可通过
-`deployment.instances` 将服务分布到多台主机（见 3.5 多机部署）。**所有服务统一使用
+`deployment.instances` 将服务分布到多台主机（见 3.5 多机部署）。**服务默认统一使用
 同一种镜像**，按启动机器 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` /
-`npu_image_name` 选择：
+`npu_image_name` 选择（9n_featureserver 例外，默认使用独立镜像，见下表）：
 
 | 服务 | 镜像 | 端口 | 说明 |
 | --- | --- | --- | --- |
 | 9n_predictor | 按 `hardware_type` 从 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择 | 9010 | 主容器，唯一依赖宿主机硬件的服务 |
 | 9n_proxy | 同上 | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
-| 9n_featureserver | 同上 | 22690 | 特征服务，模板脚本启动（gflags heredoc） |
+| 9n_featureserver | 默认独立镜像（`ctr_config.json` 中显式 `image_name` 覆盖） | 22690 | 特征服务，模板脚本启动（gflags heredoc）；libfg.so 依赖 OpenSSL 1.0.2（libssl.so.10），需 CentOS 7 基底镜像 |
 | 9n_remoteps | 同上 | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
 
 各服务的 `image_name` 在 `config/ctr_config.json` 中默认留空，由代码按 `hardware_type`

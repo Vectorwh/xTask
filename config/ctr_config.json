@@ -37,9 +37,10 @@
                 "port": 22690,
                 "home": "",
                 "script_template": "ctr_featureserver_template.sh",
+                "image_name": "jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-v1.5.0-tf1.15.4-py37-cuda10.0-gpu",
                 "gpus": "",
                 "shm_size": "4g",
-                "download_url": "./onefs_r2.4.9.tgz",
+                "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-feature/R2.4/onefs_r2.4.7.tgz",
                 "lib_download_url": "http://storage.jd.local/pinoctl/onefg/libfg_2_3_10_pb392.tgz",
                 "optional": false
             },
