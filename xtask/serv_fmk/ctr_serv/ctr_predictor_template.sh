@@ -274,11 +274,19 @@ fi
 if [[ "$(basename "${VERSION_DIR}")" =~ ^[0-9]+$ ]]; then
     MODEL_DATA_PATH="$(dirname "${VERSION_DIR}")"
 else
-    # 扁平结构：创建符号链接伪造数字版本号子目录供 LocalVersionManager 扫描
+    # 扁平结构：创建符号链接伪造数字版本号子目录供 LocalVersionManager 扫描。
+    # 生产模型根目录含 update_version.json 指定当前版本号（major_version），
+    # LocalVersionManager 据此确定加载哪个版本目录——符号链接场景需同步伪造。
     MODEL_LINK_ROOT="$(pwd)/model_versions"
     rm -rf "${MODEL_LINK_ROOT}"
     mkdir -p "${MODEL_LINK_ROOT}"
     ln -sfn "${VERSION_DIR}" "${MODEL_LINK_ROOT}/00000000000000000"
+    cat > "${MODEL_LINK_ROOT}/update_version.json" << UV_EOF
+{
+  "major_version": "00000000000000000",
+  "inc_versions": null
+}
+UV_EOF
     MODEL_DATA_PATH="${MODEL_LINK_ROOT}"
 fi
 echo "INFO: model detection: VERSION_DIR=${VERSION_DIR} MODEL_DATA_PATH=${MODEL_DATA_PATH}"

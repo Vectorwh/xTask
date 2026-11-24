@@ -619,6 +619,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn('ln -sfn "${VERSION_DIR}"', content)
             self.assertIn("/00000000000000000", content)
             self.assertIn('MODEL_LINK_ROOT="$(pwd)/model_versions"', content)
+            # 符号链接场景同步伪造 update_version.json（生产模型根目录含此文件
+            # 指定 major_version，LocalVersionManager 据此确定当前版本）
+            self.assertIn(
+                'cat > "${MODEL_LINK_ROOT}/update_version.json"', content,
+            )
+            self.assertIn('"major_version": "00000000000000000"', content)
+            self.assertIn('"inc_versions": null', content)
             # 诊断输出
             self.assertIn('echo "INFO: model detection:', content)
             # dict.conf 含 update_interval:-1（禁止自动更新模型注册）
@@ -719,6 +726,24 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 os.path.realpath(link_path), os.path.realpath(model_dir),
                 "符号链接应指向版本目录",
             )
+            # update_version.json 应存在且 major_version 指向伪造版本号
+            uv_path = os.path.join(last_line, "update_version.json")
+            self.assertTrue(
+                os.path.isfile(uv_path), "应创建 update_version.json",
+            )
+            with open(uv_path) as f:
+                uv = json.load(f)
+            self.assertEqual(uv["major_version"], "00000000000000000")
+            self.assertIsNone(uv["inc_versions"])
+            # update_version.json 应存在且 major_version 指向伪造版本号
+            uv_path = os.path.join(last_line, "update_version.json")
+            self.assertTrue(
+                os.path.isfile(uv_path), "应创建 update_version.json",
+            )
+            with open(uv_path) as f:
+                uv = json.load(f)
+            self.assertEqual(uv["major_version"], "00000000000000000")
+            self.assertIsNone(uv["inc_versions"])
 
     def test_dict_conf_nonexistent_version_falls_back_to_flat(self):
         """YAML 按生产结构填写但测试机为扁平结构时回退到 <root>/tf_models。
@@ -2230,6 +2255,15 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 os.path.realpath(link_path), os.path.realpath(model_dir),
                 "符号链接应指向版本目录",
             )
+            # update_version.json 应存在且 major_version 指向伪造版本号
+            uv_path = os.path.join(last_line, "update_version.json")
+            self.assertTrue(
+                os.path.isfile(uv_path), "应创建 update_version.json",
+            )
+            with open(uv_path) as f:
+                uv = json.load(f)
+            self.assertEqual(uv["major_version"], "00000000000000000")
+            self.assertIsNone(uv["inc_versions"])
 
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。
