@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "black", "flake8"]
+dev = ["pytest", "black", "flake8", "datasets>=2.0"]
 search = ["optuna>=4.0,<5.0"]
 
 [project.scripts]

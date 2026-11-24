@@ -1,0 +1,102 @@
+# Temporary CFG diagnostic: request+media scope only, semantic judge not scored.
+# Derived verbatim from 55_single_joyai_video_negative_calibrated.yaml except:
+# mode=generate, checks={} and provenance.acceptance_scope=request_and_media_only.
+# Manifest placeholder resolves at runtime via DEPENDENCE_PACKAGE_PATH expansion.
+engine_type: xllm
+model_path: /export/home/models/joyo_v2_diffusers_stage3p5_it526400
+served_model_name: JoyAI-Video
+dataset_name: joyai_video_smoke
+communication_backend: hccl
+userid: 1003
+serving_wait_time: 10
+benchmark_timeout: 14400
+hccl_if_port: 46100
+progress_conn_port: 19363
+deployment:
+  master_host: 11.87.191.75
+  benchmark:
+    runner_instance: master-0
+    health_path: /health
+  instances:
+  - name: master-0
+    host: 11.87.191.75
+    role: master
+    rank_start: 0
+    device_ids:
+    - 0
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    - 6
+    - 7
+    - 8
+    - 9
+    - 10
+    - 11
+    - 12
+    - 13
+    - 14
+    - 15
+    local_port: 18224
+    serving_ready_timeout: 1800
+    serving_extensiable_param:
+      backend: dit
+      model_id: JoyAI-Video
+      npu_kernel_backend: TORCH
+      tp_size: 16
+      sp_size: 1
+      cfg_size: 1
+      dp_size: 1
+      vae_size: 1
+      text_encoder_tp_size: 8
+      dit_enable_text_encoder: true
+      max_requests_per_batch: 1
+      max_tokens_per_batch: 4096
+      max_memory_utilization: 0.95
+      enable_prefix_cache: false
+      enable_chunked_prefill: false
+      enable_schedule_overlap: false
+      enable_graph: false
+      enable_rolling_load: false
+      dit_cache_policy: None
+      use_contiguous_input_buffer: false
+      enable_shm: true
+      output_shm_size: 1024
+      forward_execution_timeout_ms: 1800000
+    startup_environment:
+    - export HCCL_OP_EXPANSION_MODE=HOST
+metrics: acc
+benchmark:
+  benchmark_type: vbench
+  vbench:
+    task: t2av
+    scenario: cfg_pair
+    mode: generate
+    manifest: ${DEPENDENCE_PACKAGE_PATH}/datasets/joyai_video/joyai_video_negative_calibrated_v1.jsonl
+    generation:
+      size: 512*288
+      num_frames: 81
+      fps: 16
+      num_inference_steps: 50
+      guidance_scale: 4.0
+      flow_shift: 8.0
+      seed: 42
+      sampling_rate: 44100
+      concurrency: 1
+      repeats: 1
+      warmups: 0
+      request_timeout: 1800
+      limit: 0
+    media:
+      audio: required
+      duration_tolerance_s: 0.25
+      channels: 2
+    evaluation:
+      enabled: false
+    gates: []
+    checks: {}
+    provenance:
+      acceptance_scope: request_and_media_only
+case_name: joyai_video_cfg_pair_request_only_temporary

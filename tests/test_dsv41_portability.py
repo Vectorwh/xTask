@@ -28,9 +28,12 @@ def test_case_host_anchors_update_whole_topology_and_hccl(hosts, tmp_path):
         assert deployment["xllm_service"]["transfer_port_base"] == 26000
         topology = build_xllm_service_topology(case)
         assert deployment["master_host"] == topology.etcd_host == hosts[0]
-        assert topology.router.host == hosts[1]
-        assert topology.router.container_instance == "decode-0-node-0"
-        assert get_benchmark_endpoint(case, build_service_plans(case, str(tmp_path))) == f"http://{hosts[1]}:38888"
+        # 6527cf6 relocated the Router onto the prefill host (same container as
+        # the Coordinator) for all three daily cases; hosts[1] is only the decode
+        # engine host now.
+        assert topology.router.host == hosts[0]
+        assert topology.router.container_instance == "prefill-0-node-0"
+        assert get_benchmark_endpoint(case, build_service_plans(case, str(tmp_path))) == f"http://{hosts[0]}:38888"
         for instance, host in zip(deployment["pd_instances"], hosts):
             assert instance["group_master_host"] == instance["nodes"][0]["host"] == host
             assert instance["serving_extensiable_param"]["disagg_pd_port"] == 7777
@@ -49,9 +52,10 @@ def test_case_host_anchors_update_whole_topology_and_hccl(hosts, tmp_path):
         cluster.task_config = case
         for service in topology.instances:
             argv = cluster._service_argv(service)
-            assert "--batch_credit_max_grant_units=16384" in argv
-            assert "--batch_credit_max_grant_units_per_router_tenant=16384" in argv
-            assert not any("flow_max_queue_wait_ms" in argument for argument in argv)
+            assert "--batch_credit_max_grant_units=4096" in argv
+            assert "--batch_credit_max_grant_units_per_router_tenant=4096" in argv
+            # 2026-11-24 daily raised the queue wait to keep long PD queues alive
+            assert any("--flow_max_queue_wait_ms=600000" in argument for argument in argv)
             if case["metrics"] == "acc":
                 assert "--max_request_deadline_ms=3600000" in argv
                 assert "--default_request_deadline_ms=3600000" in argv
@@ -79,5 +83,8 @@ def test_gpqa_generated_timeout_and_thinking_config(tmp_path):
     script = (tmp_path / "run_aisbench_test.sh").read_text()
     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
     assert "request_timeout" in script and "3600" in script
-    assert "thinking_mode" in script and "thinking" in script
+    # 6527cf6 switched GPQA sampling to temperature=0 greedy and dropped the
+    # explicit thinking_mode override (the 0-shot CoT dataset already asks for
+    # step-by-step reasoning).
     assert "after_think" not in script and "130000" in script
+    assert "temperature=0" in script.replace("temperature = 0", "temperature=0") or "temperature: 0" in script

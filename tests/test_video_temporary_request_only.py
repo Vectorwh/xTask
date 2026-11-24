@@ -34,9 +34,18 @@ class TemporaryVideoDiagnosticTests(unittest.TestCase):
         self.assertIn("negative_control", old["checks"])
 
     def _settings(self):
+        from xtask.utils.resource_sync import expand_dependence_placeholder
+
         task = yaml.safe_load(TEMPORARY.read_text())
         raw = dict(task["benchmark"]["vbench"], metrics=task["metrics"], model=task["served_model_name"], endpoint="http://local")
-        raw["manifest"] = str(ROOT / raw["manifest"])
+        # Runtime expands ${DEPENDENCE_PACKAGE_PATH} before the adapter reads the
+        # manifest (scheduler._load_task_config); mirror that here so the test
+        # works both with the shared mount present and on a bare dev checkout.
+        expanded = expand_dependence_placeholder(raw["manifest"])
+        if Path(expanded).exists():
+            raw["manifest"] = str(expanded)
+        else:
+            raw["manifest"] = str(ROOT / raw["manifest"])
         return task, normalize_config(raw)
 
     def _request(self, prepared, settings, directory, index):
