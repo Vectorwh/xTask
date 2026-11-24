@@ -182,6 +182,12 @@ def get_allinone_services(config, defaults=None):
     optional=true 的服务（如 9n_remoteps）由 task YAML 通过 enable_key
     控制是否部署，缺省不部署。
 
+    enabled_services 白名单（选择性部署）：
+    - task YAML 声明 ``enabled_services: [9n_predictor]`` 时，只部署
+      列表中的服务，其余跳过（含非 optional 服务）
+    - 未声明时部署全部非可选服务（向后兼容）
+    - 与 ``allinone_services`` 整体覆盖正交：白名单对最终服务列表生效
+
     分片展开（shard_count > 1）：
     - 每个分片生成独立的服务条目，name 为 ``{base_name}-{shard_index}``
     - 端口从 base_port 起递增：base_port + shard_index
@@ -209,16 +215,29 @@ def get_allinone_services(config, defaults=None):
     if task_services:
         services = task_services
 
+    # enabled_services 白名单：task YAML 声明时只部署列表中的服务
+    # （如 enabled_services: [9n_predictor]），未声明时部署全部非可选服务
+    enabled_services = config.get("enabled_services")
+    whitelist = set(str(s).strip() for s in enabled_services) if enabled_services else None
+
     enabled = []
     for svc in services:
         svc = dict(svc)  # shallow copy，避免修改默认配置
+        name = svc.get("name", "")
+        if whitelist is not None and name not in whitelist:
+            logging.info(
+                "CTR allinone: service %s skipped "
+                "(not in enabled_services whitelist)",
+                name,
+            )
+            continue
         if svc.get("optional"):
-            enable_key = svc.get("enable_key") or f"enable_{svc.get('name', '')}"
+            enable_key = svc.get("enable_key") or f"enable_{name}"
             if not config.get(enable_key, False):
                 logging.info(
                     "CTR allinone: optional service %s skipped "
                     "(%s not enabled in task config)",
-                    svc.get("name"), enable_key,
+                    name, enable_key,
                 )
                 continue
         enabled.append(svc)

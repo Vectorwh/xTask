@@ -122,6 +122,7 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
 | `benchmark_target_service` | 否 | benchmark 请求目标服务：`9n_predictor`（默认，直连）或 `9n_proxy`（经代理转发） |
 | `allinone_services` | 否 | 覆盖默认 allinone 服务列表（见 3.4） |
+| `enabled_services` | 否 | 服务白名单，只部署列表中的服务（如 `[9n_predictor]`）；未声明时部署全部非可选服务（见 3.4） |
 | `deployment` | 否 | 多机部署配置，`deployment.instances` 指定服务-主机映射（见 3.5） |
 | `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认空（自动解析为 `{outputs}/9n_proxy`） |
 | `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认空（自动解析为 `{outputs}/9n_featureserver`） |
@@ -181,6 +182,20 @@ serving_extensiable_param:
 CTR allinone 在同一宿主机上以独立容器运行多个服务（9n_predictor、9n_proxy、
 9n_featureserver、9n_remoteps）。默认服务列表在 `config/ctr_config.json` 的
 `allinone_services` 数组中定义，task YAML 可通过 `allinone_services` 字段整体覆盖。
+
+**选择性部署（`enabled_services` 白名单）**：
+
+默认部署全部非可选服务。只需部署部分服务时，通过 `enabled_services` 白名单指定，
+无需重写整个 `allinone_services` 列表：
+
+```yaml
+# 只部署 9n_predictor，跳过 proxy / featureserver / remoteps
+enabled_services: [9n_predictor]
+```
+
+- 白名单中的 optional 服务仍受 `enable_key` 控制（需同时开启对应开关）
+- 与 `allinone_services` 整体覆盖正交：白名单对最终服务列表生效
+- 未声明或为空列表时部署全部非可选服务（向后兼容）
 
 每个服务条目的字段：
 

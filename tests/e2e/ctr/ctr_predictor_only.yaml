@@ -1,23 +1,22 @@
 # tests/e2e/ctr/ctr_predictor_only.yaml
 # 仅启动 9n_predictor 服务（不启动 proxy / featureserver / remoteps）。
-# 通过顶层 allinone_services 整体覆盖默认服务列表（见 docs/ctr_user_guide.md 3.4 节）。
+# 通过 enabled_services 白名单选择性部署（见 docs/ctr_user_guide.md 3.4 节）。
 case_name: ctr_predictor_only
 engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online/20261025123225299/tf_models  # 直接指向 tf_models 目录（含 tensor_stream.conf/assets.extra；dict.conf 注册路径由模板自动取父目录）
 served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识
-port: 9010                          # gRPC 服务端口（顶层 port 覆盖 predictor 服务条目端口）
-hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name
+port: 8010                          # gRPC 服务端口（对齐生产 8010）
+hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [acc, perf]                # 选择跑精度、性能或两者
 serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
-allinone_services:                  # 整体覆盖默认服务列表：仅保留 9n_predictor
-  - name: 9n_predictor
-    port: 9010                      # 服务端口（与顶层 port 一致）
-    gpus: all                       # docker run --gpus=all（NPU 推理需要设备）
-    shm_size: 8g                    # 共享内存
-    download_url: https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-predictor/R2.13/9n_predictor_server_npu_R2.13.19.tgz  # predictor 发布包（覆盖后需显式声明）
-    # startup_command 留空：predictor 固定使用 ctr_predictor_template.sh 模板生成启动脚本
+enabled_services: [9n_predictor]    # 白名单：只部署 9n_predictor，跳过 proxy/featureserver/remoteps（默认全量部署非可选服务）
+deployment:                         # 多机部署：predictor 独占 NPU 机器
+  instances:
+    - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
+      role: predictor
+      device_ids: [0]               # 可见 NPU 设备
 benchmark:
   benchmark_type: ctr_bench         # 必须为 ctr_bench
   acc:                              # 精度：TFRecord 分数 diff 分桶校验

@@ -848,6 +848,65 @@ class GetAllinoneServicesTests(unittest.TestCase):
         self.assertEqual(len(services), 1)
         self.assertEqual(services[0]["name"], "custom_svc")
 
+    def test_enabled_services_whitelist_filters(self):
+        """enabled_services 白名单：只部署列表中的服务。"""
+        services = ctr.get_allinone_services(
+            {"enabled_services": ["9n_predictor"]},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["9n_predictor"])
+
+    def test_enabled_services_multiple_entries(self):
+        """enabled_services 白名单：保留多个指定服务。"""
+        services = ctr.get_allinone_services(
+            {"enabled_services": ["9n_predictor", "9n_featureserver"]},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["9n_predictor", "9n_featureserver"])
+
+    def test_enabled_services_empty_deploys_all(self):
+        """enabled_services 为空列表时部署全部非可选服务。"""
+        services = ctr.get_allinone_services(
+            {"enabled_services": []},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(len(names), 3)
+        self.assertNotIn("9n_remoteps", names)
+
+    def test_enabled_services_with_optional_service(self):
+        """白名单含 optional 服务时仍受 enable_key 控制。"""
+        services = ctr.get_allinone_services(
+            {"enabled_services": ["9n_remoteps"], "enable_remoteps": True},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["9n_remoteps"])
+
+    def test_enabled_services_optional_without_enable_key(self):
+        """白名单含 optional 服务但未开 enable_key 时不部署。"""
+        services = ctr.get_allinone_services(
+            {"enabled_services": ["9n_remoteps"]},
+            defaults={"allinone_services": self.DEFAULT_SERVICES},
+        )
+        self.assertEqual(services, [])
+
+    def test_enabled_services_with_allinone_services_override(self):
+        """白名单对 allinone_services 整体覆盖后的列表同样生效。"""
+        custom = [
+            {"name": "svc_a", "port": 9001, "startup_command": "cmd_a"},
+            {"name": "svc_b", "port": 9002, "startup_command": "cmd_b"},
+        ]
+        services = ctr.get_allinone_services(
+            {"allinone_services": custom, "enabled_services": ["svc_b"]},
+            defaults={"allinone_services": self.DEFAULT_SERVICES,
+                      "gpu_image_name": "pred-gpu-img"},
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["svc_b"])
+
     def test_empty_services_returns_empty_list(self):
         services = ctr.get_allinone_services(
             {}, defaults={"allinone_services": []}
