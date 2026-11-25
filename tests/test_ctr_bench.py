@@ -666,6 +666,36 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
             self.assertIn("ctr_replay_result.json", content)
             self.assertIn("overall_pass", content)
 
+    def test_replay_script_has_main_entry(self):
+        """replay 脚本必须包含 __main__ 入口，否则只定义函数不执行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('if __name__ == "__main__":', content)
+            self.assertIn("run_replay_test()", content)
+
+    def test_replay_script_has_error_fallback(self):
+        """replay 脚本 __main__ 块有 try/except 兜底，异常时写 FAIL 结果。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("except Exception", content)
+            self.assertIn('"error"', content)
+            self.assertIn("sys.exit(0)", content)
+
+    def test_replay_script_bypasses_proxy(self):
+        """replay 脚本 HTTP 请求绕过容器代理，直连内网 Sharingan。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("ProxyHandler({})", content)
+
     def test_replay_script_no_sys_exit_1(self):
         """replay 脚本即使 FAIL 也不 sys.exit(1)，确保后处理可读结果文件。"""
         with tempfile.TemporaryDirectory() as tmp:

@@ -46,8 +46,13 @@ def _http_get(base_url, path, params):
     url = f"{base_url.rstrip('/')}/{path.lstrip('/')}?{query}"
     print(f"[replay] GET {url}")
     try:
+        # Sharingan 为京东内网服务，绕过容器代理（https_proxy 等）
+        # 直连，避免 bamboo-proxy 转发内网域名不通。
+        _opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({})
+        )
         req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with _opener.open(req, timeout=60) as resp:
             body = resp.read().decode("utf-8")
             return json.loads(body)
     except urllib.error.HTTPError as exc:
@@ -239,3 +244,31 @@ def run_replay_test():
 
     status_str = "PASS" if overall_pass else "FAIL"
     print(f"===== CTR 流量回放测试完成: {status_str} =====")
+
+
+if __name__ == "__main__":
+    try:
+        run_replay_test()
+    except Exception as exc:
+        # 兜底：任何未捕获异常（网络错误、API 异常等）都写入 FAIL
+        # 结果文件后正常退出（exit 0），确保 scheduler 后处理能读取
+        # 到结果文件并给出明确的错误信息，而非 "no result file"。
+        import traceback
+
+        error_summary = {
+            "benchmark_type": "ctr_bench",
+            "sharingan_url": SHARINGAN_URL,
+            "project": PROJECT,
+            "traffic_signs": TRAFFIC_SIGNS,
+            "size": SIZE,
+            "diff_threshold": DIFF_THRESHOLD,
+            "sign_results": {},
+            "overall_pass": False,
+            "error": str(exc),
+            "traceback": traceback.format_exc(),
+        }
+        with open(RESULT_FILE, "w", encoding="utf-8") as f:
+            json.dump(error_summary, f, indent=2, ensure_ascii=False)
+        print(f"[replay] FATAL: {exc}", file=sys.stderr)
+        traceback.print_exc()
+        sys.exit(0)

@@ -199,6 +199,14 @@ def ctr_bench_replay_post_process(task_config, output_path, init_entries):
     job = replay_result.get("job", "")
     session_count = int(replay_result.get("session_count", 0))
 
+    # 脚本异常兜底写入的 error 字段（网络错误、API 异常等）
+    error_msg = replay_result.get("error", "")
+    if error_msg:
+        logging.error("CTR replay script error: %s", error_msg)
+        tb = replay_result.get("traceback", "")
+        if tb:
+            logging.error("CTR replay traceback:\n%s", tb)
+
     post_processed_result = {
         "benchmark_type": "ctr_bench",
         "overall_pass": overall_pass,
