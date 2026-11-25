@@ -142,13 +142,19 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             # acc 未被调用
             self.assertNotIn("run_acc_test()", main_body)
 
-    def test_no_metrics_prints_nothing_to_do(self):
+    def test_no_metrics_generates_no_python_scripts(self):
+        """metrics 为空时不生成 Python 脚本，shell 仅含框架 echo。"""
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp, metrics=())
-            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+            # acc/perf 和 replay 脚本均不生成
+            self.assertFalse((Path(tmp) / "ctr_bench_test.py").exists())
+            self.assertFalse((Path(tmp) / "ctr_replay_test.py").exists())
+            # shell 脚本仍生成，但不执行任何 Python 脚本
+            sh_content = (Path(tmp) / "run_ctr_test.sh").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("No metrics specified", content)
+            self.assertNotIn("ctr_bench_test.py", sh_content)
+            self.assertNotIn("ctr_replay_test.py", sh_content)
 
     def test_python_script_params_embedded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -515,6 +521,304 @@ class CtrBenchPostProcessTests(unittest.TestCase):
                 f.write("{invalid json")
             result, outdir = post.ctr_bench_post_process({}, tmp, [])
             self.assertIsNone(result)
+
+
+class GetCtrBenchParamsReplayTests(unittest.TestCase):
+    """_get_ctr_bench_params 流量回放参数提取。"""
+
+    def _task_config(self, **replay_overrides):
+        config = {
+            "host_addr": "127.0.0.1",
+            "port": 9010,
+            "model_path": "/mnt/models/ctr",
+            "served_model_name": "ctr-model",
+            "metrics": ["replay"],
+            "benchmark": {
+                "replay": {
+                    "project": "my-project",
+                    "traffic_signs": ["sign_a", "sign_b"],
+                },
+            },
+        }
+        if replay_overrides:
+            config["benchmark"]["replay"].update(replay_overrides)
+        return config
+
+    def test_replay_defaults_from_config(self):
+        """replay 平台默认值来自 ctr_config.json replay 块。"""
+        params = gen._get_ctr_bench_params(self._task_config())
+        self.assertEqual(params["replay_project"], "my-project")
+        self.assertEqual(params["traffic_signs"], ["sign_a", "sign_b"])
+        self.assertEqual(
+            params["sharingan_url"], "https://algo-devops.jd.com"
+        )
+        self.assertEqual(params["replay_size"], 100)
+        self.assertEqual(params["diff_threshold"], 0.01)
+        self.assertEqual(params["replay_timeout"], 3600)
+        self.assertEqual(params["poll_interval"], 30)
+
+    def test_replay_overrides(self):
+        """task YAML benchmark.replay 可覆盖 ctr_config.json 默认值。"""
+        params = gen._get_ctr_bench_params(
+            self._task_config(
+                sharingan_url="https://custom.jd.com",
+                size=500,
+                diff_threshold=0.05,
+                timeout=1800,
+                poll_interval=10,
+            )
+        )
+        self.assertEqual(params["sharingan_url"], "https://custom.jd.com")
+        self.assertEqual(params["replay_size"], 500)
+        self.assertEqual(params["diff_threshold"], 0.05)
+        self.assertEqual(params["replay_timeout"], 1800)
+        self.assertEqual(params["poll_interval"], 10)
+
+    def test_replay_empty_when_not_configured(self):
+        """无 benchmark.replay 时 replay 参数为空/默认。"""
+        params = gen._get_ctr_bench_params(
+            {"model_path": "/m", "served_model_name": "n", "metrics": ["acc"]}
+        )
+        self.assertEqual(params["replay_project"], "")
+        self.assertEqual(params["traffic_signs"], [])
+        self.assertEqual(params["replay_size"], 100)
+
+
+class GenerateCtrReplayScriptTests(unittest.TestCase):
+    """generate_ctr_bench_script 流量回放脚本生成。"""
+
+    def _task_config(self, metrics=("replay",), **replay_overrides):
+        replay_cfg = {
+            "project": "my-ctr-project",
+            "traffic_signs": ["sign_daily", "sign_promo"],
+        }
+        replay_cfg.update(replay_overrides)
+        return {
+            "host_addr": "127.0.0.1",
+            "port": 9010,
+            "model_path": "/mnt/models/ctr",
+            "served_model_name": "ctr-model",
+            "metrics": list(metrics),
+            "benchmark": {
+                "replay": replay_cfg,
+            },
+        }
+
+    def _generate(self, output_dir, metrics=("replay",), **replay_overrides):
+        with mock.patch.object(
+            gen, "path_mapping_in_container", side_effect=lambda p: p
+        ):
+            return gen.generate_ctr_bench_script(
+                self._task_config(metrics, **replay_overrides),
+                str(output_dir),
+            )
+
+    def test_replay_only_generates_replay_script(self):
+        """metrics=[replay] 只生成 ctr_replay_test.py，不生成 acc/perf 脚本。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            self.assertTrue((Path(tmp) / "ctr_replay_test.py").exists())
+            self.assertTrue((Path(tmp) / "run_ctr_test.sh").exists())
+            # acc/perf 脚本不应存在
+            self.assertFalse((Path(tmp) / "ctr_bench_test.py").exists())
+            # protos 目录不应存在（replay 不需要 proto 编译链路）
+            self.assertFalse((Path(tmp) / "protos").exists())
+
+    def test_replay_script_params_embedded(self):
+        """生成的 replay 脚本内嵌 project/traffic_signs/sharingan_url。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("'my-ctr-project'", content)
+            self.assertIn("'sign_daily'", content)
+            self.assertIn("'sign_promo'", content)
+            self.assertIn("https://algo-devops.jd.com", content)
+
+    def test_replay_script_no_unreplaced_placeholders(self):
+        """生成的 replay 脚本不应残留 __PLACEHOLDER__ 占位符。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            for placeholder in [
+                "__OUTPUT_DIR__",
+                "__SHARINGAN_URL__",
+                "__PROJECT__",
+                "__TRAFFIC_SIGNS__",
+                "__SIZE__",
+                "__DIFF_THRESHOLD__",
+                "__TIMEOUT__",
+                "__POLL_INTERVAL__",
+            ]:
+                self.assertNotIn(placeholder, content)
+
+    def test_replay_script_writes_result_json(self):
+        """replay 脚本包含 run_replay_test 入口和结果文件写入。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("def run_replay_test()", content)
+            self.assertIn("ctr_replay_result.json", content)
+            self.assertIn("overall_pass", content)
+
+    def test_replay_script_no_sys_exit_1(self):
+        """replay 脚本即使 FAIL 也不 sys.exit(1)，确保后处理可读结果文件。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("sys.exit(1)", content)
+
+    def test_replay_shell_no_proto_chain(self):
+        """replay-only shell 脚本不含 proto 编译链路（git clone/protoc/SSH）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertNotIn("git clone", content)
+            self.assertNotIn("grpc_tools.protoc", content)
+            self.assertNotIn("CTR_PROTO_ROOT", content)
+            self.assertNotIn("/mnt/host-ssh", content)
+            # replay 执行段存在
+            self.assertIn("ctr_replay_test.py", content)
+
+    def test_replay_missing_project_raises(self):
+        """replay 缺少 project 时抛 ValueError。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_ctr_bench_script(
+                    {
+                        "host_addr": "127.0.0.1",
+                        "port": 9010,
+                        "model_path": "/m",
+                        "served_model_name": "n",
+                        "metrics": ["replay"],
+                        "benchmark": {
+                            "replay": {"traffic_signs": ["s"]},
+                        },
+                    },
+                    str(tmp),
+                )
+            self.assertIn("project", str(ctx.exception))
+
+    def test_replay_missing_traffic_signs_raises(self):
+        """replay 缺少 traffic_signs 时抛 ValueError。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_ctr_bench_script(
+                    {
+                        "host_addr": "127.0.0.1",
+                        "port": 9010,
+                        "model_path": "/m",
+                        "served_model_name": "n",
+                        "metrics": ["replay"],
+                        "benchmark": {
+                            "replay": {"project": "p"},
+                        },
+                    },
+                    str(tmp),
+                )
+            self.assertIn("traffic_signs", str(ctx.exception))
+
+    def test_mixed_metrics_generates_both_scripts(self):
+        """metrics=[acc, perf, replay] 同时生成两类脚本，shell 含两段执行。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._task_config(metrics=("acc", "perf", "replay"))
+            config["benchmark"]["acc"] = {"request_count": 10}
+            config["benchmark"]["perf"] = {"request_count": 100}
+            with mock.patch.object(
+                gen, "path_mapping_in_container", side_effect=lambda p: p
+            ):
+                gen.generate_ctr_bench_script(config, str(tmp))
+            self.assertTrue((Path(tmp) / "ctr_bench_test.py").exists())
+            self.assertTrue((Path(tmp) / "ctr_replay_test.py").exists())
+            self.assertTrue((Path(tmp) / "protos").exists())
+            sh_content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("ctr_bench_test.py", sh_content)
+            self.assertIn("ctr_replay_test.py", sh_content)
+
+
+class CtrBenchReplayPostProcessTests(unittest.TestCase):
+    """ctr_bench_replay_post_process 流量回放结果后处理。"""
+
+    def _write_result(self, output_dir, filename, data):
+        with open(os.path.join(output_dir, filename), "w") as f:
+            json.dump(data, f)
+
+    def test_replay_post_process_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_result(
+                tmp,
+                "ctr_replay_result.json",
+                {
+                    "benchmark_type": "ctr_bench",
+                    "overall_pass": True,
+                    "job": "xtask_123",
+                    "session_count": 2,
+                    "sharingan_url": "https://algo-devops.jd.com",
+                    "project": "my-project",
+                    "traffic_signs": ["sign_a"],
+                    "diff_threshold": 0.01,
+                    "sign_results": {
+                        "sign_a": {
+                            "errno": 0,
+                            "pass": True,
+                            "diff_rate": 0.001,
+                            "sign_pass": True,
+                            "badcases": [],
+                        }
+                    },
+                },
+            )
+            result, outdir = post.ctr_bench_replay_post_process({}, tmp, [])
+            self.assertEqual(result["benchmark_type"], "ctr_bench")
+            self.assertTrue(result["overall_pass"])
+            self.assertEqual(result["job"], "xtask_123")
+            self.assertEqual(result["session_count"], 2)
+            self.assertEqual(result["project"], "my-project")
+            self.assertIn("sign_a", result["sign_results"])
+            self.assertEqual(outdir, tmp)
+
+    def test_replay_post_process_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_result(
+                tmp,
+                "ctr_replay_result.json",
+                {
+                    "overall_pass": False,
+                    "job": "xtask_456",
+                    "session_count": 1,
+                    "sign_results": {
+                        "sign_a": {
+                            "errno": 0,
+                            "pass": False,
+                            "diff_rate": 0.5,
+                            "sign_pass": False,
+                            "badcases": [{"id": 1}],
+                        }
+                    },
+                },
+            )
+            result, _ = post.ctr_bench_replay_post_process({}, tmp, [])
+            self.assertFalse(result["overall_pass"])
+            self.assertEqual(
+                len(result["sign_results"]["sign_a"]["badcases"]), 1
+            )
+
+    def test_replay_post_process_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result, outdir = post.ctr_bench_replay_post_process({}, tmp, [])
+            self.assertIsNone(result)
+            self.assertEqual(outdir, "")
 
 
 if __name__ == "__main__":

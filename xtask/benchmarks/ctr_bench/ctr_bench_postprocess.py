@@ -4,6 +4,7 @@
 解析容器内 CTR 基准测试的输出结果：
 - 性能：ctr_perf_result.json（QPS、平均延迟）
 - 精度：ctr_acc_result.json（分数 diff 分桶统计、accept_diff 判定）
+- 流量回放：ctr_replay_result.json（Sharingan DiffRate/Pass/Badcases）
 
 check_score / is_accept_diff 逻辑移植自 ctr-regression-test/utils/score_diff.py，
 为纯数值对比，不依赖 protobuf，便于单元测试。
@@ -175,5 +176,58 @@ def ctr_bench_acc_post_process(task_config, output_path, init_entries):
     logging.info("CTR acc result: %s (all diffs < 1e-5: %s)", status_str, accept_diff)
     for tensor_name, diff_stats in name2diff.items():
         logging.info("  tensor %s: %s", tensor_name, diff_stats)
+
+    return post_processed_result, output_path
+
+
+def ctr_bench_replay_post_process(task_config, output_path, init_entries):
+    """CTR 流量回放结果后处理。
+
+    读取 ctr_replay_result.json，提取 Sharingan 回放的 DiffRate/Pass/Badcases
+    及整体判定结果。
+
+    Returns:
+        (post_processed_result, benchmark_outputdir)
+    """
+    replay_result = _read_json_result(output_path, "ctr_replay_result.json")
+    if replay_result is None:
+        logging.error("CTR replay post process failed: no result file.")
+        return None, ""
+
+    overall_pass = bool(replay_result.get("overall_pass", False))
+    sign_results = replay_result.get("sign_results", {})
+    job = replay_result.get("job", "")
+    session_count = int(replay_result.get("session_count", 0))
+
+    post_processed_result = {
+        "benchmark_type": "ctr_bench",
+        "overall_pass": overall_pass,
+        "job": job,
+        "session_count": session_count,
+        "sharingan_url": replay_result.get("sharingan_url", ""),
+        "project": replay_result.get("project", ""),
+        "traffic_signs": replay_result.get("traffic_signs", []),
+        "diff_threshold": replay_result.get("diff_threshold", 0),
+        "sign_results": sign_results,
+    }
+
+    status_str = "PASS" if overall_pass else "FAIL"
+    logging.info(
+        "CTR replay result: %s (job=%s, sessions=%d)",
+        status_str, job, session_count,
+    )
+    for traffic_sign, sign_info in sign_results.items():
+        logging.info(
+            "  traffic_sign %s: pass=%s, diff_rate=%s, sign_pass=%s",
+            traffic_sign,
+            sign_info.get("pass"),
+            sign_info.get("diff_rate"),
+            sign_info.get("sign_pass"),
+        )
+        badcases = sign_info.get("badcases", [])
+        if badcases:
+            logging.warning(
+                "  traffic_sign %s has %d badcases", traffic_sign, len(badcases)
+            )
 
     return post_processed_result, output_path

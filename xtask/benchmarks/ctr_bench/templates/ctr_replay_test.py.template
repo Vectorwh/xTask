@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""CTR 流量回放测试脚本（由 xTask 自动生成）。
+
+基于京东 Sharingan（写轮眼）流量回放平台，对已部署的 9n_predictor
+执行真实流量回放，通过 DiffRate / Pass 判定模型精度。
+
+前提条件：
+- 9n_predictor 及下游服务（featureserver/jimdb）已通过 xtask 部署就绪
+- Sharingan 平台已完成 moduleinfo 预配（project、server-type=GRPC_SERVER、
+  listen-addr 指向 9n_predictor）
+- traffic_signs 已在 Sharingan 平台录制就绪
+
+流程：
+1. GET /batchreplayed/create 发起批量回放（traffic_sign 逗号分隔）
+2. 轮询 GET /batchreplayed/query 至 Progress=100
+3. 汇总 DiffRate / Pass / Badcases → ctr_replay_result.json
+"""
+import json
+import os
+import sys
+import time
+import urllib.request
+import urllib.parse
+import urllib.error
+
+OUTPUT_DIR = __OUTPUT_DIR__
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+SHARINGAN_URL = __SHARINGAN_URL__
+PROJECT = __PROJECT__
+TRAFFIC_SIGNS = __TRAFFIC_SIGNS__
+SIZE = __SIZE__
+DIFF_THRESHOLD = __DIFF_THRESHOLD__
+TIMEOUT = __TIMEOUT__
+POLL_INTERVAL = __POLL_INTERVAL__
+
+RESULT_FILE = os.path.join(OUTPUT_DIR, "ctr_replay_result.json")
+
+
+def _http_get(base_url, path, params):
+    """发起 GET 请求，返回解析后的 JSON dict。
+
+    Sharingan API 均为 GET + query params，响应为 JSON。
+    """
+    query = urllib.parse.urlencode(params)
+    url = f"{base_url.rstrip('/')}/{path.lstrip('/')}?{query}"
+    print(f"[replay] GET {url}")
+    try:
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"HTTP {exc.code} from {url}: {body}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"URL error for {url}: {exc.reason}") from exc
+
+
+def create_batch_replay():
+    """调用 /batchreplayed/create 发起批量回放。
+
+    Returns:
+        (job, session_ids) 元组
+    """
+    job = f"xtask_{int(time.time())}"
+    params = {
+        "project": PROJECT,
+        "job": job,
+        "traffic_sign": ",".join(TRAFFIC_SIGNS),
+        "size": str(SIZE),
+    }
+    resp = _http_get(SHARINGAN_URL, "/batchreplayed/create", params)
+    errno = int(resp.get("errno", -1))
+    errmsg = str(resp.get("errmsg", ""))
+    if errno != 0:
+        raise RuntimeError(
+            f"CreateBatchReplayed failed: errno={errno}, errmsg={errmsg}"
+        )
+    session_ids = resp.get("sessionids", []) or []
+    print(f"[replay] create OK: job={job}, sessions={len(session_ids)}")
+    return job, session_ids
+
+
+def query_batch_replay(job, traffic_sign):
+    """调用 /batchreplayed/query 查询单个 traffic_sign 的回放进度。
+
+    Returns:
+        QueryBatchReplayedResp dict
+    """
+    params = {
+        "project": PROJECT,
+        "job": job,
+        "traffic_sign": traffic_sign,
+    }
+    return _http_get(SHARINGAN_URL, "/batchreplayed/query", params)
+
+
+def poll_until_done(job):
+    """轮询所有 traffic_sign 直至 Progress=100 或超时。
+
+    Returns:
+        {traffic_sign: query_resp_dict} 映射
+    """
+    results = {}
+    pending = set(TRAFFIC_SIGNS)
+    deadline = time.time() + TIMEOUT
+
+    while pending and time.time() < deadline:
+        for traffic_sign in list(pending):
+            try:
+                resp = query_batch_replay(job, traffic_sign)
+            except RuntimeError as exc:
+                print(f"[replay] query error for {traffic_sign}: {exc}")
+                continue
+
+            errno = int(resp.get("errno", -1))
+            if errno != 0:
+                errmsg = str(resp.get("errmsg", ""))
+                print(
+                    f"[replay] query failed for {traffic_sign}: "
+                    f"errno={errno}, errmsg={errmsg}"
+                )
+                results[traffic_sign] = resp
+                pending.discard(traffic_sign)
+                continue
+
+            progress = float(resp.get("progress", 0))
+            print(
+                f"[replay] {traffic_sign}: progress={progress:.1f}%, "
+                f"diff_rate={resp.get('diff_rate', 'N/A')}, "
+                f"pass={resp.get('pass')}"
+            )
+
+            if progress >= 100:
+                results[traffic_sign] = resp
+                pending.discard(traffic_sign)
+
+        if pending:
+            print(
+                f"[replay] waiting {POLL_INTERVAL}s, "
+                f"pending: {sorted(pending)}"
+            )
+            time.sleep(POLL_INTERVAL)
+
+    # 超时未完成的 traffic_sign 记录为失败
+    for traffic_sign in pending:
+        results[traffic_sign] = {
+            "errno": -1,
+            "errmsg": f"poll timeout after {TIMEOUT}s",
+            "progress": -1,
+            "pass": False,
+        }
+        print(f"[replay] TIMEOUT for {traffic_sign}")
+
+    return results
+
+
+def evaluate_results(results):
+    """汇总回放结果，判定整体 PASS/FAIL。
+
+    判定规则（任一 traffic_sign 满足即该 sign PASS）：
+    - pass == True，或
+    - diff_rate < DIFF_THRESHOLD
+
+    Returns:
+        (overall_pass, summary_dict)
+    """
+    sign_results = {}
+    overall_pass = True
+
+    for traffic_sign, resp in results.items():
+        errno = int(resp.get("errno", -1))
+        pass_flag = bool(resp.get("pass", False))
+        diff_rate = resp.get("diff_rate")
+        if diff_rate is not None:
+            diff_rate = float(diff_rate)
+            threshold_pass = diff_rate < DIFF_THRESHOLD
+        else:
+            diff_rate = None
+            threshold_pass = False
+
+        sign_pass = errno == 0 and (pass_flag or threshold_pass)
+        if not sign_pass:
+            overall_pass = False
+
+        sign_results[traffic_sign] = {
+            "errno": errno,
+            "errmsg": str(resp.get("errmsg", "")),
+            "progress": float(resp.get("progress", -1)),
+            "diff_rate": diff_rate,
+            "pass": pass_flag,
+            "threshold_pass": threshold_pass,
+            "sign_pass": sign_pass,
+            "badcases": resp.get("badcases", []) or [],
+        }
+
+    summary = {
+        "benchmark_type": "ctr_bench",
+        "sharingan_url": SHARINGAN_URL,
+        "project": PROJECT,
+        "traffic_signs": TRAFFIC_SIGNS,
+        "size": SIZE,
+        "diff_threshold": DIFF_THRESHOLD,
+        "sign_results": sign_results,
+        "overall_pass": overall_pass,
+    }
+    return overall_pass, summary
+
+
+def run_replay_test():
+    """流量回放测试入口。"""
+    print("===== 开始 CTR 流量回放测试 =====")
+    print(f"[replay] sharingan_url={SHARINGAN_URL}")
+    print(f"[replay] project={PROJECT}")
+    print(f"[replay] traffic_signs={TRAFFIC_SIGNS}")
+    print(f"[replay] size={SIZE}, diff_threshold={DIFF_THRESHOLD}")
+
+    # 1. 发起回放
+    job, session_ids = create_batch_replay()
+    if not session_ids:
+        print("[replay] WARNING: no sessions returned, "
+              "traffic_signs may have no recorded traffic")
+
+    # 2. 轮询至完成
+    results = poll_until_done(job)
+
+    # 3. 汇总判定
+    overall_pass, summary = evaluate_results(results)
+    summary["job"] = job
+    summary["session_count"] = len(session_ids)
+
+    # 4. 写结果文件
+    with open(RESULT_FILE, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, ensure_ascii=False)
+    print(f"[replay] result written to {RESULT_FILE}")
+
+    status_str = "PASS" if overall_pass else "FAIL"
+    print(f"===== CTR 流量回放测试完成: {status_str} =====")

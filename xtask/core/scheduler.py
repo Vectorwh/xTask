@@ -5356,6 +5356,31 @@ def _run_benchmark_and_process(context):
                     engine=state.get("engine", ""),
                 )
                 _record_service_group_archive_path(state, output_dir)
+            if "replay" in task_config.get("metrics"):
+                logging.info("Start to process replay benchmark result.")
+                from xtask.benchmarks.base_benchmark import (
+                    replay_result_postprocess,
+                )
+
+                context.result["benchmark_replay_result"], output_dir = (
+                    replay_result_postprocess(
+                        task_config,
+                        context.output_file_path,
+                        init_entries,
+                    )
+                )
+                if output_dir:
+                    context.result["benchmark_output_path"] = output_dir
+                _post_process_benchmark_rst(
+                    container_manager,
+                    container_config,
+                    task_config,
+                    context.output_file_path,
+                    output_dir,
+                    service_runtimes=state.get("service_runtimes"),
+                    engine=state.get("engine", ""),
+                )
+                _record_service_group_archive_path(state, output_dir)
         else:
             logging.error(
                 "perf benchmark command failed with exit code %s",

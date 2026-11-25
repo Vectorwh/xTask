@@ -131,3 +131,19 @@ def get_acc_config(benchmark_type):
         pass
     else:
         logging.error("benchmark_type: %s is invalid."% benchmark_type)
+
+
+def replay_result_postprocess(task_config, output_file_path, init_entries):
+    """流量回放结果后处理入口（按 benchmark_type 分发）。"""
+    post_processed_result = {}
+    benchmark_type = task_config.get("benchmark").get("benchmark_type")
+    if benchmark_type == "ctr_bench":
+        from xtask.benchmarks.ctr_bench.ctr_bench_postprocess import ctr_bench_replay_post_process
+
+        post_processed_result, benchmark_outputdir = ctr_bench_replay_post_process(
+            task_config, output_file_path, init_entries
+        )
+    else:
+        logging.error("benchmark_type: %s is invalid for replay." % benchmark_type)
+
+    return post_processed_result, benchmark_outputdir

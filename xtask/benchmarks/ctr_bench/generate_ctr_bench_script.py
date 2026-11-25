@@ -7,6 +7,7 @@
 2. 通过 gRPC 向 9n_predictor_server 发送请求
 3. 精度验证：对比 local_scores 与 real_scores（分桶 diff 统计）
 4. 性能测试：记录请求耗时
+5. 流量回放：基于 Sharingan 平台回放真实流量，通过 DiffRate/Pass 判定
 
 实现方式（不挂载、不 clone ctr-regression-test）：
 - 9n_model_proto 通过 git clone 获取，容器内 protoc 编译生成 pb2。
@@ -14,6 +15,7 @@
 - SequenceExampleClient / PredictorClient / parse_pbtxt / data_extractor /
   score_diff 业务逻辑内联到 templates/ctr_bench_test.py.template。
 - TFRecord 读取用纯 Python 实现（struct 解包），不依赖 tensorflow。
+- 流量回放脚本内联到 templates/ctr_replay_test.py.template（纯 stdlib）。
 """
 import logging
 import os
@@ -33,6 +35,11 @@ _PROTOS_DIR = os.path.join(_THIS_DIR, "protos")
 
 # Python 脚本模板路径
 _TEMPLATE_PATH = os.path.join(_THIS_DIR, "templates", "ctr_bench_test.py.template")
+
+# replay 流量回放脚本模板路径
+_REPLAY_TEMPLATE_PATH = os.path.join(
+    _THIS_DIR, "templates", "ctr_replay_test.py.template"
+)
 
 # 内联 proto 文件列表（protoc 编译时按此列出）
 _INLINE_PROTO_FILES = [
@@ -74,6 +81,36 @@ def _get_ctr_bench_params(task_config):
     perf_batch_size = int(perf_cfg.get("batch_size", 1) or 1)
     concurrency = int(perf_cfg.get("concurrency", 1) or 1)
 
+    # 流量回放参数：ctr_config.json 提供平台默认值，task YAML 可覆盖
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        _load_ctr_config_defaults,
+    )
+
+    ctr_defaults = _load_ctr_config_defaults()
+    replay_defaults = ctr_defaults.get("replay", {}) or {}
+    replay_cfg = benchmark.get("replay", {}) or {}
+
+    sharingan_url = replay_cfg.get(
+        "sharingan_url", replay_defaults.get("sharingan_url", "")
+    )
+    replay_project = replay_cfg.get("project", "")
+    traffic_signs = replay_cfg.get("traffic_signs", []) or []
+    replay_size = int(replay_cfg.get("size", 100) or 100)
+    diff_threshold = float(
+        replay_cfg.get(
+            "diff_threshold",
+            replay_defaults.get("diff_threshold", 0.01),
+        )
+    )
+    replay_timeout = int(
+        replay_cfg.get("timeout", replay_defaults.get("timeout", 3600))
+    )
+    poll_interval = int(
+        replay_cfg.get(
+            "poll_interval", replay_defaults.get("poll_interval", 30)
+        )
+    )
+
     return {
         "host_addr": host_addr,
         "port": port,
@@ -85,6 +122,13 @@ def _get_ctr_bench_params(task_config):
         "perf_batch_size": perf_batch_size,
         "concurrency": concurrency,
         "metrics": task_config.get("metrics", []),
+        "sharingan_url": sharingan_url,
+        "replay_project": replay_project,
+        "traffic_signs": traffic_signs,
+        "replay_size": replay_size,
+        "diff_threshold": diff_threshold,
+        "replay_timeout": replay_timeout,
+        "poll_interval": poll_interval,
     }
 
 
@@ -146,122 +190,165 @@ def _build_ctr_bench_python_script(params, output_dir_incontainer):
     return content
 
 
+def _build_ctr_replay_python_script(params, output_dir_incontainer):
+    """从模板生成容器内执行的 CTR 流量回放 Python 脚本。
+
+    读取 templates/ctr_replay_test.py.template，替换占位符：
+    - __OUTPUT_DIR__ / __SHARINGAN_URL__ / __PROJECT__
+    - __TRAFFIC_SIGNS__ / __SIZE__ / __DIFF_THRESHOLD__
+    - __TIMEOUT__ / __POLL_INTERVAL__
+    """
+    with open(_REPLAY_TEMPLATE_PATH, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    content = content.replace("__OUTPUT_DIR__", repr(output_dir_incontainer))
+    content = content.replace(
+        "__SHARINGAN_URL__", repr(params["sharingan_url"])
+    )
+    content = content.replace("__PROJECT__", repr(params["replay_project"]))
+    content = content.replace(
+        "__TRAFFIC_SIGNS__", repr(params["traffic_signs"])
+    )
+    content = content.replace("__SIZE__", str(params["replay_size"]))
+    content = content.replace(
+        "__DIFF_THRESHOLD__", repr(params["diff_threshold"])
+    )
+    content = content.replace("__TIMEOUT__", str(params["replay_timeout"]))
+    content = content.replace(
+        "__POLL_INTERVAL__", str(params["poll_interval"])
+    )
+
+    return content
+
+
 def _build_shell_script(
     output_dir_incontainer,
     python_script_name,
     python_exec,
+    has_acc_perf=True,
+    replay_script_name="",
 ):
     """构建 shell 包装脚本。
 
-    执行流程：
-    1. SSH 凭据设置（/mnt/host-ssh → /root/.ssh，对齐 ctr_serv 方案）
-    2. Python 依赖兜底（grpcio / protobuf / grpcio-tools，用 python_exec -m pip
-       确保安装到同一 Python，避免 pip 与 python3 指向不同解释器）
-    3. git clone 9n_model_proto（已存在则跳过）
-    4. protoc 编译（9n_model_proto + 内联 proto）→ CTR_PROTO_ROOT
-    5. 执行 ctr_bench_test.py
-    """
-    protos_src = os.path.join(output_dir_incontainer, "protos")
-    proto_root = "/tmp/ctr_protos"
-    model_proto_dir = "/tmp/9n_model_proto"
+    执行流程（按 metrics 条件组合）：
+    - acc/perf：SSH 凭据 → pip 兜底 → clone 9n_model_proto → protoc 编译
+      → 执行 ctr_bench_test.py
+    - replay：执行 ctr_replay_test.py（纯 stdlib，无需额外依赖）
 
+    Args:
+        has_acc_perf: metrics 是否含 acc/perf（需要 proto 编译链路）
+        replay_script_name: replay Python 脚本文件名，空串表示不执行 replay
+    """
     lines = []
     lines.append("#!/bin/bash")
     # set -e 确保 Python 脚本异常退出时 shell 退出码非 0，
     # 避免 benchmark 实际失败但被判定为成功。
     lines.append("set -e")
     lines.append("")
-    lines.append("PROTO_SRC_DIR=" + repr(protos_src))
-    lines.append("MODEL_PROTO_REPO=" + repr(_MODEL_PROTO_REPO))
-    lines.append("PROTO_ROOT=" + repr(proto_root))
-    lines.append("MODEL_PROTO_DIR=" + repr(model_proto_dir))
-    lines.append("")
     lines.append('echo "===== 开始执行 CTR 基准测试 ====="')
     lines.append("")
 
-    # 1. SSH 凭据设置（对齐 ctr_serv / 9n-predictor run.sh 方案）：
-    # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
-    # 复制到 /root/.ssh 并 chown/chmod 修正权限（OpenSSH 要求）。
-    lines.append("# SSH 凭据设置（git clone 9n_model_proto 需要）")
-    lines.append("if [ -d /mnt/host-ssh ]; then")
-    lines.append("    mkdir -p /root/.ssh")
-    lines.append("    cp -a /mnt/host-ssh/. /root/.ssh/")
-    lines.append("    chown -R root:root /root/.ssh")
-    lines.append("    chmod 700 /root/.ssh")
-    lines.append("    find /root/.ssh -type d -exec chmod 700 {} +")
-    lines.append("    find /root/.ssh -type f -exec chmod 600 {} +")
-    lines.append("fi")
-    lines.append(
-        "export GIT_SSH_COMMAND="
-        "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
-    )
-    lines.append("")
+    if has_acc_perf:
+        protos_src = os.path.join(output_dir_incontainer, "protos")
+        proto_root = "/tmp/ctr_protos"
+        model_proto_dir = "/tmp/9n_model_proto"
 
-    # 2. Python 依赖兜底
-    # 使用 {python_exec} -m pip 确保包安装到执行脚本的同一条 Python，
-    # 避免容器内 pip（可能指向 miniconda）与 python3（可能指向
-    # /usr/bin/python3）不一致导致 ModuleNotFoundError。
-    # 先用 ensurepip 兜底：系统 Python 可能未预装 pip 模块。
-    lines.append("# Python 依赖兜底（CTR 镜像通常已预装）")
-    lines.append(
-        f"{python_exec} -m pip --version >/dev/null 2>&1 "
-        f"|| {python_exec} -m ensurepip --upgrade 2>/dev/null || true"
-    )
-    lines.append(
-        f'{python_exec} -c "import grpc" 2>/dev/null '
-        f"|| {python_exec} -m pip install grpcio"
-    )
-    lines.append(
-        f'{python_exec} -c "import google.protobuf" 2>/dev/null '
-        f"|| {python_exec} -m pip install protobuf"
-    )
-    lines.append(
-        f"{python_exec} -m grpc_tools.protoc --version >/dev/null 2>&1 "
-        f"|| {python_exec} -m pip install grpcio-tools"
-    )
-    lines.append("")
+        lines.append("PROTO_SRC_DIR=" + repr(protos_src))
+        lines.append("MODEL_PROTO_REPO=" + repr(_MODEL_PROTO_REPO))
+        lines.append("PROTO_ROOT=" + repr(proto_root))
+        lines.append("MODEL_PROTO_DIR=" + repr(model_proto_dir))
+        lines.append("")
 
-    # 3. clone 9n_model_proto
-    lines.append("# clone 9n_model_proto（已存在则跳过）")
-    lines.append('if [ ! -d "$MODEL_PROTO_DIR" ]; then')
-    lines.append('    echo "Cloning 9n_model_proto..."')
-    lines.append(
-        '    git clone --depth 1 "$MODEL_PROTO_REPO" "$MODEL_PROTO_DIR"'
-    )
-    lines.append("fi")
-    lines.append("")
+        # 1. SSH 凭据设置（对齐 ctr_serv / 9n-predictor run.sh 方案）：
+        # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
+        # 复制到 /root/.ssh 并 chown/chmod 修正权限（OpenSSH 要求）。
+        lines.append("# SSH 凭据设置（git clone 9n_model_proto 需要）")
+        lines.append("if [ -d /mnt/host-ssh ]; then")
+        lines.append("    mkdir -p /root/.ssh")
+        lines.append("    cp -a /mnt/host-ssh/. /root/.ssh/")
+        lines.append("    chown -R root:root /root/.ssh")
+        lines.append("    chmod 700 /root/.ssh")
+        lines.append("    find /root/.ssh -type d -exec chmod 700 {} +")
+        lines.append("    find /root/.ssh -type f -exec chmod 600 {} +")
+        lines.append("fi")
+        lines.append(
+            "export GIT_SSH_COMMAND="
+            "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
+        )
+        lines.append("")
 
-    # 4. protoc 编译
-    lines.append("# protoc 编译")
-    lines.append('rm -rf "$PROTO_ROOT"')
-    lines.append('mkdir -p "$PROTO_ROOT"')
-    lines.append("")
-    lines.append("# 4a. 编译 9n_model_proto")
-    lines.append('cd "$MODEL_PROTO_DIR"')
-    lines.append(
-        "find model_proto_9n -name '*.proto' -print0 | xargs -0 \\"
-    )
-    lines.append(
-        f'    {python_exec} -m grpc_tools.protoc -I . \\'
-    )
-    lines.append(
-        '    --python_out="$PROTO_ROOT" --grpc_python_out="$PROTO_ROOT"'
-    )
-    lines.append("")
-    lines.append("# 4b. 编译内联 proto（tf_sequence_example + aipaas）")
-    lines.append('cd "$PROTO_SRC_DIR"')
-    lines.append(f"{python_exec} -m grpc_tools.protoc -I . \\")
-    lines.append('    --python_out="$PROTO_ROOT" \\')
-    proto_args = " \\\n    ".join(_INLINE_PROTO_FILES)
-    lines.append("    " + proto_args)
-    lines.append("")
+        # 2. Python 依赖兜底
+        # 使用 {python_exec} -m pip 确保包安装到执行脚本的同一条 Python，
+        # 避免容器内 pip（可能指向 miniconda）与 python3（可能指向
+        # /usr/bin/python3）不一致导致 ModuleNotFoundError。
+        # 先用 ensurepip 兜底：系统 Python 可能未预装 pip 模块。
+        lines.append("# Python 依赖兜底（CTR 镜像通常已预装）")
+        lines.append(
+            f"{python_exec} -m pip --version >/dev/null 2>&1 "
+            f"|| {python_exec} -m ensurepip --upgrade 2>/dev/null || true"
+        )
+        lines.append(
+            f'{python_exec} -c "import grpc" 2>/dev/null '
+            f"|| {python_exec} -m pip install grpcio"
+        )
+        lines.append(
+            f'{python_exec} -c "import google.protobuf" 2>/dev/null '
+            f"|| {python_exec} -m pip install protobuf"
+        )
+        lines.append(
+            f"{python_exec} -m grpc_tools.protoc --version >/dev/null 2>&1 "
+            f"|| {python_exec} -m pip install grpcio-tools"
+        )
+        lines.append("")
 
-    # 5. 执行 Python 脚本
-    lines.append("# 执行基准测试")
-    lines.append('export CTR_PROTO_ROOT="$PROTO_ROOT"')
-    lines.append(f"cd {output_dir_incontainer}")
-    lines.append(f"{python_exec} {python_script_name}")
-    lines.append("")
+        # 3. clone 9n_model_proto
+        lines.append("# clone 9n_model_proto（已存在则跳过）")
+        lines.append('if [ ! -d "$MODEL_PROTO_DIR" ]; then')
+        lines.append('    echo "Cloning 9n_model_proto..."')
+        lines.append(
+            '    git clone --depth 1 "$MODEL_PROTO_REPO" "$MODEL_PROTO_DIR"'
+        )
+        lines.append("fi")
+        lines.append("")
+
+        # 4. protoc 编译
+        lines.append("# protoc 编译")
+        lines.append('rm -rf "$PROTO_ROOT"')
+        lines.append('mkdir -p "$PROTO_ROOT"')
+        lines.append("")
+        lines.append("# 4a. 编译 9n_model_proto")
+        lines.append('cd "$MODEL_PROTO_DIR"')
+        lines.append(
+            "find model_proto_9n -name '*.proto' -print0 | xargs -0 \\"
+        )
+        lines.append(
+            f'    {python_exec} -m grpc_tools.protoc -I . \\'
+        )
+        lines.append(
+            '    --python_out="$PROTO_ROOT" --grpc_python_out="$PROTO_ROOT"'
+        )
+        lines.append("")
+        lines.append("# 4b. 编译内联 proto（tf_sequence_example + aipaas）")
+        lines.append('cd "$PROTO_SRC_DIR"')
+        lines.append(f"{python_exec} -m grpc_tools.protoc -I . \\")
+        lines.append('    --python_out="$PROTO_ROOT" \\')
+        proto_args = " \\\n    ".join(_INLINE_PROTO_FILES)
+        lines.append("    " + proto_args)
+        lines.append("")
+
+        # 5. 执行 acc/perf Python 脚本
+        lines.append("# 执行精度/性能基准测试")
+        lines.append('export CTR_PROTO_ROOT="$PROTO_ROOT"')
+        lines.append(f"cd {output_dir_incontainer}")
+        lines.append(f"{python_exec} {python_script_name}")
+        lines.append("")
+
+    if replay_script_name:
+        lines.append("# 执行流量回放测试（Sharingan）")
+        lines.append(f"cd {output_dir_incontainer}")
+        lines.append(f"{python_exec} {replay_script_name}")
+        lines.append("")
+
     lines.append('echo "===== CTR 基准测试执行完成 ====="')
 
     return "\n".join(lines) + "\n"
@@ -275,6 +362,11 @@ def generate_ctr_bench_script(
 ) -> str:
     """生成 CTR 基准测试脚本。
 
+    支持 metrics 组合：
+    - acc/perf：gRPC 精度/性能测试（需 proto 编译链路）
+    - replay：Sharingan 流量回放（纯 HTTP，无额外依赖）
+    - 混合：acc + perf + replay
+
     Args:
         task_config: 任务配置
         output_file_path: 输出目录
@@ -286,25 +378,60 @@ def generate_ctr_bench_script(
     """
     params = _get_ctr_bench_params(task_config)
     output_file_path_incontainer = path_mapping_in_container(output_file_path)
+    metrics = params["metrics"]
 
-    # 1. 复制内联 proto 文件到输出目录
-    _copy_proto_files(output_file_path)
+    has_acc_perf = bool(set(metrics) & {"acc", "perf"})
+    has_replay = "replay" in metrics
 
-    # 2. 生成容器内执行的 Python 脚本
-    python_script_content = _build_ctr_bench_python_script(
-        params, output_file_path_incontainer
-    )
-    python_script_name = "ctr_bench_test.py"
-    python_script_path = os.path.join(output_file_path, python_script_name)
+    # replay 参数校验
+    replay_script_name = ""
+    if has_replay:
+        if not params["sharingan_url"]:
+            raise ValueError(
+                "CTR replay requires sharingan_url "
+                "(set benchmark.replay.sharingan_url or ctr_config.json)"
+            )
+        if not params["replay_project"]:
+            raise ValueError(
+                "CTR replay requires project (set benchmark.replay.project)"
+            )
+        if not params["traffic_signs"]:
+            raise ValueError(
+                "CTR replay requires traffic_signs "
+                "(set benchmark.replay.traffic_signs)"
+            )
+
     os.makedirs(output_file_path, exist_ok=True)
-    with open(python_script_path, "w", encoding="utf-8") as f:
-        f.write(python_script_content)
+
+    # 1. acc/perf：复制内联 proto 文件 + 生成 Python 脚本
+    python_script_name = ""
+    if has_acc_perf:
+        _copy_proto_files(output_file_path)
+        python_script_content = _build_ctr_bench_python_script(
+            params, output_file_path_incontainer
+        )
+        python_script_name = "ctr_bench_test.py"
+        python_script_path = os.path.join(output_file_path, python_script_name)
+        with open(python_script_path, "w", encoding="utf-8") as f:
+            f.write(python_script_content)
+
+    # 2. replay：生成流量回放 Python 脚本
+    if has_replay:
+        replay_script_content = _build_ctr_replay_python_script(
+            params, output_file_path_incontainer
+        )
+        replay_script_name = "ctr_replay_test.py"
+        replay_script_path = os.path.join(output_file_path, replay_script_name)
+        with open(replay_script_path, "w", encoding="utf-8") as f:
+            f.write(replay_script_content)
 
     # 3. 生成 shell 包装脚本
     shell_content = _build_shell_script(
         output_file_path_incontainer,
         python_script_name,
         python_exec,
+        has_acc_perf=has_acc_perf,
+        replay_script_name=replay_script_name,
     )
     shell_script_path = os.path.join(output_file_path, output_shell_file)
     with open(shell_script_path, "w", encoding="utf-8") as f:

@@ -113,7 +113,7 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `port` | 否 | gRPC 服务端口，默认取 allinone_services 中 9n_predictor 条目的 port（9010） |
 | `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定所有 CTR 服务镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
-| `metrics` | 是 | `[acc]`、`[perf]` 或 `[acc, perf]`；acc 先跑，失败即终止 |
+| `metrics` | 是 | `[acc]`、`[perf]`、`[replay]` 或组合（如 `[acc, perf]`、`[acc, perf, replay]`）；acc 先跑，失败即终止；replay 最后跑 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
 | `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
 | `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
@@ -154,6 +154,59 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | `concurrency` | 1 | 并发数（预留字段，当前串行发送） |
 
 性能指标：总耗时内发送 `request_count` 个请求，计算 QPS 和平均延迟（ms）。
+
+**流量回放（replay）**：
+
+基于京东 Sharingan（写轮眼）流量回放平台，对已部署的 9n_predictor 执行真实流量回放，
+通过 DiffRate / Pass 判定模型精度。与 acc 的区别：replay 无 Mock，9n_predictor 下游
+（featureserver / jimdb 等）走真实环境；moduleinfo 和 traffic_signs 需在 Sharingan
+平台预配，xtask 只引用。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址（ctr_config.json replay 块默认值） |
+| `project` | 无（必填） | Sharingan moduleinfo 中的 project 名，需与平台预配一致 |
+| `traffic_signs` | 无（必填） | 流量标志列表，需已在 Sharingan 平台录制就绪 |
+| `size` | 100 | 每个 traffic_sign 的回放请求数 |
+| `diff_threshold` | 0.01 | DiffRate 阈值，`diff_rate < threshold` 判定 PASS |
+| `timeout` | 3600 | 回放轮询总超时秒数 |
+| `poll_interval` | 30 | 轮询间隔秒数 |
+
+replay 判定规则（每个 traffic_sign 独立判定，全部 PASS 才 overall_pass）：
+- Sharingan 返回 `pass == true`，**或** `diff_rate < diff_threshold`
+- 任一 traffic_sign 查询失败（errno != 0）或超时未完成 → 该 sign FAIL
+
+**前提条件**：
+1. 9n_predictor 及下游服务已通过 xtask 部署就绪
+2. Sharingan 平台已完成 moduleinfo 预配（project、server-type=GRPC_SERVER、
+   listen-addr 指向 9n_predictor）
+3. traffic_signs 已在 Sharingan 平台录制
+
+**replay 示例 YAML**：
+
+```yaml
+case_name: ctr_model_replay
+engine_type: ctr
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models
+served_model_name: twin-cross-120g-model-v3-ol
+hardware_type: gpu
+device_ids: [0]
+metrics: [replay]
+serving_wait_time: 10
+serving_ready_timeout: 601
+benchmark:
+  benchmark_type: ctr_bench
+  replay:
+    project: my-ctr-project          # Sharingan moduleinfo project
+    traffic_signs:                   # 已录制的流量标志
+      - sign_daily_traffic
+      - sign_promotion_traffic
+    size: 200
+    diff_threshold: 0.01
+```
+
+replay 可与 acc/perf 组合（如 `metrics: [acc, perf, replay]`），acc/perf 先跑，
+replay 最后跑。
 
 ### 3.3 serving_extensiable_param
 
@@ -377,6 +430,10 @@ serving_extensiable_param:
 | `security_opt` | `["seccomp=unconfined"]` | docker run --security-opt，对所有容器生效 |
 | `benchmark_target_service` | `9n_predictor` | benchmark 请求目标服务 |
 | `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4），各条目含 name/port/home/predictor_bins_path（仅 predictor）/download_url/gpus/shm_size/optional 等 |
+| `replay.sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址 |
+| `replay.diff_threshold` | 0.01 | DiffRate 阈值 |
+| `replay.timeout` | 3600 | 回放轮询总超时秒数 |
+| `replay.poll_interval` | 30 | 轮询间隔秒数 |
 
 注：`ctr_home`/`proxy_home`/`featureserver_home`/`remoteps_home`/`predictor_bins_path`
 已移入 allinone_services 条目（`home`/`predictor_bins_path` 字段），task YAML 顶层
@@ -406,10 +463,12 @@ serving_extensiable_param:
 | `logs/9n_feature_server.log` | featureserver 服务运行日志 |
 | `logs/9n_feature_server.pid` | featureserver 服务进程 PID |
 | `run_ctr_test.sh` | 生成的基准测试包装脚本 |
-| `ctr_bench_test.py` | 生成的基准测试 Python 脚本 |
+| `ctr_bench_test.py` | 生成的基准测试 Python 脚本（acc/perf） |
+| `ctr_replay_test.py` | 生成的流量回放 Python 脚本（replay，纯 stdlib） |
 | `protos/` | 内联 proto 文件副本 |
 | `ctr_acc_result.json` | 精度结果：`{accept_diff, name2diff}` |
 | `ctr_perf_result.json` | 性能结果：`{total_requests, elapsed_seconds, qps, avg_latency_ms}` |
+| `ctr_replay_result.json` | 流量回放结果：`{overall_pass, job, session_count, sign_results, ...}` |
 | `rt_{tensor_name}` | 精度测试的实际响应分数文件（每行一个 float） |
 | `real_output_tensor_name.json` | 响应中的 output tensor 名称列表 |
 
@@ -445,6 +504,37 @@ serving_extensiable_param:
 }
 ```
 
+**流量回放结果示例**：
+
+```json
+{
+  "benchmark_type": "ctr_bench",
+  "sharingan_url": "https://algo-devops.jd.com",
+  "project": "my-ctr-project",
+  "traffic_signs": ["sign_daily_traffic"],
+  "size": 200,
+  "diff_threshold": 0.01,
+  "job": "xtask_1732338000",
+  "session_count": 1,
+  "overall_pass": true,
+  "sign_results": {
+    "sign_daily_traffic": {
+      "errno": 0,
+      "errmsg": "",
+      "progress": 100.0,
+      "diff_rate": 0.002,
+      "pass": false,
+      "threshold_pass": true,
+      "sign_pass": true,
+      "badcases": []
+    }
+  }
+}
+```
+
+`overall_pass: true` 表示所有 traffic_sign 均判定 PASS（pass=true 或
+diff_rate < diff_threshold）。
+
 ## 6. 常见问题
 
 ### 服务启动失败
@@ -473,6 +563,20 @@ serving_extensiable_param:
 `run_ctr_test.sh` 开头有 `set -e`，Python 脚本异常退出时 shell 退出码非 0。如果仍出现
 假成功，检查输出目录是否有 `ctr_acc_result.json` / `ctr_perf_result.json`。
 
+### 流量回放（replay）FAIL
+
+查看 `ctr_replay_result.json` 中 `sign_results` 各 traffic_sign 的详细字段。常见原因：
+- `errno != 0`：Sharingan API 报错，查看 `errmsg`（如 project 不存在、traffic_sign 未录制）
+- `progress < 0`：轮询超时未完成，适当增大 `benchmark.replay.timeout`
+- `diff_rate >= diff_threshold` 且 `pass == false`：模型精度与录制流量基线差异过大，
+  检查模型版本是否与录制时一致，或适当放宽 `diff_threshold`
+- Sharingan 平台 moduleinfo 未预配：需在平台上为 project 配置 server-type=GRPC_SERVER、
+  listen-addr 指向 9n_predictor 服务地址
+- 容器内无法访问 Sharingan：检查容器网络是否能连通 `sharingan_url`
+
+注意：replay 脚本即使 FAIL 也正常退出（写结果文件后 exit 0），确保 scheduler
+后处理能读取 `ctr_replay_result.json` 并记录 `benchmark_replay_result`。
+
 ### 只跑性能不跑精度
 
 ```yaml
@@ -482,6 +586,17 @@ benchmark:
   perf:
     request_count: 1000
     batch_size: 1
+```
+
+### 只跑流量回放
+
+```yaml
+metrics: [replay]
+benchmark:
+  benchmark_type: ctr_bench
+  replay:
+    project: my-ctr-project
+    traffic_signs: [sign_daily_traffic]
 ```
 
 ### allinone 某个服务未就绪
