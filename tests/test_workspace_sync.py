@@ -66,6 +66,12 @@ class WorkspaceSyncTests(unittest.TestCase):
             )
             self.assertTrue(ok)
             self.assertTrue(any(p.endswith(".tar.gz") for p, _ in uploaded))
+            # Staging tarballs must land next to the extraction target (same
+            # big partition), never on the small shared /tmp rootfs.
+            self.assertTrue(
+                all(remote.startswith(str(root)) for _, remote in uploaded),
+                f"remote staging path escaped remote_root: {uploaded}",
+            )
             self.assertTrue(any("EXTRA_OK" in c or "SYNC_OK" in c for c in commands))
             self.assertTrue(any("tar xzf" in c for c in commands))
             extra_extract_commands = [c for c in commands if "EXTRA_OK" in c]

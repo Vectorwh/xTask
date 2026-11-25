@@ -99,7 +99,10 @@ def sync_workspace_to_executor(
         )
         subprocess.check_call(cmd)
 
-        remote_tar = f"/tmp/xtask_ws_sync_{os.getpid()}.tar.gz"
+        # Stage the tarball next to the extraction target: both live on the
+        # same large partition, so /tmp (a small shared rootfs) can no longer
+        # become the bottleneck ("No space left on device" on 2026-11-23).
+        remote_tar = f"{remote}/.xtask_ws_sync_{os.getpid()}.tar.gz"
         mkdir = executor.run(f"mkdir -p {remote}", timeout=60)
         if not mkdir.success:
             logging.error(
@@ -119,7 +122,8 @@ def sync_workspace_to_executor(
             f"chmod -R u+w {targets} 2>/dev/null || true; "
             f"rm -rf {targets}; "
             f"tar xzf {remote_tar} -C {remote} && "
-            f"rm -f {remote_tar} && test -f {remote}/main.py && echo SYNC_OK",
+            f"rm -f {remote_tar} && test -f {remote}/main.py && echo SYNC_OK || "
+            f"{{ rm -f {remote_tar}; false; }}",
             timeout=timeout,
         )
         if not extract.success or "SYNC_OK" not in (extract.stdout or ""):
@@ -182,7 +186,9 @@ def _sync_extra_path(executor: HostExecutor, abs_path: str, timeout: int = 900) 
             "-C", parent, local.name,
         ]
         subprocess.check_call(cmd)
-        remote_tar = f"/tmp/xtask_extra_sync_{os.getpid()}.tar.gz"
+        # Same-partition staging as the workspace tarball: the extra path's
+        # parent sits on the big data partition, unlike /tmp.
+        remote_tar = f"{parent}/.xtask_extra_sync_{os.getpid()}.tar.gz"
         if not executor.upload(tar_path, remote_tar):
             logging.warning("Failed to upload extra tarball for %s (will retry at startup)", local)
             return True
@@ -190,9 +196,9 @@ def _sync_extra_path(executor: HostExecutor, abs_path: str, timeout: int = 900) 
             f"mkdir -p {parent} && "
             f"chmod -R u+w {remote_extra} 2>/dev/null || true; "
             f"rm -rf {remote_extra} 2>/dev/null || true; "
-            f"tar xzf {remote_tar} -C {parent} --unlink-first; "
-            f"rm -f {remote_tar}; "
-            f"test -d {remote_extra} && echo EXTRA_OK",
+            f"tar xzf {remote_tar} -C {parent} --unlink-first && "
+            f"rm -f {remote_tar} && test -d {remote_extra} && echo EXTRA_OK || "
+            f"{{ rm -f {remote_tar}; false; }}",
             timeout=timeout,
         )
         if "EXTRA_OK" not in (extract.stdout or ""):
