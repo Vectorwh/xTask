@@ -5252,6 +5252,33 @@ def _run_benchmark_and_process(context):
                 context.result["benchmark_vbench_result"] = None
                 context.result["message"] = f"Text-video result processing failed: {exc}"
                 logging.error(context.result["message"], exc_info=True)
+
+        # CTR 引擎：benchmark 在 predictor 容器内执行，结果文件经 volume
+        # mount 落在容器宿主机上。predictor 在远程机器时（SSH executor），
+        # 需将输出目录下载回控制机，否则本地 postprocess 读不到结果文件。
+        if (
+            (engine_config or {}).get("engine_type") == "ctr"
+            and benchmark_container_manager is not None
+        ):
+            from xtask.utils.host_executor import LocalHostExecutor
+
+            if not isinstance(benchmark_container_manager.executor, LocalHostExecutor):
+                from xtask.utils.container_manager import path_mapping_in_container
+
+                # 容器内可能以 root 写文件，先确保宿主机侧可读再下载
+                benchmark_container_manager.exec_in_container(
+                    benchmark_container_config.container_name,
+                    f"chmod -R a+rwX {shlex.quote(path_mapping_in_container(context.output_file_path))} 2>/dev/null || true",
+                    timeout=60,
+                )
+                if not benchmark_container_manager.executor.download(
+                    context.output_file_path, context.output_file_path
+                ):
+                    raise RuntimeError(
+                        "Failed to download CTR benchmark output from "
+                        f"{getattr(benchmark_container_manager.executor, 'host', 'remote')}"
+                    )
+
         if benchmark_result.success:
             logging.info("perf benchmark completed successfully.")
             if _is_asr_task(task_config):

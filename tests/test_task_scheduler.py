@@ -2300,6 +2300,7 @@ class CtrEngineSchedulerTests(unittest.TestCase):
 
     def _make_context(self, engine_type="ctr", **state_overrides):
         from xtask.core.task_scheduler import TaskExecutionContext
+        from xtask.utils.host_executor import LocalHostExecutor
 
         context = TaskExecutionContext("task.yaml", "output")
         task_config = {
@@ -2309,10 +2310,13 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             "model_path": "/models/ctr",
             "port": 9010,
             "benchmark": {"benchmark_type": "ctr_bench"},
+            "metrics": [],
             "serving_wait_time": 0,
         }
         engine_config = {"engine_type": engine_type, "serving_container_name": ""}
         container_manager = mock.Mock()
+        # 默认本地执行器，避免触发远程结果下载逻辑
+        container_manager.executor = LocalHostExecutor()
         state = {
             "task_config": task_config,
             "engine_config": engine_config,
@@ -2633,6 +2637,104 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         guard_mock.assert_not_called()
         manager.exec_in_container.assert_called_once_with(
             "ctr-container", "bash bench.sh", timeout=7200,
+        )
+
+    def _make_remote_ctr_context(self, download_return=True):
+        """构造 predictor 在远程机器上的 CTR context（SSH executor）。"""
+        from xtask.utils.host_executor import LocalHostExecutor
+
+        context = self._make_context(engine_type="ctr")
+        state = context.state
+
+        # 远程 executor：非 LocalHostExecutor，download 可控
+        remote_executor = mock.Mock()
+        remote_executor.download.return_value = download_return
+        remote_executor.host = "11.87.191.121"
+
+        remote_manager = mock.Mock()
+        remote_manager.executor = remote_executor
+        remote_manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, exit_code=0, stdout="bench-ok", stderr="",
+            execution_time=1.0,
+        )
+
+        # predictor 容器 manager 指向远程
+        state["container_manager"] = remote_manager
+        state["ctr_allinone_containers"]["9n_predictor"]["container_manager"] = remote_manager
+        # vbench_container_manager 未设置时 benchmark_container_manager 回退到
+        # container_manager（即 predictor 的远程 manager）
+        state.pop("vbench_container_manager", None)
+        return context, remote_manager, remote_executor
+
+    def test_run_benchmark_downloads_ctr_output_from_remote_host(self):
+        """CTR predictor 在远程机器时，benchmark 结果需下载回控制机。"""
+        from xtask.core import scheduler
+
+        context, remote_manager, remote_executor = self._make_remote_ctr_context(
+            download_return=True
+        )
+        context.state["service_healthy"] = True
+        context.result["container_id"] = "ctr-container-id"
+
+        with mock.patch.object(
+            scheduler, "_execute_benchmark_with_npu_guard"
+        ) as guard_mock, mock.patch("os.listdir", return_value=[]), \
+             mock.patch.object(scheduler, "verify_result", return_value=True):
+            scheduler._run_benchmark_and_process(context)
+
+        # NPU guard 不为 CTR 启动
+        guard_mock.assert_not_called()
+        # 远程 executor 必须回传输出目录
+        remote_executor.download.assert_called_once_with(
+            context.output_file_path, context.output_file_path
+        )
+        # exec_in_container 被调用两次：benchmark 命令 + chmod
+        self.assertEqual(remote_manager.exec_in_container.call_count, 2)
+        chmod_call = remote_manager.exec_in_container.call_args_list[1]
+        self.assertIn("chmod -R a+rwX", chmod_call.args[1])
+
+    def test_run_benchmark_raises_when_ctr_remote_download_fails(self):
+        """CTR 远程下载失败时必须 raise，让上层重试而非静默丢结果。"""
+        from xtask.core import scheduler
+
+        context, _, _ = self._make_remote_ctr_context(download_return=False)
+        context.state["service_healthy"] = True
+        context.result["container_id"] = "ctr-container-id"
+
+        with mock.patch.object(
+            scheduler, "_execute_benchmark_with_npu_guard"
+        ), mock.patch("os.listdir", return_value=[]):
+            with self.assertRaises(RuntimeError) as cm:
+                scheduler._run_benchmark_and_process(context)
+
+        self.assertIn("Failed to download CTR benchmark output", str(cm.exception))
+
+    def test_run_benchmark_skips_download_for_local_ctr(self):
+        """CTR predictor 在本地（LocalHostExecutor）时不触发远程下载。"""
+        from xtask.core import scheduler
+        from xtask.utils.host_executor import LocalHostExecutor
+
+        context = self._make_context(engine_type="ctr")
+        context.state["service_healthy"] = True
+        context.result["container_id"] = "ctr-container-id"
+
+        manager = context.state["container_manager"]
+        # _make_context 已设置 executor 为 LocalHostExecutor，确认类型
+        self.assertIsInstance(manager.executor, LocalHostExecutor)
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, exit_code=0, stdout="bench-ok", stderr="",
+            execution_time=1.0,
+        )
+
+        with mock.patch.object(
+            scheduler, "_execute_benchmark_with_npu_guard"
+        ), mock.patch("os.listdir", return_value=[]), \
+             mock.patch.object(scheduler, "verify_result", return_value=True):
+            scheduler._run_benchmark_and_process(context)
+
+        # 本地场景只调用 benchmark 命令，无 chmod、无 download
+        manager.exec_in_container.assert_called_once_with(
+            "ctr-container", "bash bench.sh", timeout=3600,
         )
 
 
