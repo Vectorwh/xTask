@@ -51,12 +51,6 @@ deployment:
     health_path: /health
   service_instances:
   - name: default-0
-    container_name: xllm_wh_cann91
-    xllm_binary: /export/home/ext.wanghao231/xllm-012/build/lib.linux-aarch64-cpython-312/xllm/xllm
-    triton_binary_path: /export/home/ext.wanghao231/xllm-012/build/lib.linux-aarch64-cpython-312/xllm/triton_npu/binary
-    startup_environment:
-    - export XLLM_PYTHON_MODEL_PATH=/export/home/ext.wanghao231/xllm-012/build/lib.linux-aarch64-cpython-312
-    - export PYTHONPATH=/export/home/ext.wanghao231/xllm-012/build/lib.linux-aarch64-cpython-312:$PYTHONPATH
     group_master_host: 127.0.0.1
     progress_conn_port: 9590
     serving_extensiable_param:
