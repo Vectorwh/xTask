@@ -8,6 +8,7 @@ case_name: unirank_ctr_replay_predictor_only
 engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，直接写入 dict.conf，LocalVersionManager 自行扫描其下数字版本号子目录加载
 served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识
+ps_jsf_prefix: pred-gp-g36281m115486-ht                     # dict.conf 模型特化配置：参数服务（PS）JSF 别名前缀，predictor_only 模式下连生产 PS 获取模型参数
 port: 8010                          # gRPC 服务端口（对齐生产 8010）
 hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]

@@ -973,6 +973,15 @@ def _build_script_params(config, output_file_path=None):
     model_path = config.get("model_path", "")
     served_model_name = config.get("served_model_name", "")
 
+    # ps_jsf_prefix: dict.conf 模型特化配置，指定参数服务（PS）JSF 别名前缀。
+    # 非空时渲染为 dict.conf 中的 "ps_jsf_prefix" 字段，为空时占位符替换为
+    # 空串（dict.conf 不含该字段，保持向后兼容）。
+    ps_jsf_prefix = config.get("ps_jsf_prefix", "")
+    if ps_jsf_prefix:
+        dict_ps_jsf_prefix = ',\n    "ps_jsf_prefix": "%s"' % ps_jsf_prefix
+    else:
+        dict_ps_jsf_prefix = ""
+
     device_ids = config.get("device_ids") or [0]
     if isinstance(device_ids, str):
         device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
@@ -1024,6 +1033,9 @@ def _build_script_params(config, output_file_path=None):
         "PORT": port,
         "MODEL_PATH": model_path,
         "MODEL_ID": served_model_name,
+        # DICT_PS_JSF_PREFIX: dict.conf ps_jsf_prefix 字段渲染片段
+        # （非空: ',\n    "ps_jsf_prefix": "xxx"'；为空: ""）
+        "DICT_PS_JSF_PREFIX": dict_ps_jsf_prefix,
         "CTR_HOME": ctr_home,
         # HARDWARE_TYPE: shell 条件判断用（gpu/npu/cpu）
         "HARDWARE_TYPE": hardware_type,

@@ -588,6 +588,59 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("is not numeric", content)
             self.assertNotIn("model_versions", content)
 
+    def test_dict_conf_ps_jsf_prefix(self):
+        """ps_jsf_prefix 配置时渲染为 dict.conf 字段。
+
+        predictor_only 部署（无 remoteps）时，predictor 需通过 ps_jsf_prefix
+        连接生产参数服务获取模型参数。dict.conf 渲染为:
+          "update_interval": -1,
+          "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(
+                    self._task_config(
+                        ps_jsf_prefix="pred-gp-g36281m115486-ht"
+                    ),
+                    tmp,
+                )
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # ps_jsf_prefix 渲染为 dict.conf 字段
+            self.assertIn(
+                '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', content
+            )
+            # update_interval 行末尾带逗号（ps_jsf_prefix 在其后）
+            self.assertIn('"update_interval": -1,', content)
+            # 占位符已全部替换
+            self.assertNotIn("{DICT_PS_JSF_PREFIX}", content)
+
+    def test_dict_conf_ps_jsf_prefix_empty(self):
+        """ps_jsf_prefix 未配置时 dict.conf 不含该字段。
+
+        向后兼容：默认部署（allinone 含 remoteps）无需 ps_jsf_prefix，
+        dict.conf 保持 {id, path, update_interval} 三字段结构。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # 无 ps_jsf_prefix 字段（带引号区分注释中的说明文字）
+            self.assertNotIn('"ps_jsf_prefix"', content)
+            # update_interval 行末尾无逗号
+            self.assertIn('"update_interval": -1\n', content)
+
     def test_gflags_generated_inline_with_heredoc(self):
         """gflags 文件由 heredoc 内置生成，含正确 port 和 gpu_model。"""
         with tempfile.TemporaryDirectory() as tmp:

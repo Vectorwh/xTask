@@ -234,12 +234,14 @@ $CTR_EXTENSIABLE_GFLAGS
 
 # 4. 更新模型注册 dict.conf
 # 直接写入 {MODEL_PATH}，LocalVersionManager 自行扫描其下数字版本号子目录加载模型。
+# {DICT_PS_JSF_PREFIX} 非空时渲染为 ps_jsf_prefix 字段（参数服务 JSF 别名前缀），
+# 为空时整个占位符替换为空串，dict.conf 不含该字段。
 cat > "${DICT_CONF_FILE}" << EOF
 [
   {
     "id": "{MODEL_ID}",
     "path": "{MODEL_PATH}",
-    "update_interval": -1
+    "update_interval": -1{DICT_PS_JSF_PREFIX}
   }
 ]
 EOF
