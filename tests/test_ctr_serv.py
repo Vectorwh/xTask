@@ -588,13 +588,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("is not numeric", content)
             self.assertNotIn("model_versions", content)
 
-    def test_dict_conf_ps_jsf_prefix(self):
-        """ps_jsf_prefix 配置时渲染为 dict.conf 字段。
+    def test_extensiable_param_dict_conf_group(self):
+        """dict_conf 分组渲染到 dict.conf，不写入 gflags。
 
-        predictor_only 部署（无 remoteps）时，predictor 需通过 ps_jsf_prefix
-        连接生产参数服务获取模型参数。dict.conf 渲染为:
-          "update_interval": -1,
-          "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+        serving_extensiable_param 按配置文件分组，dict_conf 子字典的
+        字段渲染为 dict.conf JSON 扩展片段（DICT_CONF_EXTENSIBLE 占位符），
+        不透传到 gflags 文件。
         """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -604,7 +603,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             ):
                 ctr.generate_ctr_script(
                     self._task_config(
-                        ps_jsf_prefix="pred-gp-g36281m115486-ht"
+                        serving_extensiable_param={
+                            "dict_conf": {
+                                "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+                            }
+                        }
                     ),
                     tmp,
                 )
@@ -615,16 +618,18 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn(
                 '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', content
             )
-            # update_interval 行末尾带逗号（ps_jsf_prefix 在其后）
+            # update_interval 行末尾带逗号（扩展字段在其后）
             self.assertIn('"update_interval": -1,', content)
             # 占位符已全部替换
-            self.assertNotIn("{DICT_PS_JSF_PREFIX}", content)
+            self.assertNotIn("{DICT_CONF_EXTENSIBLE}", content)
+            # 不写入 gflags 透传（dict.conf 字段非 gflags 参数）
+            self.assertNotIn("--ps_jsf_prefix=", content)
 
-    def test_dict_conf_ps_jsf_prefix_empty(self):
-        """ps_jsf_prefix 未配置时 dict.conf 不含该字段。
+    def test_extensiable_param_dict_conf_empty(self):
+        """无 dict_conf 分组时 dict.conf 保持基础三字段结构。
 
-        向后兼容：默认部署（allinone 含 remoteps）无需 ps_jsf_prefix，
-        dict.conf 保持 {id, path, update_interval} 三字段结构。
+        即使 serving_extensiable_param 存在 gflags 分组/扁平键，
+        dict.conf 也不含扩展字段。
         """
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -632,7 +637,12 @@ class GenerateCtrScriptTests(unittest.TestCase):
                 "path_mapping_in_container",
                 side_effect=lambda p: p,
             ):
-                ctr.generate_ctr_script(self._task_config(), tmp)
+                ctr.generate_ctr_script(
+                    self._task_config(
+                        serving_extensiable_param={"thread_num": 8}
+                    ),
+                    tmp,
+                )
             content = (Path(tmp) / "start_ctr_serv.sh").read_text(
                 encoding="utf-8"
             )
@@ -640,6 +650,77 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn('"ps_jsf_prefix"', content)
             # update_interval 行末尾无逗号
             self.assertIn('"update_interval": -1\n', content)
+            # 扁平键正常透传 gflags
+            self.assertIn("--thread_num=8", content)
+
+    def test_extensiable_param_grouped_mixed(self):
+        """gflags 分组 + dict_conf 分组 + 扁平键混用。
+
+        扁平键与 gflags 子字典均透传 gflags，dict_conf 子字典
+        渲染到 dict.conf，三者互不干扰。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(
+                    self._task_config(
+                        serving_extensiable_param={
+                            "gflags": {"enable_bean": 1},
+                            "dict_conf": {
+                                "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+                            },
+                            "thread_num": 8,
+                        }
+                    ),
+                    tmp,
+                )
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # gflags 分组和扁平键均透传 gflags
+            self.assertIn("--enable_bean=1", content)
+            self.assertIn("--thread_num=8", content)
+            # dict.conf 分组渲染到 dict.conf
+            self.assertIn(
+                '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', content
+            )
+            self.assertNotIn("--ps_jsf_prefix=", content)
+
+    def test_dict_conf_ext_multiple_fields_types(self):
+        """dict.conf 分组支持多字段及非字符串类型。
+
+        str 加引号，int/bool 按 JSON 原生类型输出（json.dumps）。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(
+                    self._task_config(
+                        serving_extensiable_param={
+                            "dict_conf": {
+                                "ps_jsf_prefix": "pred-gp-xxx-ht",
+                                "update_interval": 5,
+                                "enable_debug": True,
+                            }
+                        }
+                    ),
+                    tmp,
+                )
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+            # str 加引号
+            self.assertIn('"ps_jsf_prefix": "pred-gp-xxx-ht"', content)
+            # int 不加引号
+            self.assertIn('"update_interval": 5', content)
+            # bool 输出 true（JSON 小写）
+            self.assertIn('"enable_debug": true', content)
 
     def test_gflags_generated_inline_with_heredoc(self):
         """gflags 文件由 heredoc 内置生成，含正确 port 和 gpu_model。"""

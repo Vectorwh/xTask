@@ -965,6 +965,65 @@ def generate_ctr_lib_download_command(
     )
 
 
+# serving_extensiable_param 分组支持的目标配置文件名。
+# YAML 中以这些名称为 key 的子字典会路由到对应配置文件，
+# 其余扁平键值对默认归入 gflags（向后兼容）。
+EXT_PARAM_TARGETS = ("gflags", "dict_conf")
+
+
+def _split_extensiable_param(extensiable_param):
+    """将扩展参数按目标配置文件分组。
+
+    支持两种 YAML 配置形式：
+    1. 扁平键值对（向后兼容）：全部归入 gflags 组
+       serving_extensiable_param:
+         thread_num: 8
+    2. 按配置文件分组：以 EXT_PARAM_TARGETS 中的名称为 key 的
+       子字典归入对应组，可与扁平键混用
+       serving_extensiable_param:
+         gflags:
+           thread_num: 8
+         dict_conf:
+           ps_jsf_prefix: pred-gp-g36281m115486-ht
+
+    Returns:
+        dict[str, dict]: {目标名: {key: value}}，如
+            {"gflags": {"thread_num": 8},
+             "dict_conf": {"ps_jsf_prefix": "xxx"}}
+    """
+    grouped = {}
+    for key, value in (extensiable_param or {}).items():
+        if key in EXT_PARAM_TARGETS and isinstance(value, dict):
+            grouped.setdefault(key, {}).update(value)
+        else:
+            grouped.setdefault("gflags", {})[key] = value
+    return grouped
+
+
+def _render_dict_conf_ext(dict_conf_fields):
+    """渲染 dict.conf 扩展字段为 JSON 片段。
+
+    dict.conf 由模板 heredoc 生成（JSON 数组），扩展字段渲染为
+    模型对象内的追加字段，插入到 "update_interval" 之后：
+        "update_interval": -1,
+        "ps_jsf_prefix": "xxx"
+
+    值类型由 json.dumps 处理：str 加引号，int/float/bool/None
+    按 JSON 原生类型输出。
+
+    Returns:
+        str: ',\\n    "k1": v1,...' 片段；无字段时为空串
+        （dict.conf 保持基础三字段结构）。
+    """
+    if not dict_conf_fields:
+        return ""
+    parts = [
+        '    "%s": %s' % (k, json.dumps(v))
+        for k, v in dict_conf_fields.items()
+    ]
+    return ",\n" + ",\n".join(parts)
+
+
 def _build_script_params(config, output_file_path=None):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
@@ -972,15 +1031,6 @@ def _build_script_params(config, output_file_path=None):
     hardware_type = resolve_hardware_type(config, defaults)
     model_path = config.get("model_path", "")
     served_model_name = config.get("served_model_name", "")
-
-    # ps_jsf_prefix: dict.conf 模型特化配置，指定参数服务（PS）JSF 别名前缀。
-    # 非空时渲染为 dict.conf 中的 "ps_jsf_prefix" 字段，为空时占位符替换为
-    # 空串（dict.conf 不含该字段，保持向后兼容）。
-    ps_jsf_prefix = config.get("ps_jsf_prefix", "")
-    if ps_jsf_prefix:
-        dict_ps_jsf_prefix = ',\n    "ps_jsf_prefix": "%s"' % ps_jsf_prefix
-    else:
-        dict_ps_jsf_prefix = ""
 
     device_ids = config.get("device_ids") or [0]
     if isinstance(device_ids, str):
@@ -1033,9 +1083,6 @@ def _build_script_params(config, output_file_path=None):
         "PORT": port,
         "MODEL_PATH": model_path,
         "MODEL_ID": served_model_name,
-        # DICT_PS_JSF_PREFIX: dict.conf ps_jsf_prefix 字段渲染片段
-        # （非空: ',\n    "ps_jsf_prefix": "xxx"'；为空: ""）
-        "DICT_PS_JSF_PREFIX": dict_ps_jsf_prefix,
         "CTR_HOME": ctr_home,
         # HARDWARE_TYPE: shell 条件判断用（gpu/npu/cpu）
         "HARDWARE_TYPE": hardware_type,
@@ -1133,8 +1180,10 @@ def generate_ctr_script(
         output_file: 输出脚本文件名
         template_name: 模板文件名（位于 xtask/serv_fmk/ctr_serv/）
         params: 模板占位符参数字典；None 时用 _build_script_params 构建
-        extensiable_param: gflags 扩展参数字典；None 时从 config 的
-            serving_extensiable_param 读取
+        extensiable_param: 扩展参数字典；None 时从 config 的
+            serving_extensiable_param 读取。支持按配置文件分组
+            （gflags/dict_conf 子字典，见 _split_extensiable_param），
+            gflags 组透传到 gflags 文件，dict_conf 组渲染到 dict.conf
 
     Returns:
         (output_file_name, container_mapped_output_path)
@@ -1145,6 +1194,15 @@ def generate_ctr_script(
         params = _build_script_params(config, output_file_path)
     if extensiable_param is None:
         extensiable_param = config.get("serving_extensiable_param", {}) or {}
+
+    # 扩展参数按目标配置文件分组：gflags 组透传到 gflags 文件
+    # （sed/echo），dict_conf 组渲染到 dict.conf（JSON 片段，
+    # DICT_CONF_EXTENSIBLE 占位符）。
+    grouped_ext = _split_extensiable_param(extensiable_param)
+    gflags_ext = grouped_ext.get("gflags", {})
+    params["DICT_CONF_EXTENSIBLE"] = _render_dict_conf_ext(
+        grouped_ext.get("dict_conf", {})
+    )
 
     template_path = os.path.join(
         "xtask/serv_fmk/ctr_serv/", template_name
@@ -1161,13 +1219,13 @@ def generate_ctr_script(
             rf"(?<!\$)\{{{re.escape(key)}\}}", lambda m: str(value), script_content
         )
 
-    # 插入扩展参数（serving_extensiable_param 透传到 gflags 文件）
-    # 已存在的参数用 sed 原地更新（避免与 heredoc 基础配置重复），
-    # 不存在的参数追加到末尾。gflags 同 key 重复行取最后值，
-    # 但重复行易造成混淆，原地更新更清晰。
-    if extensiable_param:
+    # 插入 gflags 扩展参数（serving_extensiable_param 的 gflags 组
+    # 透传到 gflags 文件）。已存在的参数用 sed 原地更新（避免与
+    # heredoc 基础配置重复），不存在的参数追加到末尾。
+    # gflags 同 key 重复行取最后值，但重复行易造成混淆，原地更新更清晰。
+    if gflags_ext:
         extense_lines = []
-        for key, value in extensiable_param.items():
+        for key, value in gflags_ext.items():
             # sed 用 | 分隔符，避免值中的 / 冲突（如路径 /export/Logs）
             extense_lines.append(
                 f'if grep -qE "^-{{1,2}}{key}=" "${{GFLAG_FILE}}"; then '
