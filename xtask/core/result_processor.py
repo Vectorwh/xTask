@@ -577,6 +577,16 @@ def verify_result(result, task_config):
                 return False
         return True
 
+    if "replay" in task_config.get("metrics"):
+        replay_result = result.get("benchmark_replay_result")
+        if not isinstance(replay_result, Mapping):
+            logging.error("✗ Test failed: missing replay result")
+            return False
+        if not replay_result.get("overall_pass"):
+            logging.error("✗ Test failed: replay overall_pass is False")
+            return False
+        return True
+
     if "acc" in task_config.get("metrics"):
         baseline = task_config.get("benchmark").get("acc").get("baseline")
         if baseline:

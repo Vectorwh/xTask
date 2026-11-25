@@ -851,5 +851,50 @@ class CtrBenchReplayPostProcessTests(unittest.TestCase):
             self.assertEqual(outdir, "")
 
 
+class CtrReplayVerifyResultTests(unittest.TestCase):
+    """verify_result 对 metrics=replay 的判定。"""
+
+    def _task_config(self):
+        return {
+            "case_name": "ctr_replay_test",
+            "engine_type": "ctr",
+            "metrics": ["replay"],
+            "benchmark": {"benchmark_type": "ctr_bench"},
+        }
+
+    def _replay_result(self, overall_pass=True):
+        return {
+            "benchmark_type": "ctr_bench",
+            "overall_pass": overall_pass,
+            "job": "xtask_123",
+            "session_count": 100,
+            "sign_results": {},
+        }
+
+    def test_verify_pass_when_replay_overall_pass(self):
+        from xtask.core.result_processor import verify_result
+
+        result = {"benchmark_success": True, "benchmark_replay_result": self._replay_result(True)}
+        self.assertTrue(verify_result(result, self._task_config()))
+
+    def test_verify_fail_when_replay_overall_pass_false(self):
+        from xtask.core.result_processor import verify_result
+
+        result = {"benchmark_success": True, "benchmark_replay_result": self._replay_result(False)}
+        self.assertFalse(verify_result(result, self._task_config()))
+
+    def test_verify_fail_when_replay_result_missing(self):
+        from xtask.core.result_processor import verify_result
+
+        result = {"benchmark_success": True}
+        self.assertFalse(verify_result(result, self._task_config()))
+
+    def test_verify_fail_when_replay_result_none(self):
+        from xtask.core.result_processor import verify_result
+
+        result = {"benchmark_success": True, "benchmark_replay_result": None}
+        self.assertFalse(verify_result(result, self._task_config()))
+
+
 if __name__ == "__main__":
     unittest.main()
