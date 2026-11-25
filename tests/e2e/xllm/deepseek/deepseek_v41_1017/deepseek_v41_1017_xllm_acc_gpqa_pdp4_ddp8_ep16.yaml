@@ -112,7 +112,10 @@ deployment:
     - export PYTHONUNBUFFERED=1
     - export NPU_MEMORY_FRACTION=0.96
     - export FLA_NPU_DISABLE_PTH=1
-    - export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":"roce:device"}'
+    # 跨机 ROCE 面(11.75.x<->11.121.x)交换机侧未放通, 强制 roce:device 会致
+    # KV 传输 CreateChannel 100% 失败(PD 分离 KV 走 ROCE 面)。注释后 ADXL
+    # 自动选协议(默认 HCCS/自适应), v4 系用例已验证跨机可通。ROCE 面打通后可恢复。
+    # - export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":"roce:device"}'
     - export INF_NAN_MODE_ENABLE=0 INF_NAN_MODE_FORCE_DISABLE=1
     - export HCCL_SOCKET_IFNAME=bond0 GLOO_SOCKET_IFNAME=bond0 TP_SOCKET_IFNAME=bond0
     - export HCCL_BUFFSIZE=512 HCCL_BUFFSIZE_EP=512
@@ -191,7 +194,10 @@ deployment:
     - export PYTHONUNBUFFERED=1
     - export NPU_MEMORY_FRACTION=0.96
     - export FLA_NPU_DISABLE_PTH=1
-    - export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":"roce:device"}'
+    # 跨机 ROCE 面(11.75.x<->11.121.x)交换机侧未放通, 强制 roce:device 会致
+    # KV 传输 CreateChannel 100% 失败(PD 分离 KV 走 ROCE 面)。注释后 ADXL
+    # 自动选协议(默认 HCCS/自适应), v4 系用例已验证跨机可通。ROCE 面打通后可恢复。
+    # - export ASCEND_GLOBAL_RESOURCE_CONFIG='{"comm_resource_config.protocol_desc":"roce:device"}'
     - export INF_NAN_MODE_ENABLE=0 INF_NAN_MODE_FORCE_DISABLE=1
     - export HCCL_SOCKET_IFNAME=bond0 GLOO_SOCKET_IFNAME=bond0 TP_SOCKET_IFNAME=bond0
     - export HCCL_BUFFSIZE=512 HCCL_BUFFSIZE_EP=512
