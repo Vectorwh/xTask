@@ -439,6 +439,7 @@ serving_extensiable_param:
 | `replay.sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址 |
 | `replay.aalias` | 空 | A 环境 JSF 别名（基线/生产），task YAML 必填覆盖 |
 | `replay.balias` | 空 | B 环境 JSF 别名（待测），task YAML 必填覆盖 |
+| `replay.size` | 100 | 每个 traffic_sign 的回放请求数，task YAML 可覆盖 |
 | `replay.diff_threshold` | 0.01 | DiffRate 阈值 |
 | `replay.timeout` | 3600 | 回放轮询总超时秒数 |
 | `replay.poll_interval` | 30 | 轮询间隔秒数 |

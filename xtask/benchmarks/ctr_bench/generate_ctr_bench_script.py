@@ -103,7 +103,9 @@ def _get_ctr_bench_params(task_config):
     replay_balias = replay_cfg.get(
         "balias", replay_defaults.get("balias", "")
     )
-    replay_size = int(replay_cfg.get("size", 100) or 100)
+    replay_size = int(
+        replay_cfg.get("size", replay_defaults.get("size", 100)) or 100
+    )
     diff_threshold = float(
         replay_cfg.get(
             "diff_threshold",

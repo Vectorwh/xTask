@@ -593,6 +593,21 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         self.assertEqual(params["replay_balias"], "")
         self.assertEqual(params["replay_size"], 100)
 
+    def test_replay_size_fallback_to_ctr_config(self):
+        """size 优先取 task YAML，其次回退 ctr_config.json replay 块。"""
+        fake_defaults = {"replay": {"size": 200}}
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.generate_ctr_serv"
+            "._load_ctr_config_defaults",
+            return_value=fake_defaults,
+        ):
+            # YAML 未指定 size → 回退 ctr_config 的 200
+            params = gen._get_ctr_bench_params(self._task_config())
+            self.assertEqual(params["replay_size"], 200)
+            # YAML 指定 size → 覆盖 ctr_config
+            params = gen._get_ctr_bench_params(self._task_config(size=500))
+            self.assertEqual(params["replay_size"], 500)
+
 
 class GenerateCtrReplayScriptTests(unittest.TestCase):
     """generate_ctr_bench_script 流量回放脚本生成。"""
