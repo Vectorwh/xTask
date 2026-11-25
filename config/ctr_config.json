@@ -64,7 +64,10 @@
             "size": 100,
             "diff_threshold": 0.01,
             "timeout": 3600,
-            "poll_interval": 30
+            "poll_interval": 30,
+            "http_timeout": 60,
+            "create_timeout": 300,
+            "create_retries": 3
         }
     }
 }

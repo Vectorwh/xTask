@@ -120,6 +120,23 @@ def _get_ctr_bench_params(task_config):
             "poll_interval", replay_defaults.get("poll_interval", 30)
         )
     )
+    # 单次 HTTP 读超时：query 为轻量查询默认 60s；create 为重操作
+    # （平台准备流量/克隆 session）默认 300s，超时/网络错误自动重试
+    http_timeout = int(
+        replay_cfg.get(
+            "http_timeout", replay_defaults.get("http_timeout", 60)
+        )
+    )
+    create_timeout = int(
+        replay_cfg.get(
+            "create_timeout", replay_defaults.get("create_timeout", 300)
+        )
+    )
+    create_retries = int(
+        replay_cfg.get(
+            "create_retries", replay_defaults.get("create_retries", 3)
+        )
+    )
 
     return {
         "host_addr": host_addr,
@@ -141,6 +158,9 @@ def _get_ctr_bench_params(task_config):
         "diff_threshold": diff_threshold,
         "replay_timeout": replay_timeout,
         "poll_interval": poll_interval,
+        "http_timeout": http_timeout,
+        "create_timeout": create_timeout,
+        "create_retries": create_retries,
     }
 
 
@@ -209,6 +229,7 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
     - __OUTPUT_DIR__ / __SHARINGAN_URL__ / __PROJECT__
     - __TRAFFIC_SIGNS__ / __SIZE__ / __DIFF_THRESHOLD__
     - __TIMEOUT__ / __POLL_INTERVAL__ / __AALIAS__ / __BALIAS__
+    - __HTTP_TIMEOUT__ / __CREATE_TIMEOUT__ / __CREATE_RETRIES__
     """
     with open(_REPLAY_TEMPLATE_PATH, "r", encoding="utf-8") as f:
         content = f.read()
@@ -234,6 +255,13 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
     content = content.replace("__TIMEOUT__", str(params["replay_timeout"]))
     content = content.replace(
         "__POLL_INTERVAL__", str(params["poll_interval"])
+    )
+    content = content.replace("__HTTP_TIMEOUT__", str(params["http_timeout"]))
+    content = content.replace(
+        "__CREATE_TIMEOUT__", str(params["create_timeout"])
+    )
+    content = content.replace(
+        "__CREATE_RETRIES__", str(params["create_retries"])
     )
 
     return content

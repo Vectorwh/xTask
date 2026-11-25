@@ -560,6 +560,9 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         self.assertEqual(params["diff_threshold"], 0.01)
         self.assertEqual(params["replay_timeout"], 3600)
         self.assertEqual(params["poll_interval"], 30)
+        self.assertEqual(params["http_timeout"], 60)
+        self.assertEqual(params["create_timeout"], 300)
+        self.assertEqual(params["create_retries"], 3)
 
     def test_replay_overrides(self):
         """task YAML benchmark.replay 可覆盖 ctr_config.json 默认值。"""
@@ -572,6 +575,9 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
                 diff_threshold=0.05,
                 timeout=1800,
                 poll_interval=10,
+                http_timeout=120,
+                create_timeout=600,
+                create_retries=5,
             )
         )
         self.assertEqual(params["sharingan_url"], "https://custom.jd.com")
@@ -581,6 +587,9 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         self.assertEqual(params["diff_threshold"], 0.05)
         self.assertEqual(params["replay_timeout"], 1800)
         self.assertEqual(params["poll_interval"], 10)
+        self.assertEqual(params["http_timeout"], 120)
+        self.assertEqual(params["create_timeout"], 600)
+        self.assertEqual(params["create_retries"], 5)
 
     def test_replay_empty_when_not_configured(self):
         """无 benchmark.replay 时 replay 参数为空/默认。"""
@@ -685,8 +694,30 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
                 "__DIFF_THRESHOLD__",
                 "__TIMEOUT__",
                 "__POLL_INTERVAL__",
+                "__HTTP_TIMEOUT__",
+                "__CREATE_TIMEOUT__",
+                "__CREATE_RETRIES__",
             ]:
                 self.assertNotIn(placeholder, content)
+
+    def test_replay_script_create_retry_and_timeout(self):
+        """create 调用使用 CREATE_TIMEOUT 并有重试循环，socket.timeout 被捕获。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            # create 使用独立的较长超时
+            self.assertIn("CREATE_TIMEOUT = 300", content)
+            self.assertIn("HTTP_TIMEOUT = 60", content)
+            self.assertIn("CREATE_RETRIES = 3", content)
+            # create 调用传 timeout=CREATE_TIMEOUT
+            self.assertIn("timeout=CREATE_TIMEOUT", content)
+            # 重试循环存在
+            self.assertIn("for attempt in range(1, CREATE_RETRIES + 1)", content)
+            # socket.timeout / TimeoutError 被显式捕获（非 URLError 子类）
+            self.assertIn("socket.timeout", content)
+            self.assertIn("TimeoutError", content)
 
     def test_replay_script_writes_result_json(self):
         """replay 脚本包含 run_replay_test 入口和结果文件写入。"""

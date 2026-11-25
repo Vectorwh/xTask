@@ -19,6 +19,7 @@
 """
 import json
 import os
+import socket
 import sys
 import time
 import urllib.request
@@ -37,18 +38,30 @@ SIZE = __SIZE__
 DIFF_THRESHOLD = __DIFF_THRESHOLD__
 TIMEOUT = __TIMEOUT__
 POLL_INTERVAL = __POLL_INTERVAL__
+# 普通 API（query）单次 HTTP 读超时秒数
+HTTP_TIMEOUT = __HTTP_TIMEOUT__
+# create 批量回放单次 HTTP 读超时秒数：平台需准备流量/克隆 session，
+# 耗时远超普通查询，默认 300s。
+CREATE_TIMEOUT = __CREATE_TIMEOUT__
+# create 超时/网络错误重试次数（同一 job 名重试，间隔递增）
+CREATE_RETRIES = __CREATE_RETRIES__
 
 RESULT_FILE = os.path.join(OUTPUT_DIR, "ctr_replay_result.json")
 
 
-def _http_get(base_url, path, params):
+def _http_get(base_url, path, params, timeout=None):
     """发起 GET 请求，返回解析后的 JSON dict。
 
     Sharingan API 均为 GET + query params，响应为 JSON。
+
+    Args:
+        timeout: 单次 HTTP 读超时秒数，None 时取 HTTP_TIMEOUT。
     """
+    if timeout is None:
+        timeout = HTTP_TIMEOUT
     query = urllib.parse.urlencode(params)
     url = f"{base_url.rstrip('/')}/{path.lstrip('/')}?{query}"
-    print(f"[replay] GET {url}")
+    print(f"[replay] GET {url} (timeout={timeout}s)")
     try:
         # Sharingan 为京东内网服务，绕过容器代理（https_proxy 等）
         # 直连，避免 bamboo-proxy 转发内网域名不通。
@@ -56,7 +69,7 @@ def _http_get(base_url, path, params):
             urllib.request.ProxyHandler({})
         )
         req = urllib.request.Request(url, method="GET")
-        with _opener.open(req, timeout=60) as resp:
+        with _opener.open(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8")
             return json.loads(body)
     except urllib.error.HTTPError as exc:
@@ -64,12 +77,19 @@ def _http_get(base_url, path, params):
         raise RuntimeError(
             f"HTTP {exc.code} from {url}: {body}"
         ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"URL error for {url}: {exc.reason}") from exc
+    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as exc:
+        # 注意：socket.timeout（Python 3.10+ 为 TimeoutError 别名）不是
+        # URLError 子类，必须显式捕获，否则读超时会逃逸到顶层兜底，
+        # 错误信息只有 "The read operation timed out" 缺少 URL 上下文。
+        reason = getattr(exc, "reason", str(exc))
+        raise RuntimeError(f"URL error for {url}: {reason}") from exc
 
 
 def create_batch_replay():
     """调用 /batchreplayed/create 发起批量回放。
+
+    create 为重操作（平台准备流量/克隆 session），读超时风险高，
+    使用 CREATE_TIMEOUT 并在超时/网络错误时重试（同一 job 名）。
 
     Returns:
         (job, session_ids) 元组
@@ -83,16 +103,40 @@ def create_batch_replay():
         "balias": BALIAS,
         "size": str(SIZE),
     }
-    resp = _http_get(SHARINGAN_URL, "/batchreplayed/create", params)
-    errno = int(resp.get("errno", -1))
-    errmsg = str(resp.get("errmsg", ""))
-    if errno != 0:
-        raise RuntimeError(
-            f"CreateBatchReplayed failed: errno={errno}, errmsg={errmsg}"
-        )
-    session_ids = resp.get("sessionids", []) or []
-    print(f"[replay] create OK: job={job}, sessions={len(session_ids)}")
-    return job, session_ids
+    last_exc = None
+    for attempt in range(1, CREATE_RETRIES + 1):
+        try:
+            resp = _http_get(
+                SHARINGAN_URL, "/batchreplayed/create", params,
+                timeout=CREATE_TIMEOUT,
+            )
+        except RuntimeError as exc:
+            last_exc = exc
+            print(
+                f"[replay] create attempt {attempt}/{CREATE_RETRIES} "
+                f"failed: {exc}"
+            )
+            if attempt < CREATE_RETRIES:
+                wait = min(10 * attempt, 30)
+                print(f"[replay] retrying create in {wait}s...")
+                time.sleep(wait)
+            continue
+
+        errno = int(resp.get("errno", -1))
+        errmsg = str(resp.get("errmsg", ""))
+        if errno != 0:
+            # 业务错误（参数非法、别名不存在等）不重试，直接失败
+            raise RuntimeError(
+                f"CreateBatchReplayed failed: errno={errno}, errmsg={errmsg}"
+            )
+        session_ids = resp.get("sessionids", []) or []
+        print(f"[replay] create OK: job={job}, sessions={len(session_ids)}")
+        return job, session_ids
+
+    raise RuntimeError(
+        f"CreateBatchReplayed failed after {CREATE_RETRIES} attempts "
+        f"(job={job}): {last_exc}"
+    )
 
 
 def query_batch_replay(job, traffic_sign):
