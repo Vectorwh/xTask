@@ -70,8 +70,8 @@ benchmark 客户端生成测试脚本时需要 `git clone` 9n_model_proto 仓库
 最小可运行的 YAML（精度 + 性能）：
 
 ```yaml
-# tests/e2e/ctr/ctr_model_acc_perf.yaml
-case_name: ctr_model_acc_perf
+# tests/e2e/ctr/twin_cross_ctr_acc_perf.yaml（命名规范见 3.0 节）
+case_name: twin_cross_ctr_acc_perf
 engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/twin-cross-120g-model-v3-ol/20261027124220181/tf_models
 served_model_name: twin-cross-120g-model-v3-ol
@@ -97,7 +97,7 @@ benchmark:
 运行：
 
 ```bash
-python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
+python3.11 main.py --task_file tests/e2e/ctr/twin_cross_ctr_acc_perf.yaml
 ```
 
 ## 3. YAML 配置详解
@@ -473,7 +473,7 @@ serving_extensiable_param:
 
 ## 5. 输出说明
 
-任务输出目录（如 `/workspace/outputs/ctr_model_acc_perf/`）包含：
+任务输出目录（如 `/workspace/outputs/twin_cross_ctr_acc_perf/`）包含：
 
 | 文件/目录 | 说明 |
 | --- | --- |

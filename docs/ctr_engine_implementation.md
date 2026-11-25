@@ -60,7 +60,7 @@ xtask/
     └── ctr_bench_postprocess.py             # 结果后处理（性能 QPS/延迟 + 精度 diff 分桶）
 
 config/ctr_config.json                       # CTR_CONFIG 默认值
-tests/e2e/ctr/ctr_model_acc_perf.yaml        # 端到端 YAML 示例
+tests/e2e/ctr/                              # 端到端 YAML 用例（命名规范见 ctr_user_guide.md 3.0 节）
 ```
 
 ## 3. 数据流总览
