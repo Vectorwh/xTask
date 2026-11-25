@@ -536,6 +536,8 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
             "benchmark": {
                 "replay": {
                     "project": "my-project",
+                    "aalias": "alias-prod-ht-6",
+                    "balias": "alias-test-v6-2-test",
                     "traffic_signs": ["sign_a", "sign_b"],
                 },
             },
@@ -549,6 +551,8 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         params = gen._get_ctr_bench_params(self._task_config())
         self.assertEqual(params["replay_project"], "my-project")
         self.assertEqual(params["traffic_signs"], ["sign_a", "sign_b"])
+        self.assertEqual(params["replay_aalias"], "alias-prod-ht-6")
+        self.assertEqual(params["replay_balias"], "alias-test-v6-2-test")
         self.assertEqual(
             params["sharingan_url"], "https://algo-devops.jd.com"
         )
@@ -562,6 +566,8 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         params = gen._get_ctr_bench_params(
             self._task_config(
                 sharingan_url="https://custom.jd.com",
+                aalias="custom-a-alias",
+                balias="custom-b-alias",
                 size=500,
                 diff_threshold=0.05,
                 timeout=1800,
@@ -569,6 +575,8 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
             )
         )
         self.assertEqual(params["sharingan_url"], "https://custom.jd.com")
+        self.assertEqual(params["replay_aalias"], "custom-a-alias")
+        self.assertEqual(params["replay_balias"], "custom-b-alias")
         self.assertEqual(params["replay_size"], 500)
         self.assertEqual(params["diff_threshold"], 0.05)
         self.assertEqual(params["replay_timeout"], 1800)
@@ -581,6 +589,8 @@ class GetCtrBenchParamsReplayTests(unittest.TestCase):
         )
         self.assertEqual(params["replay_project"], "")
         self.assertEqual(params["traffic_signs"], [])
+        self.assertEqual(params["replay_aalias"], "")
+        self.assertEqual(params["replay_balias"], "")
         self.assertEqual(params["replay_size"], 100)
 
 
@@ -590,6 +600,8 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
     def _task_config(self, metrics=("replay",), **replay_overrides):
         replay_cfg = {
             "project": "my-ctr-project",
+            "aalias": "pred-fundscale-unirank-ht-6",
+            "balias": "pred-fundscale-unirank-ht-8layer-v6-2-test",
             "traffic_signs": ["sign_daily", "sign_promo"],
         }
         replay_cfg.update(replay_overrides)
@@ -625,13 +637,17 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "protos").exists())
 
     def test_replay_script_params_embedded(self):
-        """生成的 replay 脚本内嵌 project/traffic_signs/sharingan_url。"""
+        """生成的 replay 脚本内嵌 project/aalias/balias/traffic_signs/sharingan_url。"""
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp)
             content = (Path(tmp) / "ctr_replay_test.py").read_text(
                 encoding="utf-8"
             )
             self.assertIn("'my-ctr-project'", content)
+            self.assertIn("'pred-fundscale-unirank-ht-6'", content)
+            self.assertIn(
+                "'pred-fundscale-unirank-ht-8layer-v6-2-test'", content
+            )
             self.assertIn("'sign_daily'", content)
             self.assertIn("'sign_promo'", content)
             self.assertIn("https://algo-devops.jd.com", content)
@@ -648,6 +664,8 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
                 "__SHARINGAN_URL__",
                 "__PROJECT__",
                 "__TRAFFIC_SIGNS__",
+                "__AALIAS__",
+                "__BALIAS__",
                 "__SIZE__",
                 "__DIFF_THRESHOLD__",
                 "__TIMEOUT__",
@@ -695,6 +713,16 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("ProxyHandler({})", content)
+
+    def test_replay_script_create_params_has_ab_alias(self):
+        """生成的 replay 脚本 create API params 包含 aalias/balias。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn('"aalias": AALIAS', content)
+            self.assertIn('"balias": BALIAS', content)
 
     def test_replay_script_no_sys_exit_1(self):
         """replay 脚本即使 FAIL 也不 sys.exit(1)，确保后处理可读结果文件。"""
@@ -756,6 +784,52 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
                     str(tmp),
                 )
             self.assertIn("traffic_signs", str(ctx.exception))
+
+    def test_replay_missing_aalias_raises(self):
+        """replay 缺少 aalias（A 环境 JSF 别名）时抛 ValueError。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_ctr_bench_script(
+                    {
+                        "host_addr": "127.0.0.1",
+                        "port": 9010,
+                        "model_path": "/m",
+                        "served_model_name": "n",
+                        "metrics": ["replay"],
+                        "benchmark": {
+                            "replay": {
+                                "project": "p",
+                                "traffic_signs": ["s"],
+                                "balias": "b-alias",
+                            },
+                        },
+                    },
+                    str(tmp),
+                )
+            self.assertIn("aalias", str(ctx.exception))
+
+    def test_replay_missing_balias_raises(self):
+        """replay 缺少 balias（B 环境 JSF 别名）时抛 ValueError。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError) as ctx:
+                gen.generate_ctr_bench_script(
+                    {
+                        "host_addr": "127.0.0.1",
+                        "port": 9010,
+                        "model_path": "/m",
+                        "served_model_name": "n",
+                        "metrics": ["replay"],
+                        "benchmark": {
+                            "replay": {
+                                "project": "p",
+                                "traffic_signs": ["s"],
+                                "aalias": "a-alias",
+                            },
+                        },
+                    },
+                    str(tmp),
+                )
+            self.assertIn("balias", str(ctx.exception))
 
     def test_mixed_metrics_generates_both_scripts(self):
         """metrics=[acc, perf, replay] 同时生成两类脚本，shell 含两段执行。"""

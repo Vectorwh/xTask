@@ -59,6 +59,8 @@
         ],
         "replay": {
             "sharingan_url": "https://algo-devops.jd.com",
+            "aalias": "",
+            "balias": "",
             "diff_threshold": 0.01,
             "timeout": 3600,
             "poll_interval": 30

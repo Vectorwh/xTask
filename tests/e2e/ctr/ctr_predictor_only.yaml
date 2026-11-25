@@ -2,7 +2,7 @@
 # 仅启动 9n_predictor 服务（不启动 proxy / featureserver / remoteps）。
 # 通过 enabled_services 白名单选择性部署（见 docs/ctr_user_guide.md 3.4 节）。
 # 使用 Sharingan 流量回放（replay）评测模型精度：moduleinfo + traffic_signs
-# 需在 Sharingan 平台预配，xtask 只引用 project / traffic_signs 发起回放。
+# 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
 case_name: ctr_predictor_only
 engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，直接写入 dict.conf，LocalVersionManager 自行扫描其下数字版本号子目录加载
@@ -23,6 +23,8 @@ benchmark:
   benchmark_type: ctr_bench         # 必须为 ctr_bench
   replay:                           # 流量回放：Sharingan 平台回放真实流量
     project: pred-fundscale-unified  # Sharingan moduleinfo project
+    aalias: pred-fundscale-unirank-ht-6               # A 环境 JSF 别名（基线/生产）
+    balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境 JSF 别名（待测，-test 后缀）
     traffic_signs:                   # 已录制的流量标志
       - unirank-v2-8layer-combo-v6-online
     # size / diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值

@@ -95,6 +95,14 @@ def _get_ctr_bench_params(task_config):
     )
     replay_project = replay_cfg.get("project", "")
     traffic_signs = replay_cfg.get("traffic_signs", []) or []
+    # A/B 环境 JSF 别名（Sharingan create API 必填）：
+    # aalias = 基线（生产）环境别名，balias = 待测环境别名
+    replay_aalias = replay_cfg.get(
+        "aalias", replay_defaults.get("aalias", "")
+    )
+    replay_balias = replay_cfg.get(
+        "balias", replay_defaults.get("balias", "")
+    )
     replay_size = int(replay_cfg.get("size", 100) or 100)
     diff_threshold = float(
         replay_cfg.get(
@@ -125,6 +133,8 @@ def _get_ctr_bench_params(task_config):
         "sharingan_url": sharingan_url,
         "replay_project": replay_project,
         "traffic_signs": traffic_signs,
+        "replay_aalias": replay_aalias,
+        "replay_balias": replay_balias,
         "replay_size": replay_size,
         "diff_threshold": diff_threshold,
         "replay_timeout": replay_timeout,
@@ -196,7 +206,7 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
     读取 templates/ctr_replay_test.py.template，替换占位符：
     - __OUTPUT_DIR__ / __SHARINGAN_URL__ / __PROJECT__
     - __TRAFFIC_SIGNS__ / __SIZE__ / __DIFF_THRESHOLD__
-    - __TIMEOUT__ / __POLL_INTERVAL__
+    - __TIMEOUT__ / __POLL_INTERVAL__ / __AALIAS__ / __BALIAS__
     """
     with open(_REPLAY_TEMPLATE_PATH, "r", encoding="utf-8") as f:
         content = f.read()
@@ -208,6 +218,12 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
     content = content.replace("__PROJECT__", repr(params["replay_project"]))
     content = content.replace(
         "__TRAFFIC_SIGNS__", repr(params["traffic_signs"])
+    )
+    content = content.replace(
+        "__AALIAS__", repr(params["replay_aalias"])
+    )
+    content = content.replace(
+        "__BALIAS__", repr(params["replay_balias"])
     )
     content = content.replace("__SIZE__", str(params["replay_size"]))
     content = content.replace(
@@ -399,6 +415,16 @@ def generate_ctr_bench_script(
             raise ValueError(
                 "CTR replay requires traffic_signs "
                 "(set benchmark.replay.traffic_signs)"
+            )
+        if not params["replay_aalias"]:
+            raise ValueError(
+                "CTR replay requires aalias (A 环境 JSF 别名，基线/生产)"
+                " - set benchmark.replay.aalias or ctr_config.json replay.aalias"
+            )
+        if not params["replay_balias"]:
+            raise ValueError(
+                "CTR replay requires balias (B 环境 JSF 别名，待测)"
+                " - set benchmark.replay.balias or ctr_config.json replay.balias"
             )
 
     os.makedirs(output_file_path, exist_ok=True)

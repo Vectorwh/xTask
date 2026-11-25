@@ -9,6 +9,8 @@
 - Sharingan 平台已完成 moduleinfo 预配（project、server-type=GRPC_SERVER、
   listen-addr 指向 9n_predictor）
 - traffic_signs 已在 Sharingan 平台录制就绪
+- aalias（A 环境 JSF 别名，基线/生产）与 balias（B 环境 JSF 别名，待测）
+  已在 Sharingan 平台 moduleinfo 中配置
 
 流程：
 1. GET /batchreplayed/create 发起批量回放（traffic_sign 逗号分隔）
@@ -29,6 +31,8 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 SHARINGAN_URL = __SHARINGAN_URL__
 PROJECT = __PROJECT__
 TRAFFIC_SIGNS = __TRAFFIC_SIGNS__
+AALIAS = __AALIAS__
+BALIAS = __BALIAS__
 SIZE = __SIZE__
 DIFF_THRESHOLD = __DIFF_THRESHOLD__
 TIMEOUT = __TIMEOUT__
@@ -75,6 +79,8 @@ def create_batch_replay():
         "project": PROJECT,
         "job": job,
         "traffic_sign": ",".join(TRAFFIC_SIGNS),
+        "aalias": AALIAS,
+        "balias": BALIAS,
         "size": str(SIZE),
     }
     resp = _http_get(SHARINGAN_URL, "/batchreplayed/create", params)
@@ -207,6 +213,8 @@ def evaluate_results(results):
         "sharingan_url": SHARINGAN_URL,
         "project": PROJECT,
         "traffic_signs": TRAFFIC_SIGNS,
+        "aalias": AALIAS,
+        "balias": BALIAS,
         "size": SIZE,
         "diff_threshold": DIFF_THRESHOLD,
         "sign_results": sign_results,
@@ -221,6 +229,8 @@ def run_replay_test():
     print(f"[replay] sharingan_url={SHARINGAN_URL}")
     print(f"[replay] project={PROJECT}")
     print(f"[replay] traffic_signs={TRAFFIC_SIGNS}")
+    print(f"[replay] aalias(A 环境)={AALIAS}")
+    print(f"[replay] balias(B 环境)={BALIAS}")
     print(f"[replay] size={SIZE}, diff_threshold={DIFF_THRESHOLD}")
 
     # 1. 发起回放
@@ -260,6 +270,8 @@ if __name__ == "__main__":
             "sharingan_url": SHARINGAN_URL,
             "project": PROJECT,
             "traffic_signs": TRAFFIC_SIGNS,
+            "aalias": AALIAS,
+            "balias": BALIAS,
             "size": SIZE,
             "diff_threshold": DIFF_THRESHOLD,
             "sign_results": {},

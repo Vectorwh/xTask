@@ -166,6 +166,8 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 | --- | --- | --- |
 | `sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址（ctr_config.json replay 块默认值） |
 | `project` | 无（必填） | Sharingan moduleinfo 中的 project 名，需与平台预配一致 |
+| `aalias` | 无（必填） | A 环境 JSF 别名（基线/生产），如 `pred-fundscale-unirank-ht-6` |
+| `balias` | 无（必填） | B 环境 JSF 别名（待测），如 `pred-fundscale-unirank-ht-8layer-v6-2-test` |
 | `traffic_signs` | 无（必填） | 流量标志列表，需已在 Sharingan 平台录制就绪 |
 | `size` | 100 | 每个 traffic_sign 的回放请求数 |
 | `diff_threshold` | 0.01 | DiffRate 阈值，`diff_rate < threshold` 判定 PASS |
@@ -181,6 +183,8 @@ replay 判定规则（每个 traffic_sign 独立判定，全部 PASS 才 overall
 2. Sharingan 平台已完成 moduleinfo 预配（project、server-type=GRPC_SERVER、
    listen-addr 指向 9n_predictor）
 3. traffic_signs 已在 Sharingan 平台录制
+4. aalias（A 环境 JSF 别名）与 balias（B 环境 JSF 别名）已在 Sharingan
+   moduleinfo 中配置，xtask 发起回放时必填
 
 **replay 示例 YAML**：
 
@@ -198,6 +202,8 @@ benchmark:
   benchmark_type: ctr_bench
   replay:
     project: my-ctr-project          # Sharingan moduleinfo project
+    aalias: pred-fundscale-unirank-ht-6              # A 环境 JSF 别名（基线/生产）
+    balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境 JSF 别名（待测）
     traffic_signs:                   # 已录制的流量标志
       - sign_daily_traffic
       - sign_promotion_traffic
@@ -431,6 +437,8 @@ serving_extensiable_param:
 | `benchmark_target_service` | `9n_predictor` | benchmark 请求目标服务 |
 | `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4），各条目含 name/port/home/predictor_bins_path（仅 predictor）/download_url/gpus/shm_size/optional 等 |
 | `replay.sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址 |
+| `replay.aalias` | 空 | A 环境 JSF 别名（基线/生产），task YAML 必填覆盖 |
+| `replay.balias` | 空 | B 环境 JSF 别名（待测），task YAML 必填覆盖 |
 | `replay.diff_threshold` | 0.01 | DiffRate 阈值 |
 | `replay.timeout` | 3600 | 回放轮询总超时秒数 |
 | `replay.poll_interval` | 30 | 轮询间隔秒数 |
@@ -512,6 +520,8 @@ serving_extensiable_param:
   "sharingan_url": "https://algo-devops.jd.com",
   "project": "my-ctr-project",
   "traffic_signs": ["sign_daily_traffic"],
+  "aalias": "pred-fundscale-unirank-ht-6",
+  "balias": "pred-fundscale-unirank-ht-8layer-v6-2-test",
   "size": 200,
   "diff_threshold": 0.01,
   "job": "xtask_1732338000",
@@ -596,6 +606,8 @@ benchmark:
   benchmark_type: ctr_bench
   replay:
     project: my-ctr-project
+    aalias: pred-fundscale-unirank-ht-6               # A 环境（基线/生产）
+    balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境（待测）
     traffic_signs: [sign_daily_traffic]
 ```
 
