@@ -102,6 +102,27 @@ python3.11 main.py --task_file tests/e2e/ctr/ctr_model_acc_perf.yaml
 
 ## 3. YAML 配置详解
 
+### 3.0 用例命名规范
+
+task YAML 文件名建议遵循以下格式，便于按模型、评测方式、部署模式检索：
+
+```
+{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml
+```
+
+| 段 | 说明 | 示例 |
+| --- | --- | --- |
+| 模型类别 | 模型系列/形态简写 | `unirank`、`twin_cross`、`deepfm` |
+| 引擎 | 固定 `ctr` | `ctr` |
+| 评测方式 | `acc` / `perf` / `replay` / `acc_perf` 等组合 | `replay`、`acc_perf` |
+| 部署模式 | `allinone`（全量服务）/ `predictor_only`（仅推理）等 | `predictor_only` |
+
+示例：
+- `unirank_ctr_replay_predictor_only.yaml` — unirank 模型，流量回放，仅部署 9n_predictor
+- `twin_cross_ctr_acc_perf.yaml` — twin-cross 模型，精度 + 性能，默认全量部署
+
+`case_name` 建议与文件名（去 `.yaml`）保持一致。
+
 ### 3.1 顶层字段
 
 | 字段 | 必填 | 说明 |
