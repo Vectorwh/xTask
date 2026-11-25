@@ -14,7 +14,7 @@ serving_ready_timeout: 600
 # 2k+2k gsm8k scenario from qwen3.6_35b_a3b_xllm_perf_i2048_o2048_bs1/2/4 (C++ impl,
 # measured on 121); serving stack aligned with v012 pc95 cases (TP2/EP2 python impl
 # + static kernel + graph) plus MTP=3 with the Qwen3.5-35B-A3B-mtp draft.
-# Baseline values are the reference case baselines kept for comparison.
+# Baseline refreshed with MTP3 measured results on 2026-11-24 (earlier reference values were 169.75/135.42/113.49).
 benchmark:
   benchmark_type: aisbench
   perf:
@@ -28,7 +28,7 @@ benchmark:
     num_prompts: 8
     request_rate: 1
     num_warmups: 20
-    baseline: 135.4197
+    baseline: 207.52
     threshold: 0.10
     generation_kwargs:
       temperature: 0
