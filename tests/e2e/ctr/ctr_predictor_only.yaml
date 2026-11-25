@@ -27,7 +27,8 @@ benchmark:
     balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境 JSF 别名（待测，-test 后缀）
     traffic_signs:                   # 已录制的流量标志
       - unirank-v2-8layer-combo-v6-online
-    # size / diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值
+    size: 100                        # 每个 traffic_sign 的回放请求数
+    # diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值
 # 生产配置已内置在 ctr_predictor_template.sh heredoc 中，
 # JSF 别名模板已加 -test 后缀（pred-fundscale-unirank-ht-8layer-v6-2-test），
 # 无需额外覆盖。如需自定义别名，通过 serving_extensiable_param 覆盖：
