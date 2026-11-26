@@ -62,9 +62,11 @@ def resolve_hardware_type(config, defaults=None):
 def resolve_ctr_image_name(config, defaults=None):
     """按 hardware_type 从顶层配置解析镜像名。
 
-    所有 CTR allinone 服务统一使用按 hardware_type 选择的镜像，
-    各服务 image_name 在配置中留空，由本函数根据 hardware_type
-    从顶层 gpu_image_name / cpu_image_name / npu_image_name 选择。
+    仅 9n_predictor 使用按 hardware_type 选择的镜像（predictor 是唯一
+    依赖 NPU/GPU 运行时的服务）；其余服务（9n_proxy / 9n_featureserver /
+    9n_remoteps）始终使用 cpu_image_name。各服务 image_name 在配置中
+    留空时由本函数根据 hardware_type 从顶层 gpu_image_name /
+    cpu_image_name / npu_image_name 选择。
 
     Args:
         config: 任务配置（task_config）或引擎配置
@@ -327,11 +329,12 @@ def get_allinone_services(config, defaults=None):
             )
 
     # 镜像选择：
-    # - 单机部署：所有服务统一按 hardware_type 从顶层 gpu_image_name /
-    #   cpu_image_name / npu_image_name 选择镜像。
-    # - 多机部署：有 NPU/GPU 设备的主机（instance 配置了 device_ids）上的
-    #   服务按 hardware_type 选择镜像；无设备的主机（CPU 机器）上的服务
-    #   使用 cpu_image_name，避免在 CPU 机器上拉取大型 NPU/GPU 镜像。
+    # - 仅 9n_predictor 按任务 hardware_type 从顶层 gpu_image_name /
+    #   cpu_image_name / npu_image_name 选择镜像——predictor 是唯一依赖
+    #   NPU/GPU 运行时的服务。
+    # - 其余服务（9n_proxy / 9n_featureserver / 9n_remoteps）始终使用
+    #   cpu_image_name，避免在 CPU 机器上拉取大型 NPU/GPU 镜像。
+    # - 多机部署：predictor 所在主机无 device_ids 时降级为 CPU 镜像。
     # 服务级 image_name 非空时优先使用（向后兼容显式覆盖）。
     multi_host = bool(service_hosts)
     svc_with_devices = set()
@@ -350,17 +353,23 @@ def get_allinone_services(config, defaults=None):
     _task_hw_type = resolve_hardware_type(config, defaults)
     for svc in expanded:
         _base = svc.get("base_name", svc.get("name", ""))
-        _on_cpu_host = multi_host and _base not in svc_with_devices
+        _is_predictor = (_base == "9n_predictor")
+        if _is_predictor:
+            # predictor：多机部署时所在主机无 device_ids 则降级 CPU
+            _on_cpu_host = multi_host and _base not in svc_with_devices
+            svc["hw_type"] = "cpu" if _on_cpu_host else _task_hw_type
+        else:
+            # 非 predictor 服务不依赖 NPU/GPU 运行时，始终 CPU
+            svc["hw_type"] = "cpu"
         # 标记服务级硬件类型，供容器创建决定是否挂载 NPU 设备/卷
-        svc["hw_type"] = "cpu" if _on_cpu_host else _task_hw_type
         if not svc.get("image_name"):
-            if _on_cpu_host:
+            if svc["hw_type"] == "cpu":
                 _cpu_image = defaults.get("cpu_image_name") or ""
                 if _cpu_image:
                     svc["image_name"] = _cpu_image
                     logging.info(
-                        "CTR allinone: service %s on CPU host, "
-                        "using cpu_image_name %s",
+                        "CTR allinone: service %s uses cpu_image_name %s "
+                        "(non-predictor or CPU host)",
                         svc.get("name"), _cpu_image,
                     )
                     continue

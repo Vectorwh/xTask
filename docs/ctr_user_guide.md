@@ -8,20 +8,23 @@
 ### 1.1 镜像
 
 CTR allinone 部署以独立容器运行多个服务，默认在同一宿主机上，也可通过
-`deployment.instances` 将服务分布到多台主机（见 3.5 多机部署）。**服务默认统一使用
-同一种镜像**，按启动机器 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` /
-`npu_image_name` 选择（9n_featureserver 例外，默认使用独立镜像，见下表）：
+`deployment.instances` 将服务分布到多台主机（见 3.5 多机部署）。**仅 9n_predictor
+按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name`
+选择镜像**（predictor 是唯一依赖宿主机 NPU/GPU 运行时的服务）；**其余服务
+（9n_proxy / 9n_featureserver / 9n_remoteps）始终使用 `cpu_image_name`**，
+不依赖硬件运行时（9n_featureserver 默认使用独立镜像，见下表）：
 
 | 服务 | 镜像 | 端口 | 说明 |
 | --- | --- | --- | --- |
 | 9n_predictor | 按 `hardware_type` 从 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择 | 9010 | 主容器，唯一依赖宿主机硬件的服务 |
-| 9n_proxy | 同上 | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
+| 9n_proxy | 始终 `cpu_image_name` | 9110 | 代理服务，模板脚本启动（gflags heredoc） |
 | 9n_featureserver | 默认独立镜像（`ctr_config.json` 中显式 `image_name` 覆盖） | 22690 | 特征服务，模板脚本启动（gflags heredoc）；libfg.so 依赖 OpenSSL 1.0.2（libssl.so.10），需 CentOS 7 基底镜像 |
-| 9n_remoteps | 同上 | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
+| 9n_remoteps | 始终 `cpu_image_name` | 8010 | 可选，远程 PS（支持分片部署，模板脚本启动） |
 
-各服务的 `image_name` 在 `config/ctr_config.json` 中默认留空，由代码按 `hardware_type`
-从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 统一解析；某服务需要独立镜像时，
-可在 `allinone_services` 数组中为该服务显式设置 `image_name` 覆盖（task YAML 同理）。
+各服务的 `image_name` 在 `config/ctr_config.json` 中默认留空：9n_predictor 由代码按
+`hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 解析，
+其余服务由代码取 `cpu_image_name`；某服务需要独立镜像时，可在 `allinone_services`
+数组中为该服务显式设置 `image_name` 覆盖（task YAML 同理）。
 
 ### 1.2 9n-predictor 发布包
 
@@ -132,7 +135,7 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | `model_path` | 是 | 宿主机模型目录（见 1.3 两种布局） |
 | `served_model_name` | 是 | 模型标识，写入 dict.conf 的 `id` 字段，也是 gRPC 请求的 `model_name` |
 | `port` | 否 | gRPC 服务端口，默认取 allinone_services 中 9n_predictor 条目的 port（9010） |
-| `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定所有 CTR 服务镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
+| `hardware_type` | 否 | 硬件类型：`gpu` / `npu` / `cpu`，默认 `gpu`。决定 9n_predictor 镜像（从 `gpu_image_name` / `npu_image_name` / `cpu_image_name` 选择；其余服务始终 `cpu_image_name`）及启动脚本环境变量（GPU 设 LD_LIBRARY_PATH+CUDA_VISIBLE_DEVICES，NPU source CANN toolkit+ASCEND_RT_VISIBLE_DEVICES，CPU 无设备变量）。向后兼容 `gpu_mode` 布尔值（`true`→`gpu`，`false`→`cpu`） |
 | `device_ids` | 否 | 可见 GPU 设备列表，默认 `[0]`，映射为 `CUDA_VISIBLE_DEVICES` |
 | `metrics` | 是 | `[acc]`、`[perf]`、`[replay]` 或组合（如 `[acc, perf]`、`[acc, perf, replay]`）；acc 先跑，失败即终止；replay 最后跑 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
@@ -282,7 +285,7 @@ enabled_services: [9n_predictor]
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `name` | 是 | 服务名，用于容器命名和日志标识 |
-| `image_name` | 否 | 容器镜像名（不含 image_home 前缀）；默认留空，由代码按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 统一解析；非空时优先使用该值（显式覆盖） |
+| `image_name` | 否 | 容器镜像名（不含 image_home 前缀）；默认留空，由代码解析（9n_predictor 按 `hardware_type` 从顶层 `gpu_image_name` / `cpu_image_name` / `npu_image_name` 选择，其余服务取 `cpu_image_name`）；非空时优先使用该值（显式覆盖） |
 | `port` | 是 | 服务端口，各服务必须唯一 |
 | `home` | 否 | 服务发布包根路径（容器内），默认空（自动解析为 `{outputs}/{服务默认目录}`）；与 `download_url` 配对：从哪下载 → 解压到哪 |
 | `predictor_bins_path` | 否 | 仅 9n_predictor：二进制相对 home 的子路径，默认空（bin/ 直接在 home 下） |
@@ -337,8 +340,9 @@ predictor 固定使用 `ctr_predictor_template.sh` 模板。
 enable_remoteps: true
 benchmark_target_service: 9n_proxy
 allinone_services:
-  # 所有服务的 image_name 默认留空，统一按 hardware_type
-  # 从顶层 gpu_image_name / cpu_image_name / npu_image_name 解析；
+  # image_name 默认留空：9n_predictor 按 hardware_type 从顶层
+  # gpu_image_name / cpu_image_name / npu_image_name 解析，
+  # 其余服务始终取 cpu_image_name；
   # 需要独立镜像时为该服务显式设置 image_name 覆盖。
   - name: 9n_predictor
     port: 9010
@@ -450,9 +454,9 @@ deployment:
 | 键 | 默认值 | 说明 |
 | --- | --- | --- |
 | `image_home` | `9n-predictor` | 镜像名前缀 |
-| `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件镜像（所有 CTR 服务统一使用） |
-| `cpu_image_name` | `jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-1.16.9-tf2.6.3-py38-cpu.119488976` | CPU 硬件镜像（所有 CTR 服务统一使用） |
-| `npu_image_name` | `openeuler24.03-cann9.0.0-dev` | NPU 硬件镜像（所有 CTR 服务统一使用） |
+| `gpu_image_name` | `openeuler-cuda12.8-torch2.10-dev-20261008` | GPU 硬件镜像（仅 9n_predictor 使用） |
+| `cpu_image_name` | `jd-train-cn-north-1-inner.jcr.service.jdcloud.com/optimus:9n-tritium-1.16.9-tf2.6.3-py38-cpu.119488976` | CPU 镜像（9n_proxy / 9n_featureserver / 9n_remoteps 始终使用；predictor 在 `hardware_type=cpu` 时使用） |
+| `npu_image_name` | `openeuler24.03-cann9.0.0-dev` | NPU 硬件镜像（仅 9n_predictor 使用） |
 | `https_proxy_url` / `http_proxy_url` | `http://bamboo-proxy.jd.com:80` | 下载发布包时代理 |
 | `serving_wait_time` | 10 | 后台启动后初始等待秒数 |
 | `benchmark_timeout` | 3600 | 基准测试超时秒数 |
@@ -642,7 +646,7 @@ benchmark:
 CTR service 9n_proxy failed to start within 601 seconds (port 9011).
 ```
 排查方向：
-- 该服务镜像不存在（检查 `hardware_type` 对应的顶层镜像名，或 `allinone_services` 中显式覆盖的 `image_name`）
+- 该服务镜像不存在（9n_predictor 检查 `hardware_type` 对应的顶层镜像名，其余服务检查 `cpu_image_name`；或 `allinone_services` 中显式覆盖的 `image_name`）
 - 端口被占用（分片服务端口范围与其他服务冲突时启动前会报 ValueError）
 - `startup_command` 配置错误（PLACEHOLDER 未替换为真实启动命令）
 
@@ -659,8 +663,9 @@ CTR service 9n_proxy failed to start within 601 seconds (port 9011).
   远端主机需可免密登录且安装 docker
 - **workspace 同步失败**：任务输出目录通过 rsync 同步到远端，检查网络连通性
   和远端磁盘空间
-- **远端容器创建失败**：远端主机需预拉取 CTR 镜像（按 `hardware_type` 对应的
-  顶层镜像名），或确保可访问镜像仓库
+- **远端容器创建失败**：远端主机需预拉取 CTR 镜像（9n_predictor 所在主机按
+  `hardware_type` 对应的顶层镜像名，其余服务主机只需 `cpu_image_name`），
+  或确保可访问镜像仓库
 - **服务间网络不通**：各服务在自己的主机上探测 `/brpc_metrics`，但跨机服务调用
   （如 predictor → remoteps）需确保主机间网络可达；健康检查在目标服务自身容器内
   执行 `curl 127.0.0.1`，不受跨机网络影响

@@ -1372,10 +1372,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn(
             "bash start_ctr_9n_predictor.sh", commands[0]["startup_cmd"]
         )
-        # 所有服务 image_name 为空 → 统一按 hardware_type=gpu 解析
+        # predictor 按硬件类型选镜像；proxy/featureserver 始终 cpu 镜像
         self.assertEqual(commands[0]["image_name"], "pred-gpu-img")
-        self.assertEqual(commands[1]["image_name"], "pred-gpu-img")
-        self.assertEqual(commands[2]["image_name"], "pred-gpu-img")
+        self.assertEqual(commands[1]["image_name"], "pred-cpu-img")
+        self.assertEqual(commands[2]["image_name"], "pred-cpu-img")
         self.assertEqual(commands[0]["port"], 9010)
         # proxy uses proxy template script
         self.assertIn(
@@ -3615,7 +3615,7 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
             ctr.get_allinone_services(config, defaults=defaults)
         self.assertIn("Duplicate port 9110 on host 10.0.0.1", str(ctx.exception))
 
-    # ---- 多机部署镜像选择（CPU 主机用 cpu_image_name）----
+    # ---- 镜像选择（仅 predictor 按硬件类型，其余服务始终 cpu_image_name）----
 
     def _npu_multi_host_config(self):
         """NPU 多机部署：predictor 在 NPU 机器，其余在 CPU 机器。"""
@@ -3633,16 +3633,16 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         }
 
     def test_multi_host_cpu_services_use_cpu_image(self):
-        """多机部署：无 device_ids 主机上的服务使用 cpu_image_name。"""
+        """多机部署：predictor 按硬件类型选镜像，其余服务始终 cpu_image_name。"""
         services = ctr.get_allinone_services(
             self._npu_multi_host_config(), defaults=self.MOCK_DEFAULTS,
         )
         by_name = {s["name"]: s for s in services}
-        # predictor 在有 device_ids 的主机 → npu 镜像
+        # predictor 在有 device_ids 的 NPU 主机 → npu 镜像
         self.assertEqual(
             by_name["9n_predictor"]["image_name"], "pred-npu-img",
         )
-        # proxy/featureserver 在无 device_ids 的 CPU 主机 → cpu 镜像
+        # proxy/featureserver 不依赖 NPU/GPU 运行时 → 始终 cpu 镜像
         self.assertEqual(
             by_name["9n_proxy"]["image_name"], "pred-cpu-img",
         )
@@ -3651,7 +3651,7 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         )
 
     def test_multi_host_hw_type_field(self):
-        """多机部署：服务 hw_type 标记（cpu 主机=cpu，有设备主机=任务 hw_type）。"""
+        """多机部署：predictor hw_type=任务硬件类型，其余服务始终 cpu。"""
         services = ctr.get_allinone_services(
             self._npu_multi_host_config(), defaults=self.MOCK_DEFAULTS,
         )
@@ -3660,15 +3660,21 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         self.assertEqual(by_name["9n_proxy"]["hw_type"], "cpu")
         self.assertEqual(by_name["9n_featureserver"]["hw_type"], "cpu")
 
-    def test_single_host_uses_hw_image_for_all(self):
-        """单机部署：所有服务统一使用 hardware_type 对应镜像。"""
+    def test_single_host_predictor_hw_others_cpu(self):
+        """单机部署：predictor 按 hardware_type 选镜像，其余服务始终 cpu。"""
         config = {"hardware_type": "npu", "port": 8010}
         services = ctr.get_allinone_services(
             config, defaults=self.MOCK_DEFAULTS,
         )
-        for svc in services:
-            self.assertEqual(svc["image_name"], "pred-npu-img")
-            self.assertEqual(svc["hw_type"], "npu")
+        by_name = {s["name"]: s for s in services}
+        # predictor：NPU 镜像 + NPU hw_type（挂载 NPU 设备）
+        self.assertEqual(by_name["9n_predictor"]["image_name"], "pred-npu-img")
+        self.assertEqual(by_name["9n_predictor"]["hw_type"], "npu")
+        # proxy/featureserver：始终 CPU 镜像 + cpu hw_type（不挂载设备）
+        self.assertEqual(by_name["9n_proxy"]["image_name"], "pred-cpu-img")
+        self.assertEqual(by_name["9n_proxy"]["hw_type"], "cpu")
+        self.assertEqual(by_name["9n_featureserver"]["image_name"], "pred-cpu-img")
+        self.assertEqual(by_name["9n_featureserver"]["hw_type"], "cpu")
 
     def test_multi_host_service_level_image_override(self):
         """服务级 image_name 非空时优先使用（向后兼容显式覆盖）。"""
@@ -3684,11 +3690,15 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         by_name = {s["name"]: s for s in services}
         # 显式覆盖的 image_name 不被 cpu_image_name 替换
         self.assertEqual(by_name["9n_predictor"]["image_name"], "custom-pred-img")
-        # 未覆盖的仍按主机类型选择
+        # 未覆盖的非 predictor 服务始终使用 cpu_image_name
         self.assertEqual(by_name["9n_proxy"]["image_name"], "pred-cpu-img")
 
-    def test_multi_host_all_with_devices_use_hw_image(self):
-        """所有 instance 都有 device_ids 时，全部使用 hardware_type 镜像。"""
+    def test_multi_host_predictor_hw_others_cpu_even_with_devices(self):
+        """所有 instance 都有 device_ids：仅 predictor 用硬件镜像，其余仍 cpu。
+
+        非 predictor 服务（proxy/featureserver/remoteps）不依赖 NPU/GPU
+        运行时，即使所在主机配了 device_ids 也始终使用 cpu_image_name。
+        """
         config = {
             "hardware_type": "npu",
             "port": 8010,
@@ -3706,9 +3716,13 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
             ],
         }
         services = ctr.get_allinone_services(config, defaults=defaults)
-        for svc in services:
-            self.assertEqual(svc["image_name"], "pred-npu-img")
-            self.assertEqual(svc["hw_type"], "npu")
+        by_name = {s["name"]: s for s in services}
+        # predictor：NPU 镜像 + NPU hw_type
+        self.assertEqual(by_name["9n_predictor"]["image_name"], "pred-npu-img")
+        self.assertEqual(by_name["9n_predictor"]["hw_type"], "npu")
+        # proxy：即使主机有 device_ids 也始终 CPU 镜像 + cpu hw_type
+        self.assertEqual(by_name["9n_proxy"]["image_name"], "pred-cpu-img")
+        self.assertEqual(by_name["9n_proxy"]["hw_type"], "cpu")
 
     # ---- remoteps 分片展开 + 多机部署（对齐 e2e predictor_remoteps yaml）----
 
@@ -3761,9 +3775,12 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         # 4. host 解析：两个分片 base_name 均为 9n_remoteps，映射到同一主机
         self.assertEqual(ctr.get_ctr_service_host(config, rps0), "10.0.0.2")
         self.assertEqual(ctr.get_ctr_service_host(config, rps1), "10.0.0.2")
-        # 5. 镜像：remoteps instance 有 device_ids → 按 hardware_type 选 npu 镜像
-        self.assertEqual(rps0["image_name"], "pred-npu-img")
-        self.assertEqual(rps0["hw_type"], "npu")
+        # 5. 镜像：remoteps 不依赖 NPU 运行时 → 始终 cpu 镜像 + cpu hw_type
+        #    （即使 instance 配了 device_ids 也不拉取 NPU 镜像）
+        self.assertEqual(rps0["image_name"], "pred-cpu-img")
+        self.assertEqual(rps0["hw_type"], "cpu")
+        self.assertEqual(rps1["image_name"], "pred-cpu-img")
+        self.assertEqual(rps1["hw_type"], "cpu")
 
 
 if __name__ == "__main__":
