@@ -118,10 +118,10 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | 模型类别 | 模型系列/形态简写 | `unirank`、`twin_cross`、`deepfm` |
 | 引擎 | 固定 `ctr` | `ctr` |
 | 评测方式 | `acc` / `perf` / `replay` / `acc_perf` 等组合 | `replay`、`acc_perf` |
-| 部署模式 | `allinone`（全量服务）/ `predictor_only`（仅推理）等 | `predictor_only` |
+| 部署模式 | `allinone`（全量服务）/ `localps`（仅推理，连本地 PS）等 | `localps` |
 
 示例：
-- `unirank_ctr_replay_predictor_only.yaml` — unirank 模型，流量回放，仅部署 9n_predictor
+- `unirank_ctr_replay_predictor_localps.yaml` — unirank 模型，流量回放，仅部署 9n_predictor（连本地生产 PS）
 - `twin_cross_ctr_acc_perf.yaml` — twin-cross 模型，精度 + 性能，默认全量部署
 
 `case_name` 建议与文件名（去 `.yaml`）保持一致。
@@ -256,7 +256,7 @@ key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 
   # allinone 部署 remoteps 时启用 VVM
   enable_vvm: true
   # dict_conf 分组：渲染到 dict.conf JSON 扩展字段（不写入 gflags）
-  # predictor_only 模式下 ps_jsf_prefix 配在此处连生产 PS（仅消费不注册，
+  # localps 模式下 ps_jsf_prefix 配在此处连生产 PS（仅消费不注册，
   # 不强制 test 标识，保留生产别名原值）；
   # predictor+remoteps 模式下 ps_jsf_prefix 配在 9n_remoteps_extensiable_param
   #（remoteps 定义自己的别名，predictor dict.conf 反向读取同值；
@@ -269,7 +269,7 @@ key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 
 **注意**：remoteps 部署时 `ps_jsf_prefix` 强制 test 标识——解析值不含 `-test`/`_test`
 片段时自动追加 `-test`（如 `pred-gp-g36281m115486-ht` → `pred-gp-g36281m115486-ht-test`），
 防止 remoteps 向 JSF 注册中心注册的别名与生产 PS 冲突（生产流量打到测试机器）。
-predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名原值。
+localps 模式（连生产 PS，仅消费不注册）不强制，保留生产别名原值。
 
 ### 3.4 allinone 服务配置
 

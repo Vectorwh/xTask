@@ -2366,7 +2366,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         remoteps 部署时（向 JSF 注册中心注册别名）：解析值不含 test 标识
         自动追加 -test（_ensure_test_suffix），避免抢占生产 PS 别名
         （生产流量打到测试机器）；已含 -test/_test 片段原样保留。
-        predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
+        localps 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
         """
         # _ensure_test_suffix 单元行为
         self.assertEqual(
@@ -2387,7 +2387,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # 空串原样返回
         self.assertEqual(ctr._ensure_test_suffix(""), "")
 
-        # predictor_only 模式（MOCK_DEFAULTS 无 remoteps）：生产前缀原样保留
+        # localps 模式（MOCK_DEFAULTS 无 remoteps）：生产前缀原样保留
         # （连生产 PS，仅消费不注册，不强制 test 标识）
         task_config = {
             "hardware_type": "gpu", "port": 9010,

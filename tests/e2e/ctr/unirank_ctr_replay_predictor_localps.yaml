@@ -1,10 +1,11 @@
-# tests/e2e/ctr/unirank_ctr_replay_predictor_only.yaml
+# tests/e2e/ctr/unirank_ctr_replay_predictor_localps.yaml
 # 命名格式：{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml（见 docs/ctr_user_guide.md 3.0 节）
-# 仅启动 9n_predictor 服务（不启动 proxy / featureserver / remoteps）。
+# localps 模式：仅启动 9n_predictor 服务（不启动 proxy / featureserver / remoteps），
+# 连本地（生产）PS 获取模型参数（仅消费不注册，不开启 remoteps）。
 # 通过 enabled_services 白名单选择性部署（见 docs/ctr_user_guide.md 3.4 节）。
 # 使用 Sharingan 流量回放（replay）评测模型精度：moduleinfo + traffic_signs
 # 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
-case_name: unirank_ctr_replay_predictor_only
+case_name: unirank_ctr_replay_predictor_localps
 engine_type: ctr                    # 必须为 ctr
 model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，直接写入 dict.conf，LocalVersionManager 自行扫描其下数字版本号子目录加载
 served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识
@@ -32,7 +33,7 @@ benchmark:
     # diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值
 9n_predictor_extensiable_param:          # 扩展参数，按目标配置文件分组（gflags/dict_conf），扁平键默认归 gflags
   dict_conf:                        # dict.conf 模型注册扩展字段（渲染到 JSON，不写入 gflags）
-    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，predictor_only 模式下连生产 PS 获取模型参数（仅消费不注册，不强制 test 标识，保留生产别名原值；remoteps 部署模式才会强制追加 -test）
+    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，localps 模式下连生产 PS 获取模型参数（仅消费不注册，不强制 test 标识，保留生产别名原值；remoteps 部署模式才会强制追加 -test）
 # 生产配置已内置在 ctr_predictor_template.sh heredoc 中，
 # JSF 别名模板已加 -test 后缀（pred-fundscale-unirank-ht-8layer-v6-2-test），
 # 无需额外覆盖。如需自定义别名，通过 9n_predictor_extensiable_param 覆盖：

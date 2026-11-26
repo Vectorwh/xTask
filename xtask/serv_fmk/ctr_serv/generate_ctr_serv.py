@@ -1095,7 +1095,7 @@ def _resolve_ps_jsf_prefix(config, defaults=None, force_test=None):
     test 标识强制（防生产别名冲突）：
       remoteps 部署时（向 JSF 注册中心注册别名），解析值不含 test 标识
       则自动追加 -test（_ensure_test_suffix），避免抢占生产别名；
-      predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
+      localps 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
       force_test 显式覆盖自动判断（remoteps 脚本生成传 True）。
     """
     remoteps_ext = config.get("9n_remoteps_extensiable_param", {}) or {}
@@ -1308,7 +1308,7 @@ def generate_ctr_script(
     # remoteps 注册别名同源（predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现
     # remoteps）。统一走 _resolve_ps_jsf_prefix（含 test 标识强制：remoteps
     # 注册别名不与生产冲突，predictor 同值发现），确保两服务别名始终一致。
-    # predictor_only 模式（连生产 PS，仅消费不注册）不覆盖，保留 predictor
+    # localps 模式（连生产 PS，仅消费不注册）不覆盖，保留 predictor
     # 侧生产别名原值。
     if _is_remoteps_deployed(config):
         dict_conf_ext["ps_jsf_prefix"] = _resolve_ps_jsf_prefix(config)
