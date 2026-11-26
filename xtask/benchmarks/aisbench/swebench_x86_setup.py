@@ -146,6 +146,110 @@ def _is_swebench_dataset_dir(path: Path) -> bool:
         return False
 
 
+def _is_deepswe_tasks_dir(path: Path) -> bool:
+    """True for a synced DeepSWE v1.1 tasks/ snapshot (task.toml per task)."""
+    try:
+        if not path.is_dir():
+            return False
+        return any(path.glob("*/task.toml"))
+    except (OSError, PermissionError):
+        return False
+
+
+def default_deepswe_tasks_path() -> Optional[Path]:
+    """Resolve the shared DeepSWE v1.1 tasks snapshot, if present.
+
+    Layout: ``<DEPENDENCE_PACKAGE_PATH>/datasets/deepswe_v11/tasks/`` filled by
+    ``python3 -m tools.fetch_deepswe_v11``. Missing snapshots return ``None``
+    and must fail later in AISBench (DeepSWE has no online fallback).
+    """
+    try:
+        path = (
+            Path(get_dependence_package_path())
+            / "datasets"
+            / "deepswe_v11"
+            / "tasks"
+        )
+    except Exception:
+        return None
+    return path if _is_deepswe_tasks_dir(path) else None
+
+
+def _overlay_deepswe_aisbench(executor: HostExecutor, aisbench_root: Path) -> None:
+    """Apply the third_party DeepSWE overlay onto the synced AISBench tree.
+
+    AISBench itself is an external download (never modified in place); the
+    DeepSWE dataset/task modules ship in xTask's third_party/aisbench_deepswe
+    and are installed here, idempotently, after the tree reaches the runner
+    and before pip installs it. The overlay package is synced next to the
+    AISBench tree because the runtime_container driver only mounts the
+    runner's own ~/xtask_swe (the control-node repo path is invisible there).
+    """
+    overlay_dir = Path(__file__).resolve().parents[3] / "third_party" / "aisbench_deepswe"
+    overlay_script = (
+        Path(__file__).resolve().parents[3] / "tools" / "install_aisbench_deepswe.sh"
+    )
+    for required in (overlay_dir, overlay_script):
+        if not required.is_dir() and not required.is_file():
+            raise FileNotFoundError(f"DeepSWE overlay is missing: {required}")
+    remote_overlay = Path(aisbench_root).parent / "aisbench_deepswe_overlay"
+    remote_script = str(remote_overlay / "install_aisbench_deepswe.sh")
+    executor.sync_path(
+        str(overlay_script),
+        remote_script,
+        excludes=("__pycache__",),
+        timeout=DEFAULT_SETUP_TIMEOUT_S,
+    )
+    executor.sync_path(
+        str(overlay_dir),
+        str(remote_overlay / "aisbench_deepswe"),
+        excludes=("__pycache__",),
+        timeout=DEFAULT_SETUP_TIMEOUT_S,
+    )
+    command = (
+        f"bash {shlex.quote(remote_script)}"
+        f" --overlay-dir {shlex.quote(str(remote_overlay / 'aisbench_deepswe'))}"
+        f" {shlex.quote(str(aisbench_root))}"
+    )
+    result = executor.run(command, timeout=300)
+    if not result.success:
+        raise RuntimeError(
+            f"Failed to apply the DeepSWE AISBench overlay on {aisbench_root}: "
+            f"{result.stderr or result.stdout}"
+        )
+    logging.info("DeepSWE: AISBench overlay applied to %s", aisbench_root)
+
+
+def prepare_deepswe_tasks(
+    task_config: Mapping[str, Any],
+    executor: HostExecutor,
+    host: str,
+    install_root: str,
+) -> Optional[str]:
+    """Sync the DeepSWE tasks snapshot to the x86 runner.
+
+    Returns the runner-side tasks directory to configure as the dataset path,
+    or ``None`` when no local snapshot exists (an explicit ``dataset_path``
+    is never overridden).
+    """
+    source = default_deepswe_tasks_path()
+    if source is None:
+        logging.info(
+            "DeepSWE: no local tasks snapshot; AISBench will require "
+            "benchmark.acc.dataset_path"
+        )
+        return None
+
+    if is_local_host(host):
+        logging.info("DeepSWE: using local tasks snapshot: %s", source)
+        return str(source)
+
+    remote = Path(install_root) / "deepswe_v11_tasks"
+    _sync_tree(executor, host, source, remote)
+    logging.info("DeepSWE: tasks snapshot ready on x86 runner: %s", remote)
+    return str(remote)
+
+
 def default_swebench_dataset_path(task_config: Mapping[str, Any]) -> Optional[Path]:
     """Resolve the shared local SWE-bench dataset snapshot, if present.
 
@@ -222,6 +326,10 @@ def _remote_dir_exists(executor: HostExecutor, path: Path) -> bool:
 
 
 def _sync_tree(executor: HostExecutor, host: str, local: Path, remote: Path) -> None:
+    # Python trees never need their bytecode: runners pip-install editable and
+    # regenerate it. Root-owned stale __pycache__ from earlier container runs
+    # breaks rsync (mkstemp EACCES) and is impossible to overwrite as user.
+    excludes = ("__pycache__", "*.pyc")
     if is_local_host(host):
         if local.resolve() == remote.resolve():
             return
@@ -235,7 +343,9 @@ def _sync_tree(executor: HostExecutor, host: str, local: Path, remote: Path) -> 
     if _remote_dir_exists(executor, local) and str(local) == str(remote):
         return
     logging.info("SWE-bench: sync %s -> %s:%s", local, host, remote)
-    ok = executor.sync_path(str(local), str(remote), timeout=DEFAULT_SETUP_TIMEOUT_S)
+    ok = executor.sync_path(
+        str(local), str(remote), excludes=excludes, timeout=DEFAULT_SETUP_TIMEOUT_S
+    )
     if not ok:
         raise RuntimeError(f"Failed to sync {local} to {host}:{remote}")
 
@@ -341,9 +451,14 @@ def _install_swe_runtime(
     mini_source = resolve_optional_source(
         task_config, "mini_swe_agent_source", MINI_SWE_DIR_NAMES, _is_mini_swe_tree
     )
-    harness_source = resolve_optional_source(
-        task_config, "swebench_harness_source", HARNESS_DIR_NAMES, _is_harness_tree
-    )
+    if swebench_dataset_name(task_config) == "deepswe_v11":
+        # DeepSWE's verifier is self-contained (tests/ ships with each task);
+        # the SWE-bench harness is not needed on the runner.
+        harness_source = None
+    else:
+        harness_source = resolve_optional_source(
+            task_config, "swebench_harness_source", HARNESS_DIR_NAMES, _is_harness_tree
+        )
 
     # The opted-in driver only mounts ~/xtask_swe. Even when the x86 host
     # shares the original source path, install from the mounted runtime tree.
@@ -371,6 +486,8 @@ def _install_swe_runtime(
         else:
             _sync_tree(executor, host, harness_source, remote_harness_path)
         remote_harness = str(remote_harness_path)
+
+    _overlay_deepswe_aisbench(executor, remote_aisbench)
 
     script_src = setup_script_path()
     if not script_src.is_file():

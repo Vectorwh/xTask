@@ -37,7 +37,8 @@ ALLOWED_SWEBENCH_DATASETS = frozenset(
         "lite",
         "full",
         "multilingual",
-        "multilingual_mini",
+        "deepswe_verified",
+        "deepswe_v11",
     }
 )
 ALLOWED_SWEBENCH_MODES = frozenset({"infer", "eval", "all"})

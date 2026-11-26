@@ -1,0 +1,111 @@
+agent:
+  system_template: |
+    You are a helpful assistant that can interact with a computer shell to solve programming tasks.
+  instance_template: |
+    <task_description>
+    {{task}}
+    </task_description>
+
+    <instructions>
+    # Task Instructions
+
+    ## Overview
+
+    You're a software engineer interacting continuously with a computer by submitting commands.
+    The repository you are working in is at /app (the current working directory).
+    Complete the task described above by modifying the repository's source code.
+    <IMPORTANT>This is an interactive process where you will think and issue AT LEAST ONE command, see the result, then think and issue your next command(s).</important>
+
+    For each response:
+
+    1. Include a THOUGHT section explaining your reasoning and what you're trying to accomplish
+    2. Provide one or more bash tool calls to execute
+
+    ## Important Boundaries
+
+    - MODIFY: Regular source code files in /app
+    - DO NOT MODIFY: Test files, dependency manifests, or configuration files unrelated to the fix
+    - DO NOT commit your changes; leave them as uncommitted modifications in the working tree
+
+    ## Recommended Workflow
+
+    1. Analyze the codebase by finding and reading relevant files
+    2. Implement the change the task describes
+    3. Verify your change works (run existing tests / build / a small reproduction script where helpful)
+    4. Review your changes with `git diff` to confirm they are complete and minimal
+
+    ## Environment Details
+
+    - You have a full Linux shell environment with no network access
+    - Always use non-interactive flags (-y, -f) for commands
+    - Avoid interactive tools like vi, nano, or any that require user input
+    - Each response MUST include at least one bash tool call
+
+    ## Submission
+
+    When you have finished implementing the task, submit with:
+
+    ```bash
+    echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git diff --stat
+    ```
+
+    Your changes are collected automatically from the working tree afterwards.
+    You CANNOT continue working on this task after submitting.
+    </instructions>
+  step_limit: 200
+  cost_limit: 3.
+
+environment:
+  cwd: "/app"
+  timeout: 600
+  interpreter: ["bash", "-c"]
+  env:
+    PAGER: cat
+    MANPAGER: cat
+    LESS: -R
+    PIP_PROGRESS_BAR: "off"
+    TQDM_DISABLE: "1"
+  run_args: ["--rm", "--network", "none"]
+  environment_class: docker
+
+model:
+  observation_template: |
+    {% if output.exception_info -%}
+    <exception>{{output.exception_info}}</exception>
+    {%- endif -%}
+    {%- if output.output is none -%}
+    {{- "" -}}
+    {%- elif output.output | length <= 10000 -%}
+    {{ output.output }}
+    {%- else -%}
+    {%- set elided_chars = output.output | length - 10000 -%}
+    <output_head>
+    {{ output.output[:5000] }}
+    </output_head>
+    <elided_chars>
+    {{ elided_chars }} characters elided
+    </elided_chars>
+    <output_tail>
+    {{ output.output[-5000:] }}
+    </output_tail>
+    {%- endif -%}
+  format_error_template: |
+    Tool call error:
+
+    <error>
+    {{error}}
+    </error>
+
+    Here is general guidance on how to submit correct toolcalls:
+
+    Every response needs to use the 'bash' tool at least once to execute commands.
+
+    Call the bash tool with the argument {"command": "your_command_here"}.
+
+    If you have completed your assignment, submit with:
+    echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT && git diff --stat
+  model_name: "anthropic/claude-sonnet-4-5-20250929"
+  model_kwargs:
+    drop_params: true
+    temperature: 0.0
+    parallel_tool_calls: true

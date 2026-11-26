@@ -1,0 +1,41 @@
+case_name: 42_deepswe_v11_external_vllm_dsv41
+engine_type: xllm
+external_service: true
+model_path: /export/home/models/DeepSeek-V4.1-Flash-1017-w8a8
+served_model_name: dsv41
+metrics: acc
+dataset_name: swebench
+dataset_path: ''
+dataset_format: json
+userid: 1048
+
+# DeepSWE v1.1 external-API: vLLM-Ascend DeepSeek-V4.1-Flash on 121 (port 8900).
+# xTask starts no service; AISBench SWE dispatches to the x86 runner only.
+benchmark:
+  benchmark_type: aisbench
+  acc:
+    case_type: accuracy
+    mode: all
+    dataset: deepswe_v11
+    filter_spec: '^bandit-structured-nosec-directives$'
+    split: test
+    step_limit: 100
+    batch_size: 1
+    reuse: false
+    timeout: 86400
+    generation_kwargs:
+      temperature: 0.0
+    baseline: null
+    threshold: 0.10
+    runner:
+      host: 11.87.48.243
+      docker_copy_fallback: true
+      runtime_container:
+        image: quay.io/jd_xllm/xllm-ai:xllm-dev-a2-x86-cann9-20260911  # Must exist on the x86 runner (present on 243).
+        python: /usr/local/python3.11.15/bin/python3
+        ais_bench_bin: /usr/local/python3.11.15/bin/ais_bench
+
+deployment:
+  benchmark:
+    endpoint: http://11.87.191.121:8900
+    health_path: /health

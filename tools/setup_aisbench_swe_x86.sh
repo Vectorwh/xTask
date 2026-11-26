@@ -78,7 +78,7 @@ if [ -z "$AISBENCH_DIR" ]; then
     echo "Error: AISBENCH_DIR is empty. xTask must sync AISBench source first." >&2
     exit 1
 fi
-if ! python_importable "from ais_bench.benchmark.tasks import SWEBenchInferTask, SWEBenchEvalTask"; then
+if ! python_importable "from ais_bench.benchmark.tasks import SWEBenchInferTask, SWEBenchEvalTask, DeepSWEInferTask, DeepSWEEvalTask"; then
     install_editable "$AISBENCH_DIR" "AISBench"
 else
     echo "AISBench SWE tasks already importable; skip pip"
