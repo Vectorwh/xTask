@@ -1,4 +1,5 @@
 import os
+import subprocess as sp_module
 import tempfile
 import unittest
 from pathlib import Path
@@ -105,6 +106,86 @@ class WorkspaceSyncTests(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 sync_workspace_to_hosts(["10.0.0.9"])
+
+    def test_pack_tar_retries_once_then_succeeds(self):
+        import subprocess as sp
+        from xtask.utils.workspace_sync import _pack_tar
+
+        calls = []
+        real_run = sp.run
+
+        def flaky_run(cmd, **kwargs):
+            calls.append(cmd)
+            if len(calls) == 1:
+                raise sp.CalledProcessError(
+                    1, cmd, output="",
+                    stderr="tar: pkg/xllm: file changed as we read it\n",
+                )
+            return sp.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+        with mock.patch("xtask.utils.workspace_sync.time.sleep") as slept, \
+                mock.patch("xtask.utils.workspace_sync.subprocess.run",
+                           side_effect=flaky_run):
+            _pack_tar(["tar", "czf", "x.tgz", "dir"], context="unit")
+        self.assertEqual(len(calls), 2)
+        slept.assert_called_once()
+
+    def test_pack_tar_raises_after_second_failure(self):
+        import subprocess as sp
+        from xtask.utils.workspace_sync import _pack_tar
+
+        def always_fail(cmd, **kwargs):
+            raise sp.CalledProcessError(
+                2, cmd, output="", stderr="tar: x: Cannot open: Permission denied\n"
+            )
+
+        with mock.patch("xtask.utils.workspace_sync.time.sleep"), \
+                mock.patch("xtask.utils.workspace_sync.subprocess.run",
+                           side_effect=always_fail):
+            with self.assertRaises(sp.CalledProcessError):
+                _pack_tar(["tar", "czf", "x.tgz", "dir"], context="unit")
+
+    def test_pack_tar_success_logs_stderr_warnings(self):
+        import subprocess as sp
+        from xtask.utils.workspace_sync import _pack_tar
+
+        proc = sp.CompletedProcess(
+            ["tar"], returncode=0, stdout="",
+            stderr="tar: a/etcd-data: Cannot open: Permission denied\n",
+        )
+        with mock.patch("xtask.utils.workspace_sync.subprocess.run",
+                        return_value=proc):
+            # 非致命 stderr 警告不应让打包判为失败
+            _pack_tar(["tar", "czf", "x.tgz", "dir"], context="unit")
+
+    def test_sync_fails_when_both_pack_attempts_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "main.py").write_text("print('ok')\n", encoding="utf-8")
+            (root / "xtask").mkdir()
+
+            class FakeExecutor:
+                host = "10.0.0.2"
+
+                def run(self, command, timeout=300):
+                    from xtask.utils.container_manager import CommandResult
+                    return CommandResult(True, 0, "SYNC_OK\n", "", 0.01)
+
+                def upload(self, local_path, remote_path):
+                    return True
+
+            with mock.patch(
+                "xtask.utils.workspace_sync.subprocess.run",
+                side_effect=sp_module.CalledProcessError(
+                    2, "tar", output="", stderr="tar: file changed\n"
+                ),
+            ), mock.patch("xtask.utils.workspace_sync.time.sleep"):
+                ok = sync_workspace_to_executor(
+                    FakeExecutor(),
+                    workspace_root=str(root),
+                    remote_root=str(root),
+                )
+            self.assertFalse(ok)
 
 
 if __name__ == "__main__":

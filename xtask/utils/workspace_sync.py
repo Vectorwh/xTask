@@ -10,6 +10,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
@@ -40,6 +41,54 @@ _TAR_EXCLUDES = (
     "--exclude=outputs",
     "--exclude=benchmark",
 )
+
+_PACK_RETRY_DELAY_SECONDS = 30
+
+
+def _pack_tar(cmd: Sequence[str], context: str) -> None:
+    """Run one tar-pack command, retrying once on failure.
+
+    A 6-minute pack over a shared tree can race a concurrent writer
+    ("file changed as we read it"); the writer is usually transient, so a
+    single retry after a short settle delay recovers it. tar's stderr is
+    logged in full — the "file changed"/"Permission denied" lines are the
+    only evidence of who/what raced the pack.
+    """
+    for attempt in (1, 2):
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, check=True
+            )
+        except subprocess.CalledProcessError as exc:
+            stderr = (exc.stderr or "").strip()
+            logging.error(
+                "Failed to pack tarball (attempt %d/2) for %s: %s",
+                attempt,
+                context,
+                exc,
+            )
+            if stderr:
+                for line in stderr.splitlines()[:20]:
+                    logging.error("  tar: %s", line)
+            if attempt == 1:
+                logging.warning(
+                    "Retrying pack for %s after %ds settle delay",
+                    context,
+                    _PACK_RETRY_DELAY_SECONDS,
+                )
+                time.sleep(_PACK_RETRY_DELAY_SECONDS)
+                continue
+            raise
+        else:
+            if attempt == 2:
+                logging.warning("Retry pack succeeded for %s", context)
+            stderr = (proc.stderr or "").strip()
+            if stderr:
+                # Non-fatal warnings (e.g. permission-denied files that tar
+                # skipped) still matter for diagnosis; keep them visible.
+                for line in stderr.splitlines()[:20]:
+                    logging.warning("tar stderr: %s", line)
+            return
 
 
 def resolve_workspace_root(start: Optional[str] = None) -> Path:
@@ -97,7 +146,7 @@ def sync_workspace_to_executor(
             root,
             len(include),
         )
-        subprocess.check_call(cmd)
+        _pack_tar(cmd, context=str(root))
 
         # Stage the tarball next to the extraction target: both live on the
         # same large partition, so /tmp (a small shared rootfs) can no longer
@@ -189,7 +238,7 @@ def _sync_extra_path(executor: HostExecutor, abs_path: str, timeout: int = 900) 
             "tar", "czf", tar_path, *_EXTRA_TAR_EXCLUDES,
             "-C", parent, local.name,
         ]
-        subprocess.check_call(cmd)
+        _pack_tar(cmd, context=str(local))
         # Same-partition staging as the workspace tarball: the extra path's
         # parent sits on the big data partition, unlike /tmp.
         remote_tar = f"{parent}/.xtask_extra_sync_{os.getpid()}.tar.gz"
