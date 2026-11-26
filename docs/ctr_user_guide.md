@@ -429,13 +429,15 @@ deployment:
       role: featureserver
     - host: 10.0.0.4
       role: remoteps
-# 跨机 PS 需要注入真实测试集群凭据
+# predictor+remoteps 协同：模板默认预发 jimdb（space 28531），无需覆盖凭据；
+# business_domain 需与 jimdb 版本 key 前缀一致，predictor/remoteps 必须相同
 serving_extensiable_param:
   enable_vvm: true
-  business_domain: pred-fundscale-unified@pro@1786198555
-  jimdb_space_id: 15181
-  jimdb_token: <your-test-token>
-  jimdb_cfs_url: cfs.jim.jd.local
+  business_domain: simple
+  dict_conf:
+    ps_jsf_prefix: pred-gp-g36281m115486-ht  # remoteps platform 别名同源
+9n_remoteps_extensiable_param:
+  business_domain: simple
 ```
 
 **注意**：CTR 多机不走 xLLM 的 ranktable/HCCL 路径（`engine_type: ctr` 时

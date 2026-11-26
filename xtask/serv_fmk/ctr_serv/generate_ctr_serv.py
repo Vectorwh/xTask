@@ -1163,6 +1163,21 @@ def _build_service_script_params(
         # MODEL_PATH: 模型数据目录，version_manager.conf 的 path/cfsPath
         # 指向此目录（模板内自动探测 tf_models 子目录结构）
         params["MODEL_PATH"] = config.get("model_path", "")
+        # PS_JSF_PREFIX: remoteps 向 JSF 注册中心注册的别名前缀，
+        # 必须与 predictor dict.conf 中 ps_jsf_prefix 一致
+        # （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
+        # 从 serving_extensiable_param 解析（predictor/remoteps 共享配置）：
+        #   1. serving_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
+        #   2. serving_extensiable_param.ps_jsf_prefix（扁平形式）
+        #   3. 默认 xtask-ctr-test（防呆，不与生产别名冲突）
+        serving_ext = config.get("serving_extensiable_param", {}) or {}
+        dict_conf_ext = serving_ext.get("dict_conf", {}) or {}
+        ps_jsf_prefix = (
+            dict_conf_ext.get("ps_jsf_prefix", "")
+            or serving_ext.get("ps_jsf_prefix", "")
+            or "xtask-ctr-test"
+        )
+        params["PS_JSF_PREFIX"] = ps_jsf_prefix
 
     return params
 

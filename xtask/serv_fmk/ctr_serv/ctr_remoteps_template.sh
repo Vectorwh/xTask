@@ -5,7 +5,8 @@
 # gflags 配置对齐生产 ps-fundscale-unified 典型配置。
 # 分片参数：-ps_id={SHARD_INDEX}、-ps_count={SHARD_COUNT}，
 # 由分片展开机制自动替换（shard_count>1 时每分片独立容器）。
-# 测试场景 platform 默认加 -test 后缀，避免注册到生产别名；
+# platform 别名格式 {PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，
+# 与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致；
 # 可通过 9n_remoteps_extensiable_param 覆盖任意 gflags 参数。
 #
 # 就绪检测：HTTP GET /brpc_metrics 返回 200（brpc 内置端点）
@@ -55,8 +56,10 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -jsf_support=true
 
 -jsf_iface=com.jd.NineNService.Predictor
-# 测试场景别名加 -test 后缀，避免注册到生产别名
--platform=pred-gp-g36281m115486-ht-test
+# JSF 别名：{PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，与 predictor
+# dict_conf 中 ps_jsf_prefix 拼接的发现别名保持一致（如 pred-gp-g36281m115486-ht-shard0-1）；
+# PS_JSF_PREFIX 由 generate_ctr_serv.py 从 serving_extensiable_param 解析注入
+-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}
 
 -compass_log_ratio=1000
 -compass_writer=true
@@ -73,10 +76,10 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -append_file_name=false
 # jimdb 配置（强依赖）：remoteps 是 jimdb 存储后端的参数服务器，启动时必须连接
 # jimdb 添加 storage space，连接失败会导致 "Init Version Manager Singleton fail!" 进程退出。
-# 复用生产 jimdb space（space_id=15181），测试数据通过 business_domain=@test@0 与生产
-# @pro@1786198555 隔离（jimdb key 按 business_domain:model_name 拼接），不会污染生产数据。
--jimdb_space_id=15181
--jimdb_token=2855592146199021307
+# 默认使用预发 jimdb space（space_id=28531），与生产 space（15181）物理隔离；
+# 需连生产 space 时通过 9n_remoteps_extensiable_param 覆盖。
+-jimdb_space_id=28531
+-jimdb_token=3451446873081173308
 -jimdb_cfs_url=cfs.jim.jd.local
 -parallel_control=16
 -signal_api_user=9n_model
@@ -97,13 +100,15 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 --ps_sub_threads_num=3
 GFLAGS_EOF
 
-# 2.1 jsf-consumer.xml（对齐 predictor/proxy/featureserver 模板）
+# 2.1 jsf-consumer.xml（remoteps 作为 PS provider 需注册 JSF 注册中心，
+# predictor 通过 ps_jsf_prefix 拼接 alias 从注册中心发现 remoteps）
 cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
-<configuration>
+<configuration xmlns:jsf="http://jsf.jd.com/schema/jsf">
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
-    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
+    <!-- 注册到 JSF 注册中心：alias 为 {PS_JSF_PREFIX}-shard{i}-{n} 格式（-test 无关），
+         不会与生产别名冲突；predictor 通过同一注册中心发现本服务 -->
+    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./"/>
 </configuration>
 JSF_EOF
 

@@ -128,13 +128,13 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 必须是整图common优化的才能配置fasle
 --extend_common_feature_support=true
 
-# jimdb 配置（对齐生产 pred-fundscale-unified，复用生产 space）：
+# jimdb 配置（默认预发 space，与生产物理隔离）：
 # enable_vvm=false 时 predictor 不使用 jimdb（模型从本地路径加载），
 # 但 SDK 后台拓扑同步线程仍会连接 cfs.jim.jd.local，属正常行为。
-# 启用 remoteps(enable_vvm=true) 时，测试数据通过 business_domain=@test@0
-# 与生产 @pro@1786198555 隔离（jimdb key 按 business_domain:model_name 拼接）。
---jimdb_space_id=15181
---jimdb_token=2855592146199021307
+# 启用 remoteps(enable_vvm=true) 时，predictor 从 jimdb 读取模型版本指针，
+# 需连生产 space 时通过 serving_extensiable_param 覆盖。
+--jimdb_space_id=28531
+--jimdb_token=3451446873081173308
 --jimdb_cfs_url=cfs.jim.jd.local
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
@@ -203,15 +203,17 @@ cat > ./conf/processor.conf << 'PROC_EOF'
 PROC_EOF
 
 # 2.4 jsf-consumer.xml
+# predictor 作为 PS consumer 需从 JSF 注册中心发现 remoteps
+# （alias 格式 {ps_jsf_prefix}-shard{i}-{n}，由 dict.conf ps_jsf_prefix 拼接）
 cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
-<configuration>
+<configuration xmlns:jsf="http://jsf.jd.com/schema/jsf">
     <!-- level: 0-5对应trace,debug,info,warning,fatal -->
     <!-- type: console or file  file: 路径+日志文件前缀-->
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <!-- timeout: 方法超时 bak: 本地备份路径 -->
-    <!-- allinone 本地部署不注册 JSF 注册中心，避免测试服务污染生产环境 -->
-    <!-- 需要跨机服务发现时，通过 extensiable_param 注入测试注册中心地址 -->
+    <!-- 注册到 JSF 注册中心：predictor 别名带 -test 后缀不与生产冲突，
+         同时作为 consumer 从注册中心发现 remoteps 服务 -->
+    <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./"/>
 </configuration>
 JSF_EOF
 

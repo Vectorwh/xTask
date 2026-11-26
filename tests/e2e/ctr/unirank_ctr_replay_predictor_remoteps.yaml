@@ -1,0 +1,56 @@
+# tests/e2e/ctr/unirank_ctr_replay_predictor_remoteps.yaml
+# 命名格式：{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml（见 docs/ctr_user_guide.md 3.0 节）
+# predictor + remoteps 协同部署：predictor 通过 jimdb 版本管理（enable_vvm=true）
+# 发现 remoteps 参数服务，remoteps 向 JSF 注册中心注册 {ps_jsf_prefix}-shard{i}-{n} 别名。
+#
+# 前置条件（jimdb 版本写入，独立于 xTask）：
+#   需预先向预发 jimdb（space_id=28531）写入模型版本指针，
+#   key 格式 {business_domain}:{model_id} = simple:unirank-v2-8layer-combo-v6-online，
+#   value 为 lightps::ModelVersionInCfgCenter protobuf 二进制序列化。
+#
+# 使用 Sharingan 流量回放（replay）评测模型精度：moduleinfo + traffic_signs
+# 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
+case_name: unirank_ctr_replay_predictor_remoteps
+engine_type: ctr                    # 必须为 ctr
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，predictor dict.conf / remoteps version_manager.conf 均直接写入，LocalVersionManager 自行扫描其下数字版本号子目录加载
+served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识（jimdb key 的 model_id 部分）
+port: 8010                          # gRPC 服务端口（对齐生产 8010，覆盖 predictor 端口）
+hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
+device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
+metrics: [replay]                   # 流量回放：Sharingan 平台回放真实流量，DiffRate/Pass 判定
+serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
+serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
+enabled_services: [9n_predictor, 9n_remoteps]  # 白名单：predictor + remoteps 协同，跳过 proxy/featureserver
+enable_remoteps: true              # optional 服务须显式开启（白名单不含 optional 免检，仍受 enable_key 控制）
+9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 8010 递增（8010/8011），别名 pred-gp-g36281m115486-ht-shard0-2 / -shard1-2
+deployment:                         # 多机部署：predictor 与 remoteps 分机
+  instances:
+    - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
+      role: predictor
+      device_ids: [0]               # 可见 NPU 设备
+    - host: 11.127.53.4             # NPU 机器：9n_remoteps 2 副本（分片展开，同机不同容器/端口）
+      role: remoteps
+      device_ids: [0]               # 可见 NPU 设备（多机部署按 hardware_type 选 npu 镜像）
+benchmark:
+  benchmark_type: ctr_bench         # 必须为 ctr_bench
+  replay:                           # 流量回放：Sharingan 平台回放真实流量
+    project: pred-fundscale-unified  # Sharingan moduleinfo project
+    aalias: pred-fundscale-unirank-ht-6               # A 环境 JSF 别名（基线/生产）
+    balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境 JSF 别名（待测，-test 后缀）
+    traffic_signs:                   # 已录制的流量标志
+      - unirank-v2-8layer-combo-v6-online
+    size: 100                        # 每个 traffic_sign 的回放请求数
+    # diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值
+serving_extensiable_param:          # predictor 扩展参数，按目标配置文件分组（gflags/dict_conf）
+  gflags:                           # gflags 覆盖（写入 9n_predictor.gflags）
+    enable_vvm: true                # 启用版本管理器：predictor 从 jimdb 读取模型版本指针，通过 JSF 发现 remoteps
+    business_domain: simple         # 业务域：与 jimdb 版本 key 前缀一致（simple:unirank-v2-8layer-combo-v6-online），predictor 与 remoteps 必须相同
+  dict_conf:                        # dict.conf 模型注册扩展字段（渲染到 JSON，不写入 gflags）
+    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps，remoteps platform 别名同源（predictor/remoteps 共享此配置）
+9n_remoteps_extensiable_param:      # remoteps 扩展参数（与 serving_extensiable_param 隔离）
+  business_domain: simple           # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name）
+# jimdb 凭据说明：predictor/remoteps 模板默认预发 space（28531/3451446873081173308），
+# 与生产 space（15181）物理隔离；需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token。
+# JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），
+# 别名带 -test/shard 后缀不与生产冲突，无需额外覆盖。
+# 端口分配：predictor 8010（11.87.191.121）/ remoteps 8010+8011（11.127.53.4），多机端口可重叠不冲突。

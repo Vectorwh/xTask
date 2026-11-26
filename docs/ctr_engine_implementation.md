@@ -161,7 +161,7 @@ tests/e2e/ctr/                              # 端到端 YAML 用例（命名规�
    - env：`--server_cluster=ht`、`--server_env=test`
    - server：`--port={PORT}`、线程池/并发/超时
    - DUCC/UCC 配置管理：`--enable_ucc=true` + ducc_application/namespace/config
-   - JSF：`--jsf_alias=proxy-fundscale-unirank-ht-test`（测试场景加 `-test` 后缀）
+   - JSF：`--jsf_alias=proxy-fundscale-unirank-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
    - 限流/超时/重试：`--permits_percentage`、`--total_timeout_ms`、`--max_retry`
    - 日志：`--log_dir=./logs`（容器内相对路径，非生产 `/export/Logs`）
    - brpc bvar 监控：`--bvar_monitor_window_size` 等
@@ -187,7 +187,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
    - 服务配置：`--fs_config_path=./conf/fs_config.json`、`--onefg_dynamic_lib_path=./lib/libfg.so`
    - JSF：`--jsf_appid=1724387`、`--jsf_appname=jdos_fs-fundscale-unified`；
      user/item service 别名指向生产 golden_process（只读消费方）
-   - `--platform=fs-fundscale-unirank-combo-ht-test`（测试场景加 `-test` 后缀）
+   - `--platform=fs-fundscale-unirank-combo-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
    - DUCC/UCC：`--enable_ucc=true` + ducc_application/namespace/config
    - 特征配置：`--enable_fs_hot_update=true`（本地 fs_config 优先于 DUCC）、
      `--onefs_conf_ucc_key=onefs_config`
@@ -216,16 +216,18 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
      - `shard_count=1` 时：`ps_id=0, ps_count=1`（单分片即完整 PS）
      - `shard_count=N` 时：每分片 `ps_id=idx, ps_count=N`
    - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=xtask-ctr-test-remoteps`
-   - `-platform=pred-gp-g36281m115486-ht-test`（测试场景加 `-test` 后缀）
+   - `-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
    - compass 监控：`-compass_writer=true`、`-compass_file_suffix=ps_compass`
    - version manager：`-version_manager_conf_path=./conf/version_manager.conf`
-   - jimdb：`-jimdb_space_id=0`、`-jimdb_token=placeholder`、`-jimdb_cfs_url=127.0.0.1`
-     （占位值；启用 remoteps 时需通过 `9n_remoteps_extensiable_param` 注入真实测试集群凭据）
+   - jimdb：`-jimdb_space_id=28531`、`-jimdb_token=3451446873081173308`、`-jimdb_cfs_url=cfs.jim.jd.local`
+     （默认预发 space，与生产 15181 物理隔离；需连生产时通过 `9n_remoteps_extensiable_param` 覆盖）
    - `--business_domain=pred-fundscale-unified@test@0`（测试占位值，redis key 前缀；
      需与 predictor 的 business_domain 保持一致）
    - `--ps_multi_model=true`、`--ps_unique_key=true`、`--ps_timeout_ms=20`
-4. **生成 conf/jsf-consumer.xml**：JSF 日志和注册中心配置（对齐其他模板）
-5. **生成 conf/version_manager.conf 占位**：空 JSON `{}`，内容由 DUCC 或镜像预置
+4. **生成 conf/jsf-consumer.xml**：JSF 日志 + `<jsf:registry index="i.jsf.jd.com"/>`
+   注册中心配置（remoteps 作为 PS provider 注册，predictor 作为 consumer 发现）
+5. **生成 conf/version_manager.conf**：JSON 数组格式，含 id/updateInterval/path/cfsPath/dataClassName
+   （camelCase，protobuf JSON 映射；path/cfsPath 直接写入 model_path，LocalVersionManager 自行扫描）
 6. **扩展参数注入**：`9n_remoteps_extensiable_param` 通过 sed 原地更新或追加
 7. **后台启动**：`nohup` 启动二进制（`--flagfile` 指向生成的 gflags），PID 写入
    `./logs/9n_remoteps.pid`，sleep 2 后检查进程是否立即退出；已在 RUNTIME_DIR 中，
@@ -432,7 +434,7 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
 （`pred-fundscale-unirank-ht-8layer-v6-2-test`）会通过 sed 覆盖 proxy 的 `--jsf_alias`
 （`proxy-fundscale-unirank-ht-test`）、featureserver 的 `--platform`
 （`fs-fundscale-unirank-combo-ht-test`）或 remoteps 的 `-platform`
-（`pred-gp-g36281m115486-ht-test`），导致服务注册错误。
+（`{PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`），导致服务注册错误。
 
 **方案**：
 1. 为每个模板服务创建独立模板：`ctr_proxy_template.sh`（proxy-fundscale-unified 典型配置）、

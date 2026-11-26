@@ -791,9 +791,9 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--permits_percentage=0.4", content)
             self.assertIn("--default_qps_benchmark=1000", content)
             self.assertIn("--undef_qps_benchmark=1000", content)
-            # JimDB 复用生产 space（共享基础设施，数据通过 business_domain 隔离）
-            self.assertIn("--jimdb_space_id=15181", content)
-            self.assertIn("--jimdb_token=2855592146199021307", content)
+            # JimDB 默认预发 space（与生产 space 15181 物理隔离）
+            self.assertIn("--jimdb_space_id=28531", content)
+            self.assertIn("--jimdb_token=3451446873081173308", content)
             self.assertIn("--jimdb_cfs_url=cfs.jim.jd.local", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
@@ -2088,6 +2088,116 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             self.assertNotIn("{MODEL_ID}", content)
             self.assertNotIn("{MODEL_PATH}", content)
 
+    def test_remoteps_template_ps_jsf_prefix_substituted(self):
+        """remoteps 模板 platform 别名从 ps_jsf_prefix 解析注入。
+
+        predictor+remoteps 协同模式：remoteps 向 JSF 注册中心注册
+        {ps_jsf_prefix}-shard{i}-{n} 别名，predictor 按同格式发现。
+        PS_JSF_PREFIX 从 serving_extensiable_param 解析（两服务共享配置）。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 2}]
+        )
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "serving_extensiable_param": {
+                "dict_conf": {
+                    "ps_jsf_prefix": "pred-gp-g36281m115486-ht",
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            for idx in range(2):
+                script_path = os.path.join(
+                    tmp, f"start_ctr_9n_remoteps-{idx}.sh"
+                )
+                self.assertTrue(os.path.exists(script_path))
+                with open(script_path) as f:
+                    content = f.read()
+                # platform 别名 = {ps_jsf_prefix}-shard{idx}-{count}
+                self.assertIn(
+                    f"-platform=pred-gp-g36281m115486-ht-shard{idx}-2",
+                    content,
+                )
+                self.assertNotIn("{PS_JSF_PREFIX}", content)
+
+    def test_remoteps_template_ps_jsf_prefix_default_fallback(self):
+        """未配置 ps_jsf_prefix 时 remoteps platform 用防呆默认值。
+
+        默认前缀 xtask-ctr-test 不与生产别名冲突；
+        扁平键 serving_extensiable_param.ps_jsf_prefix 作为回退源。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 1}]
+        )
+        # 场景 1：无 serving_extensiable_param → 防呆默认值
+        task_config = {"hardware_type": "gpu", "port": 9010}
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(script_path) as f:
+                content = f.read()
+            self.assertIn(
+                "-platform=xtask-ctr-test-shard0-1", content
+            )
+            self.assertNotIn("{PS_JSF_PREFIX}", content)
+
+        # 场景 2：扁平键 ps_jsf_prefix → 回退解析
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "serving_extensiable_param": {
+                "ps_jsf_prefix": "flat-prefix-ht",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(script_path) as f:
+                content = f.read()
+            self.assertIn(
+                "-platform=flat-prefix-ht-shard0-1", content
+            )
+
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。
 
@@ -2168,8 +2278,15 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(script_path), script_name)
                 with open(script_path) as f:
                     content = f.read()
-                # CRITICAL-2: 不注册生产 JSF 注册中心
-                self.assertNotIn("i.jsf.jd.com", content, script_name)
+                # CRITICAL-2: JSF 注册中心配置按服务区分
+                # predictor/remoteps：需注册 JSF 注册中心（remoteps 作为 PS
+                #   provider 注册，predictor 作为 consumer 发现 remoteps），
+                #   别名带 -test/shard 后缀不与生产冲突
+                # proxy/featureserver：allinone 本地部署不注册
+                if "predictor" in script_name or "remoteps" in script_name:
+                    self.assertIn("i.jsf.jd.com", content, script_name)
+                else:
+                    self.assertNotIn("i.jsf.jd.com", content, script_name)
                 # CRITICAL-3: 不使用生产 JSF appid
                 for prod_appid in ("1724386", "1725449", "1724387",
                                    "1725015"):
@@ -2177,8 +2294,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                         f"jsf_appid={prod_appid}", content, script_name
                     )
                 # CRITICAL-4: 不使用生产 business_domain（数据隔离红线）
-                # JimDB space/token/cfs_url 复用生产（共享基础设施，等同数据库
-                # 连接串），测试数据通过 business_domain=@test@0 与生产 @pro@ 隔离；
+                # JimDB 默认预发 space（28531），与生产 space（15181）物理隔离；
                 # 断言精确匹配配置值，注释中的 @pro@ 说明不算违规
                 self.assertNotIn(
                     "business_domain=pred-fundscale-unified@pro@",
@@ -3522,6 +3638,61 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         for svc in services:
             self.assertEqual(svc["image_name"], "pred-npu-img")
             self.assertEqual(svc["hw_type"], "npu")
+
+    # ---- remoteps 分片展开 + 多机部署（对齐 e2e predictor_remoteps yaml）----
+
+    def test_remoteps_shards_on_dedicated_host(self):
+        """remoteps 分片展开 + 多机部署：2 副本部署在独立主机。
+
+        场景对齐 e2e yaml unirank_ctr_replay_predictor_remoteps：
+        predictor 与 remoteps 分机，remoteps 通过 9n_remoteps_shard_count
+        展开为 2 个分片容器（端口递增），全部映射到 role: remoteps 主机。
+        """
+        config = {
+            "hardware_type": "npu",
+            "port": 8010,  # 覆盖 predictor 端口
+            "enabled_services": ["9n_predictor", "9n_remoteps"],
+            "enable_remoteps": True,
+            "9n_remoteps_shard_count": 2,
+            "deployment": {"instances": [
+                {"host": "10.0.0.1", "role": "predictor", "device_ids": [0]},
+                {"host": "10.0.0.2", "role": "remoteps", "device_ids": [0]},
+            ]},
+        }
+        defaults = {
+            "npu_image_name": "pred-npu-img",
+            "cpu_image_name": "pred-cpu-img",
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9010, "optional": False},
+                {"name": "9n_remoteps", "port": 8010, "optional": True,
+                 "enable_key": "enable_remoteps", "shard_count": 1,
+                 "startup_command": "rps --idx={shard_index} --n={shard_count}"},
+            ],
+        }
+        services = ctr.get_allinone_services(config, defaults=defaults)
+        by_name = {s["name"]: s for s in services}
+        # 1. 分片展开：predictor + 2 个 remoteps 分片
+        self.assertEqual(
+            sorted(by_name), ["9n_predictor", "9n_remoteps-0", "9n_remoteps-1"]
+        )
+        # 2. 端口：predictor 8010（10.0.0.1）/ remoteps 8010+8011（10.0.0.2）
+        #    多机部署按主机分组校验，不同主机端口可重叠
+        self.assertEqual(by_name["9n_predictor"]["port"], 8010)
+        self.assertEqual(by_name["9n_remoteps-0"]["port"], 8010)
+        self.assertEqual(by_name["9n_remoteps-1"]["port"], 8011)
+        # 3. 分片元数据
+        rps0 = by_name["9n_remoteps-0"]
+        rps1 = by_name["9n_remoteps-1"]
+        self.assertEqual(rps0["shard_index"], 0)
+        self.assertEqual(rps1["shard_index"], 1)
+        self.assertEqual(rps0["shard_count"], 2)
+        self.assertEqual(rps0["base_name"], "9n_remoteps")
+        # 4. host 解析：两个分片 base_name 均为 9n_remoteps，映射到同一主机
+        self.assertEqual(ctr.get_ctr_service_host(config, rps0), "10.0.0.2")
+        self.assertEqual(ctr.get_ctr_service_host(config, rps1), "10.0.0.2")
+        # 5. 镜像：remoteps instance 有 device_ids → 按 hardware_type 选 npu 镜像
+        self.assertEqual(rps0["image_name"], "pred-npu-img")
+        self.assertEqual(rps0["hw_type"], "npu")
 
 
 if __name__ == "__main__":
