@@ -249,7 +249,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
 
     def test_extensiable_param_inserted(self):
         config = self._task_config(
-            serving_extensiable_param={"thread_num": 8, "enable_bean": 1}
+            **{"9n_predictor_extensiable_param": {"thread_num": 8, "enable_bean": 1}}
         )
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -283,7 +283,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
         而非 echo 追加，避免生成重复行造成混淆。
         """
         config = self._task_config(
-            serving_extensiable_param={"num_threads": 8, "batch_size": 50}
+            **{"9n_predictor_extensiable_param": {"num_threads": 8, "batch_size": 50}}
         )
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -308,7 +308,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
     def test_extensiable_param_value_with_slash_uses_pipe_delimiter(self):
         """值含 / 时 sed 用 | 分隔符，避免路径值破坏 sed 命令。"""
         config = self._task_config(
-            serving_extensiable_param={"log_dir": "/export/Logs"}
+            **{"9n_predictor_extensiable_param": {"log_dir": "/export/Logs"}}
         )
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -592,7 +592,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
     def test_extensiable_param_dict_conf_group(self):
         """dict_conf 分组渲染到 dict.conf，不写入 gflags。
 
-        serving_extensiable_param 按配置文件分组，dict_conf 子字典的
+        9n_predictor_extensiable_param 按配置文件分组，dict_conf 子字典的
         字段渲染为 dict.conf JSON 扩展片段（DICT_CONF_EXTENSIBLE 占位符），
         不透传到 gflags 文件。
         """
@@ -604,9 +604,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             ):
                 ctr.generate_ctr_script(
                     self._task_config(
-                        serving_extensiable_param={
-                            "dict_conf": {
-                                "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+                        **{
+                            "9n_predictor_extensiable_param": {
+                                "dict_conf": {
+                                    "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+                                }
                             }
                         }
                     ),
@@ -642,7 +644,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
     def test_extensiable_param_dict_conf_empty(self):
         """无 dict_conf 分组时 dict.conf 保持基础三字段结构。
 
-        即使 serving_extensiable_param 存在 gflags 分组/扁平键，
+        即使 9n_predictor_extensiable_param 存在 gflags 分组/扁平键，
         dict.conf 也不含扩展字段。
         """
         with tempfile.TemporaryDirectory() as tmp:
@@ -653,7 +655,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             ):
                 ctr.generate_ctr_script(
                     self._task_config(
-                        serving_extensiable_param={"thread_num": 8}
+                        **{"9n_predictor_extensiable_param": {"thread_num": 8}}
                     ),
                     tmp,
                 )
@@ -681,12 +683,14 @@ class GenerateCtrScriptTests(unittest.TestCase):
             ):
                 ctr.generate_ctr_script(
                     self._task_config(
-                        serving_extensiable_param={
-                            "gflags": {"enable_bean": 1},
-                            "dict_conf": {
-                                "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
-                            },
-                            "thread_num": 8,
+                        **{
+                            "9n_predictor_extensiable_param": {
+                                "gflags": {"enable_bean": 1},
+                                "dict_conf": {
+                                    "ps_jsf_prefix": "pred-gp-g36281m115486-ht"
+                                },
+                                "thread_num": 8,
+                            }
                         }
                     ),
                     tmp,
@@ -716,11 +720,13 @@ class GenerateCtrScriptTests(unittest.TestCase):
             ):
                 ctr.generate_ctr_script(
                     self._task_config(
-                        serving_extensiable_param={
-                            "dict_conf": {
-                                "ps_jsf_prefix": "pred-gp-xxx-ht",
-                                "update_interval": 5,
-                                "enable_debug": True,
+                        **{
+                            "9n_predictor_extensiable_param": {
+                                "dict_conf": {
+                                    "ps_jsf_prefix": "pred-gp-xxx-ht",
+                                    "update_interval": 5,
+                                    "enable_debug": True,
+                                }
                             }
                         }
                     ),
@@ -797,7 +803,7 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--jimdb_cfs_url=cfs.jim.jd.local", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
-            # 可通过 serving_extensiable_param 覆盖为 true）
+            # 可通过 9n_predictor_extensiable_param 覆盖为 true）
             self.assertIn("--enable_vvm=false", content)
             self.assertIn("--enable_cuda_graph=true", content)
             self.assertIn("--batch_bucket=1", content)
@@ -1882,11 +1888,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertNotIn('cd "${REMOTEPS_HOME}"', content0)
 
     def test_proxy_extensiable_param_isolated_from_predictor(self):
-        """proxy 使用 9n_proxy_extensiable_param，不受 serving_extensiable_param 影响。"""
+        """proxy 使用 9n_proxy_extensiable_param，不受 9n_predictor_extensiable_param 影响。"""
         task_config = {
             "hardware_type": "gpu", "port": 9010,
             # predictor 专用参数
-            "serving_extensiable_param": {
+            "9n_predictor_extensiable_param": {
                 "platform": "pred-test-alias",
                 "jsf_alias": "pred-test-alias",
             },
@@ -1954,7 +1960,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         """featureserver 使用 9n_featureserver_extensiable_param，与其他服务隔离。"""
         task_config = {
             "hardware_type": "gpu", "port": 9010,
-            "serving_extensiable_param": {
+            "9n_predictor_extensiable_param": {
                 "platform": "pred-test-alias",
             },
             "9n_proxy_extensiable_param": {
@@ -1994,10 +2000,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
     def test_remoteps_extensiable_param_grouped_gflags(self):
         """9n_remoteps_extensiable_param 分组形式：gflags 组写入 gflags 文件。
 
-        与 serving_extensiable_param 走同一套 _split_extensiable_param，
+        与 9n_predictor_extensiable_param 走同一套 _split_extensiable_param，
         支持 gflags/dict_conf 分组。remoteps 模板无 dict.conf，
         dict_conf 组不生效（不渲染任何内容）；gflags 组参数 sed 原地
-        更新到 9n_remoteps.gflags。同时验证与 serving_extensiable_param
+        更新到 9n_remoteps.gflags。同时验证与 9n_predictor_extensiable_param
         隔离（predictor 的参数不泄漏到 remoteps 脚本）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
@@ -2014,7 +2020,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             "served_model_name": "test-model-001",
             "model_path": "/data/test-model-001",
             # predictor 专用参数（分组形式，含 dict_conf）
-            "serving_extensiable_param": {
+            "9n_predictor_extensiable_param": {
                 "gflags": {"platform": "pred-test-alias"},
                 "dict_conf": {"ps_jsf_prefix": "pred-test-prefix"},
             },
@@ -2048,7 +2054,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         self.assertIn("--business_domain=simple", rps_content)
         # dict_conf 组不生效：内容不泄漏到 remoteps 脚本
         self.assertNotIn("should-not-appear", rps_content)
-        # 与 serving_extensiable_param 隔离：predictor 的 gflags 参数不泄漏
+        # 与 9n_predictor_extensiable_param 隔离：predictor 的 gflags 参数不泄漏
         self.assertNotIn("pred-test-alias", rps_content)
         # 注：PS_JSF_PREFIX 是 predictor/remoteps 共享配置，
         # remoteps platform 别名用它拼接（pred-test-prefix-shard0-1），
@@ -2158,7 +2164,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
 
         predictor+remoteps 协同模式：remoteps 向 JSF 注册中心注册
         {ps_jsf_prefix}-shard{i}-{n} 别名，predictor 按同格式发现。
-        PS_JSF_PREFIX 从 serving_extensiable_param 解析（两服务共享配置）。
+        PS_JSF_PREFIX 从 9n_predictor_extensiable_param 解析（两服务共享配置）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2171,7 +2177,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
         task_config = {
             "hardware_type": "gpu", "port": 9010,
-            "serving_extensiable_param": {
+            "9n_predictor_extensiable_param": {
                 "dict_conf": {
                     "ps_jsf_prefix": "pred-gp-g36281m115486-ht",
                 },
@@ -2206,7 +2212,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         """未配置 ps_jsf_prefix 时 remoteps platform 用防呆默认值。
 
         默认前缀 xtask-ctr-test 不与生产别名冲突；
-        扁平键 serving_extensiable_param.ps_jsf_prefix 作为回退源。
+        扁平键 9n_predictor_extensiable_param.ps_jsf_prefix 作为回退源。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2217,7 +2223,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 "image_name": "rps-img", "gpus": "", "shm_size": "4g",
                 "optional": False, "shard_count": 1}]
         )
-        # 场景 1：无 serving_extensiable_param → 防呆默认值
+        # 场景 1：无 9n_predictor_extensiable_param → 防呆默认值
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -2241,7 +2247,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # 场景 2：扁平键 ps_jsf_prefix → 回退解析
         task_config = {
             "hardware_type": "gpu", "port": 9010,
-            "serving_extensiable_param": {
+            "9n_predictor_extensiable_param": {
                 "ps_jsf_prefix": "flat-prefix-ht",
             },
         }

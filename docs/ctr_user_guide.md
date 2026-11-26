@@ -91,7 +91,7 @@ benchmark:
     batch_size: 1
     concurrency: 1
 # JSF 别名模板已加 -test 后缀，无需额外覆盖；
-# 如需自定义别名或覆盖其他 gflags，使用 serving_extensiable_param
+# 如需自定义别名或覆盖其他 gflags，使用 9n_predictor_extensiable_param
 ```
 
 运行：
@@ -137,7 +137,7 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | `metrics` | 是 | `[acc]`、`[perf]`、`[replay]` 或组合（如 `[acc, perf]`、`[acc, perf, replay]`）；acc 先跑，失败即终止；replay 最后跑 |
 | `serving_wait_time` | 否 | 后台启动后初始等待秒数，默认 10 |
 | `serving_ready_timeout` | 否 | 就绪探测超时秒数，默认 601（对齐 ctr-regression-test max_launching_time） |
-| `serving_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
+| `9n_predictor_extensiable_param` | 否 | 覆盖 gflags 参数，见 3.3 |
 | `ctr_home` | 否 | 容器内 9n-predictor 发布包路径，默认空（自动解析为 `{outputs}/9n_predictor`） |
 | `predictor_bins_path` | 否 | predictor 二进制相对 ctr_home 的子路径，默认空（bin/ 直接在 ctr_home 下）。配置在 allinone_services 的 9n_predictor 条目内，task YAML 顶层同名 key 向后兼容 |
 | `enable_remoteps` | 否 | `true` 时部署 9n_remoteps 服务（可选，默认不部署） |
@@ -147,10 +147,10 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | `deployment` | 否 | 多机部署配置，`deployment.instances` 指定服务-主机映射（见 3.5） |
 | `proxy_home` | 否 | 容器内 proxy 二进制根路径，默认空（自动解析为 `{outputs}/9n_proxy`） |
 | `featureserver_home` | 否 | 容器内 featureserver 二进制根路径，默认空（自动解析为 `{outputs}/9n_featureserver`） |
-| `9n_proxy_extensiable_param` | 否 | proxy gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
-| `9n_featureserver_extensiable_param` | 否 | featureserver gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
+| `9n_proxy_extensiable_param` | 否 | proxy gflags 覆盖（与 `9n_predictor_extensiable_param` 隔离，见 3.4） |
+| `9n_featureserver_extensiable_param` | 否 | featureserver gflags 覆盖（与 `9n_predictor_extensiable_param` 隔离，见 3.4） |
 | `remoteps_home` | 否 | 容器内 remoteps 二进制根路径，默认空（自动解析为 `{outputs}/9n_remoteps`） |
-| `9n_remoteps_extensiable_param` | 否 | remoteps gflags 覆盖（与 `serving_extensiable_param` 隔离，见 3.4） |
+| `9n_remoteps_extensiable_param` | 否 | remoteps gflags 覆盖（与 `9n_predictor_extensiable_param` 隔离，见 3.4） |
 
 ### 3.2 benchmark 字段
 
@@ -235,13 +235,13 @@ benchmark:
 replay 可与 acc/perf 组合（如 `metrics: [acc, perf, replay]`），acc/perf 先跑，
 replay 最后跑。
 
-### 3.3 serving_extensiable_param
+### 3.3 9n_predictor_extensiable_param
 
 key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 原地更新，不存在的追加到
 文件末尾。常见用途：
 
 ```yaml
-serving_extensiable_param:
+9n_predictor_extensiable_param:
   # 模板已内置 -test 后缀别名（pred-fundscale-unirank-ht-8layer-v6-2-test），
   # 如需自定义别名再覆盖：
   # platform: my-custom-alias-test
@@ -306,7 +306,7 @@ predictor 固定使用 `ctr_predictor_template.sh` 模板。
 
 | 服务 | 扩展参数字段 | 说明 |
 | --- | --- | --- |
-| 9n_predictor | `serving_extensiable_param` | 向后兼容，覆盖 predictor gflags |
+| 9n_predictor | `9n_predictor_extensiable_param` | 覆盖 predictor gflags |
 | 9n_proxy | `9n_proxy_extensiable_param` | 覆盖 proxy gflags（如 JSF 别名、超时） |
 | 9n_featureserver | `9n_featureserver_extensiable_param` | 覆盖 featureserver gflags（如 platform 别名、限流） |
 | 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms） |
@@ -354,7 +354,7 @@ allinone_services:
     port: 8010
     script_template: ctr_remoteps_template.sh
     shard_count: 4          # 部署 4 个分片容器，端口 8010~8013，ps_id=0~3, ps_count=4
-# proxy 专用 gflags 覆盖（与 predictor 的 serving_extensiable_param 隔离）
+# proxy 专用 gflags 覆盖（与 predictor 的 9n_predictor_extensiable_param 隔离）
 9n_proxy_extensiable_param:
   jsf_alias: proxy-fundscale-unirank-ht-test
   jsf_protocol_server_alias: proxy-fundscale-unirank-ht-test
@@ -431,7 +431,7 @@ deployment:
       role: remoteps
 # predictor+remoteps 协同：模板默认预发 jimdb（space 28531），无需覆盖凭据；
 # business_domain 需与 jimdb 版本 key 前缀一致，predictor/remoteps 必须相同
-serving_extensiable_param:
+9n_predictor_extensiable_param:
   enable_vvm: true
   business_domain: simple
   dict_conf:

@@ -30,13 +30,13 @@ benchmark:
       - unirank-v2-8layer-combo-v6-online
     size: 100                        # 每个 traffic_sign 的回放请求数
     # diff_threshold / timeout / poll_interval 未指定时取 ctr_config.json replay 块默认值
-serving_extensiable_param:          # 扩展参数，按目标配置文件分组（gflags/dict_conf），扁平键默认归 gflags
+9n_predictor_extensiable_param:          # 扩展参数，按目标配置文件分组（gflags/dict_conf），扁平键默认归 gflags
   dict_conf:                        # dict.conf 模型注册扩展字段（渲染到 JSON，不写入 gflags）
     ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，predictor_only 模式下连生产 PS 获取模型参数
 # 生产配置已内置在 ctr_predictor_template.sh heredoc 中，
 # JSF 别名模板已加 -test 后缀（pred-fundscale-unirank-ht-8layer-v6-2-test），
-# 无需额外覆盖。如需自定义别名，通过 serving_extensiable_param 覆盖：
-# serving_extensiable_param:
+# 无需额外覆盖。如需自定义别名，通过 9n_predictor_extensiable_param 覆盖：
+# 9n_predictor_extensiable_param:
 #   platform: my-custom-alias-test
 #   jsf_protocol_server_alias: my-custom-alias-test
 #   jsf_alias: my-custom-alias-test

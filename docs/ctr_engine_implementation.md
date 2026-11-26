@@ -140,10 +140,10 @@ tests/e2e/ctr/                              # 端到端 YAML 用例（命名规�
 1. **二进制检查**：验证 `{BIN_PATH}/bin/9n_predictor_server` 存在（BIN_PATH = ctr_home + predictor_bins_path，predictor_bins_path 默认空串时即 ctr_home）
 2. **清理旧运行时目录**：`./logs`、`./jsf`、`./ducc_data`、core 文件
 3. **生成 conf 配置**（heredoc 写入当前目录 `conf/`）：
-   - `9n_predictor_server.gflags`：对齐生产 pred-fundscale-unified 典型配置（JSF/DUCC/限流/CUDA Graph/ONNX 推理等），JSF 别名加 `-test` 后缀，单机场景 `--enable_vvm=false`（allinone 部署 remoteps 时可通过 `serving_extensiable_param` 覆盖为 `true`）
+   - `9n_predictor_server.gflags`：对齐生产 pred-fundscale-unified 典型配置（JSF/DUCC/限流/CUDA Graph/ONNX 推理等），JSF 别名加 `-test` 后缀，单机场景 `--enable_vvm=false`（allinone 部署 remoteps 时可通过 `9n_predictor_extensiable_param` 覆盖为 `true`）
    - `processor_set.conf` / `processor.conf`：GeneralInference + TFModelProcessor
    - `jsf-consumer.xml`：JSF 日志和注册中心配置
-4. **扩展参数注入**：`serving_extensiable_param` 通过 sed 原地更新或追加到 gflags 文件
+4. **扩展参数注入**：`9n_predictor_extensiable_param` 通过 sed 原地更新或追加到 gflags 文件
 5. **模型注册 dict.conf**：自动探测模型数据目录（4 级回退逻辑），写入 `{"id", "path", "update_interval": -1}` JSON 数组 + md5 校验文件
 6. **环境设置**：按 `hardware_type` 分支——GPU 导出 `LD_LIBRARY_PATH`（CUDA 12.8 + TensorRT 11.2.1.2）和 `CUDA_VISIBLE_DEVICES`；NPU source Ascend toolkit 并设置 `ASCEND_RT_VISIBLE_DEVICES`；CPU 无设备环境变量
 7. **后台启动**：`nohup` 启动二进制，PID 写入 `./logs/9n_predictor_server.pid`，sleep 2 后检查进程是否立即退出
@@ -161,7 +161,7 @@ tests/e2e/ctr/                              # 端到端 YAML 用例（命名规�
    - env：`--server_cluster=ht`、`--server_env=test`
    - server：`--port={PORT}`、线程池/并发/超时
    - DUCC/UCC 配置管理：`--enable_ucc=true` + ducc_application/namespace/config
-   - JSF：`--jsf_alias=proxy-fundscale-unirank-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
+   - JSF：`--jsf_alias=proxy-fundscale-unirank-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 9n_predictor_extensiable_param 解析）
    - 限流/超时/重试：`--permits_percentage`、`--total_timeout_ms`、`--max_retry`
    - 日志：`--log_dir=./logs`（容器内相对路径，非生产 `/export/Logs`）
    - brpc bvar 监控：`--bvar_monitor_window_size` 等
@@ -171,7 +171,7 @@ tests/e2e/ctr/                              # 端到端 YAML 用例（命名规�
 
 模板占位符：`{PORT}`、`{PROXY_HOME}`、`$CTR_EXTENSIABLE_GFLAGS`。
 
-**扩展参数隔离**：predictor 使用 `serving_extensiable_param`（向后兼容），proxy 使用
+**扩展参数隔离**：predictor 使用 `9n_predictor_extensiable_param`，proxy 使用
 `9n_proxy_extensiable_param`。两套参数独立注入各自 gflags 文件，避免 predictor 的
 JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
 `--jsf_alias`。
@@ -187,7 +187,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
    - 服务配置：`--fs_config_path=./conf/fs_config.json`、`--onefg_dynamic_lib_path=./lib/libfg.so`
    - JSF：`--jsf_appid=1724387`、`--jsf_appname=jdos_fs-fundscale-unified`；
      user/item service 别名指向生产 golden_process（只读消费方）
-   - `--platform=fs-fundscale-unirank-combo-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
+   - `--platform=fs-fundscale-unirank-combo-ht-test`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 9n_predictor_extensiable_param 解析）
    - DUCC/UCC：`--enable_ucc=true` + ducc_application/namespace/config
    - 特征配置：`--enable_fs_hot_update=true`（本地 fs_config 优先于 DUCC）、
      `--onefs_conf_ucc_key=onefs_config`
@@ -216,7 +216,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
      - `shard_count=1` 时：`ps_id=0, ps_count=1`（单分片即完整 PS）
      - `shard_count=N` 时：每分片 `ps_id=idx, ps_count=N`
    - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=xtask-ctr-test-remoteps`
-   - `-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 serving_extensiable_param 解析）
+   - `-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 9n_predictor_extensiable_param 解析）
    - compass 监控：`-compass_writer=true`、`-compass_file_suffix=ps_compass`
    - version manager：`-version_manager_conf_path=./conf/version_manager.conf`
    - jimdb：`-jimdb_space_id=28531`、`-jimdb_token=3451446873081173308`、`-jimdb_cfs_url=cfs.jim.jd.local`
@@ -393,7 +393,7 @@ service_home（扁平结构，bin/ 直接在其下）。幂等设计：二进制
 启动失败。但 allinone 部署 remoteps 后，同宿主机已有 PS，`enable_vvm=true` 是合法配置。
 
 **方案**：gflags heredoc 中默认 `--enable_vvm=false`（remoteps 可选、默认不部署时的
-安全值）；allinone 部署 remoteps 时通过 `serving_extensiable_param` 覆盖为 `true`。
+安全值）；allinone 部署 remoteps 时通过 `9n_predictor_extensiable_param` 覆盖为 `true`。
 dict.conf 模型注册项加 `"update_interval": -1` 禁用热更新。所有模板 JSF 别名默认加
 `-test` 后缀（如 `pred-fundscale-unirank-ht-8layer-v6-2-test`），避免注册到生产别名。
 
@@ -430,7 +430,7 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
 
 **问题**：9n_proxy、9n_feature_server、9n_remoteps 都是 C++ 二进制，需要 gflags 配置文件
 才能启动（与 predictor 同为 brpc/gflags 架构）。若用静态 `startup_command`，gflags 内容
-不可配置；若复用 predictor 的 `serving_extensiable_param`，predictor 的 JSF 别名
+不可配置；若复用 predictor 的 `9n_predictor_extensiable_param`，predictor 的 JSF 别名
 （`pred-fundscale-unirank-ht-8layer-v6-2-test`）会通过 sed 覆盖 proxy 的 `--jsf_alias`
 （`proxy-fundscale-unirank-ht-test`）、featureserver 的 `--platform`
 （`fs-fundscale-unirank-combo-ht-test`）或 remoteps 的 `-platform`
@@ -442,8 +442,8 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
    `ctr_remoteps_template.sh`（ps-fundscale-unified 典型配置），gflags heredoc 对齐
    生产配置，JSF 别名默认加 `-test` 后缀
 2. `generate_ctr_script` 泛化为接受 `template_name`/`params`/`extensiable_param`，
-   predictor 调用保持向后兼容（默认参数）
-3. 扩展参数按服务隔离：predictor 读 `serving_extensiable_param`，proxy 读
+   predictor 调用走默认参数（自动从 `9n_predictor_extensiable_param` 读取）
+3. 扩展参数按服务隔离：predictor 读 `9n_predictor_extensiable_param`，proxy 读
    `9n_proxy_extensiable_param`，featureserver 读 `9n_featureserver_extensiable_param`，
    remoteps 读 `9n_remoteps_extensiable_param`，互不干扰
 4. `_build_service_script_params` 按服务 base_name 分发占位符参数（proxy 额外含

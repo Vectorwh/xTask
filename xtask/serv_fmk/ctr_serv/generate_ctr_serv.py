@@ -965,7 +965,7 @@ def generate_ctr_lib_download_command(
     )
 
 
-# serving_extensiable_param 分组支持的目标配置文件名。
+# 9n_predictor_extensiable_param 分组支持的目标配置文件名。
 # YAML 中以这些名称为 key 的子字典会路由到对应配置文件，
 # 其余扁平键值对默认归入 gflags（向后兼容）。
 EXT_PARAM_TARGETS = ("gflags", "dict_conf")
@@ -976,11 +976,11 @@ def _split_extensiable_param(extensiable_param):
 
     支持两种 YAML 配置形式：
     1. 扁平键值对（向后兼容）：全部归入 gflags 组
-       serving_extensiable_param:
+       9n_predictor_extensiable_param:
          thread_num: 8
     2. 按配置文件分组：以 EXT_PARAM_TARGETS 中的名称为 key 的
        子字典归入对应组，可与扁平键混用
-       serving_extensiable_param:
+       9n_predictor_extensiable_param:
          gflags:
            thread_num: 8
          dict_conf:
@@ -1166,11 +1166,11 @@ def _build_service_script_params(
         # PS_JSF_PREFIX: remoteps 向 JSF 注册中心注册的别名前缀，
         # 必须与 predictor dict.conf 中 ps_jsf_prefix 一致
         # （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
-        # 从 serving_extensiable_param 解析（predictor/remoteps 共享配置）：
-        #   1. serving_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
-        #   2. serving_extensiable_param.ps_jsf_prefix（扁平形式）
+        # 从 9n_predictor_extensiable_param 解析（predictor/remoteps 共享配置）：
+        #   1. 9n_predictor_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
+        #   2. 9n_predictor_extensiable_param.ps_jsf_prefix（扁平形式）
         #   3. 默认 xtask-ctr-test（防呆，不与生产别名冲突）
-        serving_ext = config.get("serving_extensiable_param", {}) or {}
+        serving_ext = config.get("9n_predictor_extensiable_param", {}) or {}
         dict_conf_ext = serving_ext.get("dict_conf", {}) or {}
         ps_jsf_prefix = (
             dict_conf_ext.get("ps_jsf_prefix", "")
@@ -1196,7 +1196,7 @@ def generate_ctr_script(
         template_name: 模板文件名（位于 xtask/serv_fmk/ctr_serv/）
         params: 模板占位符参数字典；None 时用 _build_script_params 构建
         extensiable_param: 扩展参数字典；None 时从 config 的
-            serving_extensiable_param 读取。支持按配置文件分组
+            9n_predictor_extensiable_param 读取。支持按配置文件分组
             （gflags/dict_conf 子字典，见 _split_extensiable_param），
             gflags 组透传到 gflags 文件，dict_conf 组渲染到 dict.conf
 
@@ -1208,7 +1208,7 @@ def generate_ctr_script(
     if params is None:
         params = _build_script_params(config, output_file_path)
     if extensiable_param is None:
-        extensiable_param = config.get("serving_extensiable_param", {}) or {}
+        extensiable_param = config.get("9n_predictor_extensiable_param", {}) or {}
 
     # 扩展参数按目标配置文件分组：gflags 组透传到 gflags 文件
     # （sed/echo），dict_conf 组渲染到 dict.conf（JSON 片段，
@@ -1234,7 +1234,7 @@ def generate_ctr_script(
             rf"(?<!\$)\{{{re.escape(key)}\}}", lambda m: str(value), script_content
         )
 
-    # 插入 gflags 扩展参数（serving_extensiable_param 的 gflags 组
+    # 插入 gflags 扩展参数（9n_predictor_extensiable_param 的 gflags 组
     # 透传到 gflags 文件）。已存在的参数用 sed 原地更新（避免与
     # heredoc 基础配置重复），不存在的参数追加到末尾。
     # gflags 同 key 重复行取最后值，但重复行易造成混淆，原地更新更清晰。
@@ -1283,7 +1283,7 @@ def generate_ctr_serv_commands(
     - 各服务二进制路径由 CTR_SERVICE_BINARY_PATHS 映射
 
     扩展参数（gflags 覆盖）按服务隔离：
-    - predictor: serving_extensiable_param（向后兼容）
+    - predictor: 9n_predictor_extensiable_param
     - 其余模板服务: {base_name}_extensiable_param（如 9n_proxy_extensiable_param）
 
     Args:

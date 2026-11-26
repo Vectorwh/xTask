@@ -132,13 +132,13 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # enable_vvm=false 时 predictor 不使用 jimdb（模型从本地路径加载），
 # 但 SDK 后台拓扑同步线程仍会连接 cfs.jim.jd.local，属正常行为。
 # 启用 remoteps(enable_vvm=true) 时，predictor 从 jimdb 读取模型版本指针，
-# 需连生产 space 时通过 serving_extensiable_param 覆盖。
+# 需连生产 space 时通过 9n_predictor_extensiable_param 覆盖。
 --jimdb_space_id=28531
 --jimdb_token=3451446873081173308
 --jimdb_cfs_url=cfs.jim.jd.local
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
-# allinone 部署 remoteps 时可通过 serving_extensiable_param 覆盖为 true
+# allinone 部署 remoteps 时可通过 9n_predictor_extensiable_param 覆盖为 true
 --enable_vvm=false
 
 --model_loading_parallel_max=1
@@ -229,7 +229,7 @@ cat > ./conf/ratelimit.json << 'RL_EOF'
 }
 RL_EOF
 
-# 3. 扩展参数（serving_extensiable_param 透传到 gflags 文件）
+# 3. 扩展参数（9n_predictor_extensiable_param 透传到 gflags 文件）
 # 已存在的参数用 sed 原地更新（避免与上方 heredoc 基础配置重复），
 # 不存在的参数追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
@@ -237,7 +237,7 @@ $CTR_EXTENSIABLE_GFLAGS
 # 4. 更新模型注册 dict.conf
 # 直接写入 {MODEL_PATH}，LocalVersionManager 自行扫描其下数字版本号子目录加载模型。
 # DICT_CONF_EXTENSIBLE 占位符（下方 update_interval 行末）非空时渲染为
-# dict.conf 扩展字段（JSON 片段），配置入口 serving_extensiable_param.dict_conf
+# dict.conf 扩展字段（JSON 片段），配置入口 9n_predictor_extensiable_param.dict_conf
 # 子字典（如 ps_jsf_prefix）；为空时替换为空串，dict.conf 保持基础三字段结构。
 cat > "${DICT_CONF_FILE}" << EOF
 [

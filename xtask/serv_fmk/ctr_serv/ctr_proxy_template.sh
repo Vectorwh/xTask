@@ -4,7 +4,7 @@
 #
 # gflags 配置对齐生产 proxy-fundscale-unified 典型配置。
 # 测试场景 JSF 别名默认加 -test 后缀，避免注册到生产别名；
-# 可通过 serving_extensiable_param 覆盖任意 gflags 参数。
+# 可通过 9n_proxy_extensiable_param 覆盖任意 gflags 参数。
 #
 # 就绪检测：HTTP GET /brpc_metrics 返回 200（brpc 内置端点）
 
@@ -221,7 +221,7 @@ cat > ./conf/shard.json << SHARD_EOF
 }
 SHARD_EOF
 
-# 3. 扩展参数注入（serving_extensiable_param 覆盖 gflags）
+# 3. 扩展参数注入（9n_proxy_extensiable_param 覆盖 gflags）
 # 已存在的参数用 sed 原地更新，不存在的追加到末尾
 $CTR_EXTENSIABLE_GFLAGS
 

@@ -58,7 +58,7 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -jsf_iface=com.jd.NineNService.Predictor
 # JSF 别名：{PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，与 predictor
 # dict_conf 中 ps_jsf_prefix 拼接的发现别名保持一致（如 pred-gp-g36281m115486-ht-shard0-1）；
-# PS_JSF_PREFIX 由 generate_ctr_serv.py 从 serving_extensiable_param 解析注入
+# PS_JSF_PREFIX 由 generate_ctr_serv.py 从 9n_predictor_extensiable_param 解析注入
 -platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}
 
 -compass_log_ratio=1000
