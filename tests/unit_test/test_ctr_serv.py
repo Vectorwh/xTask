@@ -2162,11 +2162,13 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             self.assertNotIn("{MODEL_PATH}", content)
 
     def test_remoteps_template_ps_jsf_prefix_substituted(self):
-        """remoteps 模板 platform 别名从 ps_jsf_prefix 解析注入。
+        """remoteps 模板 platform 别名从 ps_jsf_prefix 解析注入（强制 test 标识）。
 
         predictor+remoteps 协同模式：remoteps 向 JSF 注册中心注册
         {ps_jsf_prefix}-shard{i}-{n} 别名，predictor 按同格式发现。
         PS_JSF_PREFIX 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名）。
+        生产前缀（不含 test 标识）自动追加 -test（_ensure_test_suffix），
+        防止 remoteps 注册别名与生产 PS 冲突（生产流量打到测试机器）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2204,8 +2206,9 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 with open(script_path) as f:
                     content = f.read()
                 # platform 别名 = {ps_jsf_prefix}-shard{idx}-{count}
+                # 生产前缀自动追加 -test（防 JSF 注册中心别名冲突）
                 self.assertIn(
-                    f"-platform=pred-gp-g36281m115486-ht-shard{idx}-2",
+                    f"-platform=pred-gp-g36281m115486-ht-test-shard{idx}-2",
                     content,
                 )
                 self.assertNotIn("{PS_JSF_PREFIX}", content)
@@ -2246,7 +2249,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             )
             self.assertNotIn("{PS_JSF_PREFIX}", content)
 
-        # 场景 2：remoteps 侧扁平键 ps_jsf_prefix → 解析（新位置）
+        # 场景 2：remoteps 侧扁平键 ps_jsf_prefix → 解析（新位置），
+        # 不含 test 标识自动追加 -test（防生产别名冲突）
         task_config = {
             "hardware_type": "gpu", "port": 9010,
             "9n_remoteps_extensiable_param": {
@@ -2268,10 +2272,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             self.assertIn(
-                "-platform=rps-flat-prefix-ht-shard0-1", content
+                "-platform=rps-flat-prefix-ht-test-shard0-1", content
             )
 
-        # 场景 3：predictor 侧扁平键 ps_jsf_prefix → 回退解析（向后兼容）
+        # 场景 3：predictor 侧扁平键 ps_jsf_prefix → 回退解析（向后兼容），
+        # remoteps 部署时同样强制 test 标识
         task_config = {
             "hardware_type": "gpu", "port": 9010,
             "9n_predictor_extensiable_param": {
@@ -2293,7 +2298,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             self.assertIn(
-                "-platform=flat-prefix-ht-shard0-1", content
+                "-platform=flat-prefix-ht-test-shard0-1", content
             )
 
     def test_predictor_dict_conf_ps_jsf_prefix_reverse_read(self):
@@ -2301,7 +2306,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
 
         ps_jsf_prefix 由 remoteps 定义（9n_remoteps_extensiable_param.dict_conf），
         predictor dict.conf 反向读取同值（predictor 按 {ps_jsf_prefix}-shard{i}-{n}
-        发现 remoteps），确保两服务别名始终同源。
+        发现 remoteps），确保两服务别名始终同源。生产前缀自动追加 -test
+        （remoteps 注册别名与 predictor 发现别名同源同规范化）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2335,12 +2341,14 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(pred_script) as f:
                 pred_content = f.read()
             # predictor dict.conf 反向读取 remoteps 侧 ps_jsf_prefix
+            # （生产前缀自动追加 -test，与 remoteps 注册别名同源同规范化）
             self.assertIn(
-                '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', pred_content
+                '"ps_jsf_prefix": "pred-gp-g36281m115486-ht-test"',
+                pred_content,
             )
             # 不写入 gflags 透传（dict.conf 字段非 gflags 参数）
             self.assertNotIn("--ps_jsf_prefix=", pred_content)
-            # remoteps platform 别名同源
+            # remoteps platform 别名同源（同 -test 后缀）
             for idx in range(2):
                 rps_script = os.path.join(
                     tmp, f"start_ctr_9n_remoteps-{idx}.sh"
@@ -2348,9 +2356,110 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 with open(rps_script) as f:
                     rps_content = f.read()
                 self.assertIn(
-                    f"-platform=pred-gp-g36281m115486-ht-shard{idx}-2",
+                    f"-platform=pred-gp-g36281m115486-ht-test-shard{idx}-2",
                     rps_content,
                 )
+
+    def test_ps_jsf_prefix_test_suffix_enforced(self):
+        """ps_jsf_prefix 强制 test 标识（防生产 JSF 别名冲突）。
+
+        remoteps 部署时（向 JSF 注册中心注册别名）：解析值不含 test 标识
+        自动追加 -test（_ensure_test_suffix），避免抢占生产 PS 别名
+        （生产流量打到测试机器）；已含 -test/_test 片段原样保留。
+        predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
+        """
+        # _ensure_test_suffix 单元行为
+        self.assertEqual(
+            ctr._ensure_test_suffix("pred-gp-g36281m115486-ht"),
+            "pred-gp-g36281m115486-ht-test",
+        )
+        # 已含 -test 片段原样返回（幂等）
+        self.assertEqual(
+            ctr._ensure_test_suffix("xtask-ctr-test"), "xtask-ctr-test"
+        )
+        self.assertEqual(
+            ctr._ensure_test_suffix("rps-test-prefix"), "rps-test-prefix"
+        )
+        # _test 变体同样识别
+        self.assertEqual(
+            ctr._ensure_test_suffix("foo_test_bar"), "foo_test_bar"
+        )
+        # 空串原样返回
+        self.assertEqual(ctr._ensure_test_suffix(""), "")
+
+        # predictor_only 模式（MOCK_DEFAULTS 无 remoteps）：生产前缀原样保留
+        # （连生产 PS，仅消费不注册，不强制 test 标识）
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "9n_predictor_extensiable_param": {
+                "dict_conf": {"ps_jsf_prefix": "pred-gp-g36281m115486-ht"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+        # 原值保留（无 -test 后缀）
+        self.assertIn(
+            '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', pred_content
+        )
+        self.assertNotRegex(
+            pred_content,
+            r'"ps_jsf_prefix":\s*"pred-gp-g36281m115486-ht-test"',
+        )
+
+        # remoteps 部署 + predictor 侧生产前缀（回退源）：remoteps platform
+        # 与 predictor dict.conf 均追加 -test（两服务别名同源同规范化）
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 1}]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+            rps_script = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(rps_script) as f:
+                rps_content = f.read()
+        # predictor dict.conf 反向读取 + 强制 test（覆盖 predictor 侧原值）
+        self.assertIn(
+            '"ps_jsf_prefix": "pred-gp-g36281m115486-ht-test"', pred_content
+        )
+        # 原值（不带 -test 后缀的完整字段）不再出现
+        self.assertNotRegex(
+            pred_content,
+            r'(?m)"ps_jsf_prefix":\s*"pred-gp-g36281m115486-ht"\s*$',
+        )
+        # remoteps platform 别名同源同规范化
+        self.assertIn(
+            "-platform=pred-gp-g36281m115486-ht-test-shard0-1", rps_content
+        )
 
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。

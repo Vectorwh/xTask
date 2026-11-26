@@ -22,7 +22,7 @@ serving_wait_time: 10               # 后台启动后初始等待秒数（就绪
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
 enabled_services: [9n_predictor, 9n_remoteps]  # 白名单：predictor + remoteps 协同，跳过 proxy/featureserver
 enable_remoteps: true              # optional 服务须显式开启（白名单不含 optional 免检，仍受 enable_key 控制）
-9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 8010 递增（8010/8011），别名 pred-gp-g36281m115486-ht-shard0-2 / -shard1-2
+9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 8010 递增（8010/8011），别名 pred-gp-g36281m115486-ht-test-shard0-2 / -shard1-2
 deployment:                         # 多机部署：predictor 与 remoteps 分机
   instances:
     - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
@@ -49,9 +49,10 @@ benchmark:
   gflags:                           # gflags 覆盖（写入 9n_remoteps.gflags）
     business_domain: simple         # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name，覆盖模板测试占位值）
   dict_conf:                        # dict_conf 组：ps_jsf_prefix 由 Python 解析注入（remoteps 模板无 dict.conf 占位符，不写入脚本文件）
-    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值按同格式发现
+    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值按同格式发现；remoteps 部署时强制 test 标识：不含 -test/_test 自动追加 -test（实际注册 pred-gp-g36281m115486-ht-test-shard{i}-{n}），防生产 PS 别名冲突
 # jimdb 凭据说明：predictor/remoteps 模板默认预发 space（28531/3451446873081173308），
 # 与生产 space（15181）物理隔离；需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token。
 # JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），
-# 别名带 -test/shard 后缀不与生产冲突，无需额外覆盖。
+# ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test）+ shard 后缀，
+# 注册别名与生产 PS 物理隔离，配生产前缀也不会冲突。
 # 端口分配：predictor 8010（11.87.191.121）/ remoteps 8010+8011（11.127.53.4），多机端口可重叠不冲突。

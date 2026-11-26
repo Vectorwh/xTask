@@ -1033,7 +1033,54 @@ def _render_dict_conf_ext(dict_conf_fields):
     return ",\n" + ",\n".join(parts)
 
 
-def _resolve_ps_jsf_prefix(config):
+def _ensure_test_suffix(prefix):
+    """确保 ps_jsf_prefix 带 test 标识，不与生产 JSF 别名冲突。
+
+    remoteps 向 JSF 注册中心（i.jsf.jd.com）注册 {ps_jsf_prefix}-shard{i}-{n}
+    别名，prefix 与生产一致将抢占生产别名（生产流量打到测试机器）。
+    约定：值已含 -test/_test 片段视为测试标识原样返回，否则追加 -test。
+    """
+    if not prefix:
+        return prefix
+    if "-test" in prefix or "_test" in prefix:
+        return prefix
+    return prefix + "-test"
+
+
+def _is_remoteps_deployed(config, defaults=None):
+    """判断任务是否部署 9n_remoteps（决定 ps_jsf_prefix 是否强制 test 标识）。
+
+    复用 get_allinone_services 的过滤规则（enabled_services 白名单 +
+    optional enable_key），但不做镜像解析/分片展开/端口校验——
+    仅判断 9n_remoteps 是否在启用列表中，避免对精简 defaults
+    （如单测 mock 无镜像配置）产生镜像解析副作用。
+    """
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+    services = (
+        config.get("allinone_services")
+        or defaults.get("allinone_services")
+        or []
+    )
+    enabled_services = config.get("enabled_services")
+    whitelist = (
+        set(str(s).strip() for s in enabled_services)
+        if enabled_services else None
+    )
+    for svc in services:
+        name = svc.get("name", "")
+        if whitelist is not None and name not in whitelist:
+            continue
+        if svc.get("optional"):
+            enable_key = svc.get("enable_key") or f"enable_{name}"
+            if not config.get(enable_key, False):
+                continue
+        if name == "9n_remoteps":
+            return True
+    return False
+
+
+def _resolve_ps_jsf_prefix(config, defaults=None, force_test=None):
     """解析 ps_jsf_prefix（remoteps JSF 别名前缀）。
 
     remoteps 定义自己的别名，predictor dict.conf 从同一来源获取
@@ -1044,18 +1091,29 @@ def _resolve_ps_jsf_prefix(config):
       3. 9n_predictor_extensiable_param.dict_conf.ps_jsf_prefix（向后兼容）
       4. 9n_predictor_extensiable_param.ps_jsf_prefix（扁平形式）
       5. 默认 xtask-ctr-test（防呆，不与生产别名冲突）
+
+    test 标识强制（防生产别名冲突）：
+      remoteps 部署时（向 JSF 注册中心注册别名），解析值不含 test 标识
+      则自动追加 -test（_ensure_test_suffix），避免抢占生产别名；
+      predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名。
+      force_test 显式覆盖自动判断（remoteps 脚本生成传 True）。
     """
     remoteps_ext = config.get("9n_remoteps_extensiable_param", {}) or {}
     remoteps_dict_conf = remoteps_ext.get("dict_conf", {}) or {}
     predictor_ext = config.get("9n_predictor_extensiable_param", {}) or {}
     predictor_dict_conf = predictor_ext.get("dict_conf", {}) or {}
-    return (
+    prefix = (
         remoteps_dict_conf.get("ps_jsf_prefix", "")
         or remoteps_ext.get("ps_jsf_prefix", "")
         or predictor_dict_conf.get("ps_jsf_prefix", "")
         or predictor_ext.get("ps_jsf_prefix", "")
         or "xtask-ctr-test"
     )
+    if force_test is None:
+        force_test = _is_remoteps_deployed(config, defaults)
+    if force_test:
+        prefix = _ensure_test_suffix(prefix)
+    return prefix
 
 
 def _build_script_params(config, output_file_path=None):
@@ -1202,7 +1260,11 @@ def _build_service_script_params(
         # （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
         # 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名），
         # 回退 9n_predictor_extensiable_param（向后兼容），见 _resolve_ps_jsf_prefix。
-        params["PS_JSF_PREFIX"] = _resolve_ps_jsf_prefix(config)
+        # force_test=True：remoteps 注册别名强制 test 标识（_ensure_test_suffix），
+        # 防止与生产 PS 别名冲突（生产流量打到测试机器）。
+        params["PS_JSF_PREFIX"] = _resolve_ps_jsf_prefix(
+            config, defaults=defaults, force_test=True
+        )
 
     return params
 
@@ -1242,18 +1304,14 @@ def generate_ctr_script(
     gflags_ext = grouped_ext.get("gflags", {})
     dict_conf_ext = dict(grouped_ext.get("dict_conf", {}))
 
-    # ps_jsf_prefix 反向读取：remoteps 定义自己的别名（9n_remoteps_extensiable_param），
-    # predictor dict.conf 从 remoteps 配置获取（predictor 按 {ps_jsf_prefix}-shard{i}-{n}
-    # 发现 remoteps）。remoteps 侧优先（与 _resolve_ps_jsf_prefix 一致，确保两服务
-    # 别名始终同源），predictor 侧配置向后兼容（predictor_only 模式连生产 PS）。
-    remoteps_ext = config.get("9n_remoteps_extensiable_param", {}) or {}
-    remoteps_dict_conf = remoteps_ext.get("dict_conf", {}) or {}
-    remoteps_ps_jsf_prefix = (
-        remoteps_dict_conf.get("ps_jsf_prefix", "")
-        or remoteps_ext.get("ps_jsf_prefix", "")
-    )
-    if remoteps_ps_jsf_prefix:
-        dict_conf_ext["ps_jsf_prefix"] = remoteps_ps_jsf_prefix
+    # ps_jsf_prefix 反向读取：remoteps 部署时 predictor dict.conf 必须与
+    # remoteps 注册别名同源（predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现
+    # remoteps）。统一走 _resolve_ps_jsf_prefix（含 test 标识强制：remoteps
+    # 注册别名不与生产冲突，predictor 同值发现），确保两服务别名始终一致。
+    # predictor_only 模式（连生产 PS，仅消费不注册）不覆盖，保留 predictor
+    # 侧生产别名原值。
+    if _is_remoteps_deployed(config):
+        dict_conf_ext["ps_jsf_prefix"] = _resolve_ps_jsf_prefix(config)
 
     params["DICT_CONF_EXTENSIBLE"] = _render_dict_conf_ext(dict_conf_ext)
 

@@ -217,7 +217,7 @@ JSF 别名（`pred-fundscale-unirank-ht-8layer-v6-2-test`）误覆盖 proxy 的
      - `shard_count=1` 时：`ps_id=0, ps_count=1`（单分片即完整 PS）
      - `shard_count=N` 时：每分片 `ps_id=idx, ps_count=N`
    - JSF：`-jsf_iface=com.jd.NineNService.Predictor`、`--jsf_appname=xtask-ctr-test-remoteps`
-   - `-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 9n_remoteps_extensiable_param 解析，predictor dict.conf 反向读取同值）
+   - `-platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}`（与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致，PS_JSF_PREFIX 从 9n_remoteps_extensiable_param 解析，predictor dict.conf 反向读取同值；remoteps 部署时强制 test 标识：解析值不含 `-test`/`_test` 自动追加 `-test`，防止注册别名与生产 PS 冲突，predictor_only 模式不强制）
    - compass 监控：`-compass_writer=true`、`-compass_file_suffix=ps_compass`
    - version manager：`-version_manager_conf_path=./conf/version_manager.conf`
    - jimdb：`-jimdb_space_id=28531`、`-jimdb_token=3451446873081173308`、`-jimdb_cfs_url=cfs.jim.jd.local`

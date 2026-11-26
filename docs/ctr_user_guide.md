@@ -256,15 +256,20 @@ key-value 形式，覆盖 gflags 文件中的参数。已存在的参数用 sed 
   # allinone 部署 remoteps 时启用 VVM
   enable_vvm: true
   # dict_conf 分组：渲染到 dict.conf JSON 扩展字段（不写入 gflags）
-  # predictor_only 模式下 ps_jsf_prefix 配在此处连生产 PS；
+  # predictor_only 模式下 ps_jsf_prefix 配在此处连生产 PS（仅消费不注册，
+  # 不强制 test 标识，保留生产别名原值）；
   # predictor+remoteps 模式下 ps_jsf_prefix 配在 9n_remoteps_extensiable_param
-  #（remoteps 定义自己的别名，predictor dict.conf 反向读取同值）
+  #（remoteps 定义自己的别名，predictor dict.conf 反向读取同值；
+  #   remoteps 部署时强制 test 标识：不含 -test/_test 自动追加 -test，
+  #   防止注册别名与生产 PS 冲突）
   # dict_conf:
   #   ps_jsf_prefix: pred-gp-g36281m115486-ht
 ```
 
-**注意**：模板 JSF 别名已加 `-test` 后缀，默认不会注册到生产别名。如自定义别名，
-务必也加 `-test` 后缀。
+**注意**：remoteps 部署时 `ps_jsf_prefix` 强制 test 标识——解析值不含 `-test`/`_test`
+片段时自动追加 `-test`（如 `pred-gp-g36281m115486-ht` → `pred-gp-g36281m115486-ht-test`），
+防止 remoteps 向 JSF 注册中心注册的别名与生产 PS 冲突（生产流量打到测试机器）。
+predictor_only 模式（连生产 PS，仅消费不注册）不强制，保留生产别名原值。
 
 ### 3.4 allinone 服务配置
 
@@ -318,7 +323,7 @@ predictor 固定使用 `ctr_predictor_template.sh` 模板。
 | 9n_predictor | `9n_predictor_extensiable_param` | 覆盖 predictor gflags |
 | 9n_proxy | `9n_proxy_extensiable_param` | 覆盖 proxy gflags（如 JSF 别名、超时） |
 | 9n_featureserver | `9n_featureserver_extensiable_param` | 覆盖 featureserver gflags（如 platform 别名、限流） |
-| 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms）；`dict_conf` 分组的 `ps_jsf_prefix` 定义 remoteps JSF 别名前缀（platform 注册 `{ps_jsf_prefix}-shard{i}-{n}`，predictor dict.conf 反向读取同值） |
+| 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms）；`dict_conf` 分组的 `ps_jsf_prefix` 定义 remoteps JSF 别名前缀（platform 注册 `{ps_jsf_prefix}-shard{i}-{n}`，predictor dict.conf 反向读取同值；强制 test 标识：不含 `-test`/`_test` 自动追加 `-test`，防生产别名冲突） |
 | 其他模板服务 | `{base_name}_extensiable_param` | 按服务 base_name 命名 |
 
 示例——为 proxy 覆盖 JSF 别名和超时：
@@ -447,7 +452,7 @@ deployment:
 9n_remoteps_extensiable_param:
   business_domain: simple
   dict_conf:
-    ps_jsf_prefix: pred-gp-g36281m115486-ht  # remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值
+    ps_jsf_prefix: pred-gp-g36281m115486-ht  # remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值；强制 test 标识（不含 -test/_test 自动追加 -test，实际注册 pred-gp-g36281m115486-ht-test-shard{i}-{n}）
 ```
 
 **注意**：CTR 多机不走 xLLM 的 ranktable/HCCL 路径（`engine_type: ctr` 时

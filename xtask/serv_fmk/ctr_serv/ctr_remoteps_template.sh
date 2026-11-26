@@ -7,6 +7,8 @@
 # 由分片展开机制自动替换（shard_count>1 时每分片独立容器）。
 # platform 别名格式 {PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，
 # 与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致；
+# PS_JSF_PREFIX 强制 test 标识（不含 -test/_test 时自动追加 -test），
+# 防止注册别名与生产 PS 冲突（生产流量打到测试机器）；
 # 可通过 9n_remoteps_extensiable_param 覆盖任意 gflags 参数。
 #
 # 就绪检测：HTTP GET /brpc_metrics 返回 200（brpc 内置端点）
@@ -57,8 +59,9 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 
 -jsf_iface=com.jd.NineNService.Predictor
 # JSF 别名：{PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，与 predictor
-# dict_conf 中 ps_jsf_prefix 拼接的发现别名保持一致（如 pred-gp-g36281m115486-ht-shard0-1）；
-# PS_JSF_PREFIX 由 generate_ctr_serv.py 从 9n_remoteps_extensiable_param 解析注入
+# dict_conf 中 ps_jsf_prefix 拼接的发现别名保持一致（如 pred-gp-g36281m115486-ht-test-shard0-1）；
+# PS_JSF_PREFIX 由 generate_ctr_serv.py 从 9n_remoteps_extensiable_param 解析注入，
+# 强制 test 标识（不含 -test/_test 自动追加 -test，防生产别名冲突）
 -platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}
 
 -compass_log_ratio=1000

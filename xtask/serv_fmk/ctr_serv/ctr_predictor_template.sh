@@ -239,7 +239,10 @@ $CTR_EXTENSIABLE_GFLAGS
 # DICT_CONF_EXTENSIBLE 占位符（下方 update_interval 行末）非空时渲染为
 # dict.conf 扩展字段（JSON 片段），配置入口 9n_predictor_extensiable_param.dict_conf
 # 子字典；ps_jsf_prefix 由 9n_remoteps_extensiable_param 反向读取注入
-# （remoteps 定义自己的别名，predictor dict.conf 从 remoteps 配置获取）。
+# （remoteps 定义自己的别名，predictor dict.conf 从 remoteps 配置获取），
+# remoteps 部署时强制 test 标识（不含 -test/_test 自动追加 -test，与
+# remoteps 注册别名同源同规范化）；predictor_only 模式（连生产 PS）
+# 保留 predictor 侧原值不强制。
 # 为空时替换为空串，dict.conf 保持基础三字段结构。
 cat > "${DICT_CONF_FILE}" << EOF
 [
