@@ -22,7 +22,7 @@ from xtask.utils.hccl_ranktable import (
     split_ranktable,
 )
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RANKTABLE_DIR = ROOT / "config" / "ranktable"
 
 

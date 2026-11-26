@@ -347,7 +347,7 @@ benchmark 执行期间守护 NPU 进程状态：
 
 ## 9. 测试体系
 
-- **单元测试** `tests/test_*.py`：`python3.11 -m unittest tests.test_<module>`
+- **单元测试** `tests/unit_test/test_*.py`：`python3.11 -m unittest tests.test_<module>`
 - **端到端 YAML** `tests/e2e/`：各引擎的完整用例 YAML
 - **case_group** `tests/case_group/`：用例分组文件
 - **模板** `templates/template_tasks.xlsx`：批量用例 Excel 模板

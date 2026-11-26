@@ -943,7 +943,7 @@ TPOT/token/s，不套用 LLM SLA。归档保存 `dashboard_payloads.json`，发�
 #### 验证和第二阶段
 
 ```bash
-python -m pytest -q tests/test_asr_benchmark.py tests/test_asr_reporting.py
+python -m pytest -q tests/unit_test/test_asr_benchmark.py tests/unit_test/test_asr_reporting.py
 ```
 
 测试使用本地模拟 HTTP/SSE 服务和包内原 client/scorer，覆盖同步/audio/chat、

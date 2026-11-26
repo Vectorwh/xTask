@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def _load_sampler():
-    path = Path(__file__).resolve().parents[1] / "tools" / "sample_vbench_i2v_mini_full_info.py"
+    path = Path(__file__).resolve().parents[2] / "tools" / "sample_vbench_i2v_mini_full_info.py"
     spec = importlib.util.spec_from_file_location("sample_vbench_i2v_mini_full_info", path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

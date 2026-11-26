@@ -474,14 +474,14 @@ N 个条目（name 加 `-{idx}` 后缀、端口递增、startup_command 占位�
 
 | 测试文件 | 覆盖范围 |
 | --- | --- |
-| `tests/test_ctr_bench.py` | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径、benchmark_target_service 端口切换 |
-| `tests/test_ctr_serv.py` | 下载命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测、多机部署（resolve_ctr_service_hosts role 映射/多实例累积/去重/无效条目忽略、get_ctr_service_host、is_ctr_multi_host、benchmark 端点多机解析/分片名回退、wait 按服务探测自身主机、commands host 字段） |
-| `tests/test_task_scheduler.py` | CTR 容器配置（按 hardware_type 选镜像）、allinone 多容器创建、benchmark 分发、下载阶段集成 |
-| `tests/test_execution_workflow.py` | CTR 工作流端到端（含 allinone 分流） |
-| `tests/test_container_manager.py` | 容器创建、exec_in_container、路径映射 |
+| `tests/unit_test/test_ctr_bench.py` | 脚本生成、占位符替换、proto 复制、shell 流程（clone/protoc/SSH/pip/proto_root）、模板业务逻辑完整性、import 路径、benchmark_target_service 端口切换 |
+| `tests/unit_test/test_ctr_serv.py` | 下载命令生成、gflags 更新、dict.conf 写入、就绪检测、启动脚本生成、扩展参数注入、allinone 服务解析（可选过滤/分片展开/端口递增/占位符替换/唯一性校验）、benchmark 端点选择（含分片回退）、多服务命令生成（含分片）、多服务就绪检测、多机部署（resolve_ctr_service_hosts role 映射/多实例累积/去重/无效条目忽略、get_ctr_service_host、is_ctr_multi_host、benchmark 端点多机解析/分片名回退、wait 按服务探测自身主机、commands host 字段） |
+| `tests/unit_test/test_task_scheduler.py` | CTR 容器配置（按 hardware_type 选镜像）、allinone 多容器创建、benchmark 分发、下载阶段集成 |
+| `tests/unit_test/test_execution_workflow.py` | CTR 工作流端到端（含 allinone 分流） |
+| `tests/unit_test/test_container_manager.py` | 容器创建、exec_in_container、路径映射 |
 
 运行方式：
 
 ```bash
-python3.11 -m pytest tests/test_ctr_bench.py tests/test_ctr_serv.py tests/test_task_scheduler.py tests/test_execution_workflow.py -v
+python3.11 -m pytest tests/unit_test/test_ctr_bench.py tests/unit_test/test_ctr_serv.py tests/unit_test/test_task_scheduler.py tests/unit_test/test_execution_workflow.py -v
 ```

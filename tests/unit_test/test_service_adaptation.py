@@ -23,7 +23,7 @@ from xtask.core.xllm_service_cluster import ManagedServiceProcess, XllmServiceCl
 from xtask.utils.hccn_config import prepare_runtime_hccn
 from xtask.utils.secrets import register_secret, register_encoded_command, redact
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_tool(name):

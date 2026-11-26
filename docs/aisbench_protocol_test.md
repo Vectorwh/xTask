@@ -381,5 +381,5 @@ python tools/convert_open_protocol_datasets.py --source gsm8k \
 | `tools/generate_protocol_boundary_datasets.py` | 新增 | 边界数据集生成脚本 |
 | `tools/convert_open_protocol_datasets.py` | 新增 | 开源数据集转换脚本（BFCL/JSONSchemaBench/GSM8K） |
 | `tests/e2e/xllm/examples/yaml_authoring/36_single_aisbench_protocol.yaml` | 新增 | YAML 示例 |
-| `tests/test_aisbench_protocol.py` | 新增 | 48 个单元测试 |
-| `tests/test_protocol_boundary_datasets.py` | 新增 | 边界数据集 33 个单元测试 |
+| `tests/unit_test/test_aisbench_protocol.py` | 新增 | 48 个单元测试 |
+| `tests/unit_test/test_protocol_boundary_datasets.py` | 新增 | 边界数据集 33 个单元测试 |

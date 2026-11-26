@@ -18,7 +18,7 @@ from xtask.benchmarks.asr.generate_asr_script import generate_asr_script
 from xtask.benchmarks.asr.run_asr import run, summarize
 from xtask.core import result_processor, scheduler
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path(__file__).resolve().parents[2]
 
 
 @contextmanager

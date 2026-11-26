@@ -283,6 +283,136 @@ class SwebenchGateTests(unittest.TestCase):
         self.assertTrue(requires_external_endpoint(_swe_task()))
 
 
+class DeepSweVerifiedDatasetTests(unittest.TestCase):
+    """DeepSWE-Verified runs through the existing SWE-bench pipeline."""
+
+    def test_deepswe_verified_passes_validation(self):
+        task = _swe_task(swebench={"dataset": "deepswe_verified"})
+        self.assertTrue(is_aisbench_swebench_task(task))
+        validate_aisbench_swebench_task(task)
+
+    def test_generated_config_renders_deepswe_dataset_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            swe_generator.generate_aisbench_swe_script(
+                _swe_task(swebench={"dataset": "deepswe_verified"}), tmp
+            )
+            config = (Path(tmp) / "aisbench_swe_config.py").read_text(encoding="utf-8")
+        self.assertIn("name='deepswe_verified'", config)
+        self.assertIn("swebench_deepswe_verified", config)
+
+    def test_unknown_dataset_is_still_rejected(self):
+        with self.assertRaisesRegex(ValueError, "deepswe_unknown"):
+            validate_aisbench_swebench_task(
+                _swe_task(swebench={"dataset": "deepswe_unknown"})
+            )
+
+    def test_deepswe_default_archive_uses_dataset_subdirectory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset = root / "datasets" / "swebench" / "deepswe_verified"
+            (dataset / "data").mkdir(parents=True)
+            (dataset / "data" / "test-00000-of-00001.parquet").write_text(
+                "parquet", encoding="utf-8"
+            )
+            fake = mock.Mock()
+            fake.sync_path.return_value = True
+            with mock.patch.object(
+                swe_setup,
+                "get_dependence_package_path",
+                return_value=str(root),
+            ), mock.patch.object(swe_setup, "is_local_host", return_value=False):
+                result = swe_setup.prepare_default_swebench_dataset(
+                    _swe_task(swebench={"dataset": "deepswe_verified"}),
+                    fake,
+                    "10.20.30.50",
+                    "/runtime",
+                )
+            self.assertEqual(result, "/runtime/swebench_datasets/deepswe_verified")
+            fake.sync_path.assert_called_once_with(
+                str(dataset),
+                "/runtime/swebench_datasets/deepswe_verified",
+                excludes=("__pycache__", "*.pyc"),
+                timeout=swe_setup.DEFAULT_SETUP_TIMEOUT_S,
+            )
+
+    def test_deepswe_archive_does_not_leak_into_other_datasets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset = root / "datasets" / "swebench" / "deepswe_verified"
+            (dataset / "data").mkdir(parents=True)
+            (dataset / "data" / "test-00000-of-00001.parquet").write_text(
+                "parquet", encoding="utf-8"
+            )
+            fake = mock.Mock()
+            with mock.patch.object(
+                swe_setup,
+                "get_dependence_package_path",
+                return_value=str(root),
+            ):
+                result = swe_setup.prepare_default_swebench_dataset(
+                    _swe_task(), fake, "10.20.30.50", "/runtime"
+                )
+            self.assertIsNone(result)
+            fake.sync_path.assert_not_called()
+
+    def test_every_allowed_dataset_exists_in_aisbench_dataset_mapping(self):
+        """The AISBench tree xTask syncs must accept every allowed dataset name.
+
+        xTask validates ``dataset`` against its own allow-list before the
+        runner is even provisioned, so a name missing from AISBench's
+        ``DATASET_MAPPING`` fails only at runtime with ParameterValueError.
+        The trees are validated in their post-overlay state: the pristine
+        external checkout plus the rows ``install_aisbench_deepswe.sh``
+        appends (deepswe_verified). Names served by a dedicated dataset
+        class (deepswe_v11 -> DeepSWEDataset) are excluded here and covered
+        by their own overlay tests.
+        """
+        from xtask.benchmarks.aisbench.swebench import ALLOWED_SWEBENCH_DATASETS
+
+        dedicated_datasets = {"deepswe_v11"}
+        overlay_rows = {"deepswe_verified": "agentica-org/DeepSWE-Verified"}
+        candidates = [
+            Path(__file__).resolve().parents[2] / "benchmark" / "ais_bench",
+            Path("/export/home/models/xllm_test_060/benchmark/ais_bench"),
+        ]
+        trees = [root for root in candidates if root.is_dir()]
+        self.assertTrue(
+            trees,
+            "no AISBench tree found to validate DATASET_MAPPING against",
+        )
+        for tree in trees:
+            mapping = dict(self._dataset_mapping(tree))
+            mapping.update(overlay_rows)
+            missing = sorted(ALLOWED_SWEBENCH_DATASETS - dedicated_datasets - set(mapping))
+            self.assertEqual(
+                missing,
+                [],
+                f"AISBench tree {tree} is missing DATASET_MAPPING entries: "
+                f"{missing}",
+            )
+
+    @staticmethod
+    def _dataset_mapping(aisbench_root: Path) -> dict:
+        import ast
+
+        source = (
+            aisbench_root / "benchmark" / "datasets" / "swebench.py"
+        ).read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if (
+                isinstance(node, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "DATASET_MAPPING"
+                    for t in node.targets
+                )
+                and isinstance(node.value, ast.Dict)
+            ):
+                return ast.literal_eval(node.value)
+        raise AssertionError(
+            f"DATASET_MAPPING not found in {aisbench_root}/benchmark/datasets/swebench.py"
+        )
+
+
 class SwebenchScriptTests(unittest.TestCase):
     def test_agent_container_timeout_is_explicit_and_swe_only(self):
         task = _swe_task(swebench={"reuse": False, "runner": {
@@ -821,6 +951,14 @@ class SwebenchX86SetupTests(unittest.TestCase):
                 CommandResult(
                     success=True, exit_code=0, stdout="", stderr="", execution_time=0.0
                 ),
+                # _overlay_deepswe_aisbench invocation.
+                CommandResult(
+                    success=True,
+                    exit_code=0,
+                    stdout="DeepSWE overlay applied",
+                    stderr="",
+                    execution_time=0.0,
+                ),
                 CommandResult(
                     success=True,
                     exit_code=0,
@@ -836,11 +974,11 @@ class SwebenchX86SetupTests(unittest.TestCase):
                 )
         self.assertTrue(result.command.success)
         self.assertEqual(result.ais_bench_bin, "/opt/ais_bench")
-        setup_cmd = fake.run.call_args_list[1].args[0]
+        setup_cmd = fake.run.call_args_list[2].args[0]
         self.assertIn("AISBENCH_DIR=", setup_cmd)
         self.assertIn(str(ais), setup_cmd)
         self.assertIn("setup_aisbench_swe_x86.sh", setup_cmd)
-        self.assertEqual(fake.run.call_args_list[1].kwargs["timeout"], 1800)
+        self.assertEqual(fake.run.call_args_list[2].kwargs["timeout"], 1800)
 
     def test_resolve_aisbench_from_source_root(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -968,6 +1106,7 @@ class SwebenchDefaultDatasetTests(unittest.TestCase):
             fake.sync_path.assert_called_once_with(
                 str(dataset),
                 "/runtime/swebench_datasets/verified_mini",
+                excludes=("__pycache__", "*.pyc"),
                 timeout=swe_setup.DEFAULT_SETUP_TIMEOUT_S,
             )
 
@@ -1385,6 +1524,49 @@ class SwebenchSchedulerIsolationTests(unittest.TestCase):
         )
         with self.assertRaises(KeyError):
             scheduler._run_benchmark_and_process(context)
+
+
+class DeepSweExampleYamlTests(unittest.TestCase):
+    """The shipped DeepSWE YAML example must stay a valid SWE task."""
+
+    EXAMPLE = (
+        Path(__file__).resolve().parent
+        / "e2e" / "xllm" / "examples" / "yaml_authoring"
+        / "40_single_aisbench_swebench_dsv4_deepswe.yaml"
+    )
+
+    def test_example_is_a_valid_deepswe_swe_task(self):
+        import yaml
+
+        task = yaml.safe_load(self.EXAMPLE.read_text(encoding="utf-8"))
+        self.assertTrue(is_aisbench_swebench_task(task))
+        self.assertEqual(task["metrics"], "acc")
+        self.assertEqual(
+            task["benchmark"]["benchmark_type"], "aisbench"
+        )
+        acc = task["benchmark"]["acc"]
+        self.assertEqual(acc["dataset"], "deepswe_verified")
+        self.assertIn(acc["mode"], {"infer", "eval", "all"})
+        self.assertTrue(acc["runner"]["host"])
+        # DeepSWE reuses the existing x86 runner/harness machinery unchanged.
+        self.assertIn("runtime_container", acc["runner"])
+        self.assertTrue(acc["filter_spec"])
+
+    def test_example_matches_other_swebench_examples_shape(self):
+        import yaml
+
+        deepswe = yaml.safe_load(self.EXAMPLE.read_text(encoding="utf-8"))
+        # Same deployment block shape as the plain verified_mini example.
+        self.assertEqual(deepswe["deployment"]["master_host"], "11.87.191.121")
+        self.assertEqual(
+            deepswe["deployment"]["instances"][0]["device_ids"],
+            list(range(16)),
+        )
+        runner = deepswe["benchmark"]["acc"]["runner"]
+        self.assertIn("runtime_container", runner)
+        self.assertEqual(
+            runner["runtime_container"]["image"], "xllm:a2-x86-cann9-main-0920"
+        )
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/build_xllm_in_container.sh"
 BUILD_START = 'if [[ ! -f "${XLLM_DIR}/setup.py" ]]; then'
 

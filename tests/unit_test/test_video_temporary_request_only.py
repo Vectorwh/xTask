@@ -12,7 +12,7 @@ from xtask.benchmarks.vbench.text_video import run as runner
 from xtask.benchmarks.vbench.text_video.config import normalize_config, result_issues
 from xtask.core import result_processor
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 STRICT = ROOT / "tests/e2e/xllm/examples/yaml_authoring/55_single_joyai_video_negative_calibrated.yaml"
 TEMPORARY = ROOT / "tests/e2e/xllm/diagnostics/joyai_video/joyai_video_cfg_pair_request_only_temporary.yaml"
 

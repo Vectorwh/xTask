@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BUILD_SCRIPT = ROOT / "tools/build_xllm_in_container.sh"
 INSTALL_SCRIPT = ROOT / "tools/download_xllm.sh"
 

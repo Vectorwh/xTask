@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("semantic_calibration", Path(__file__).parents[1] / "tools/calibrate_video_semantic_scorers.py")
+spec = importlib.util.spec_from_file_location("semantic_calibration", Path(__file__).parents[2] / "tools/calibrate_video_semantic_scorers.py")
 calibration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(calibration)
 

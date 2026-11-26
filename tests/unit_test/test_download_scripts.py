@@ -32,7 +32,7 @@ class DownloadScriptTests(unittest.TestCase):
         # SOURCE_DIR is hardcoded to /xllm_test_060/benchmark in the script;
         # create a temp copy with SOURCE_DIR redirected to the test tree so
         # the sync logic can be exercised without touching system paths.
-        original_script = Path(__file__).resolve().parents[1] / "tools" / "download_ais_bench.sh"
+        original_script = Path(__file__).resolve().parents[2] / "tools" / "download_ais_bench.sh"
         script_text = original_script.read_text(encoding="utf-8")
         script_text = script_text.replace(
             'SOURCE_DIR="/xllm_test_060/benchmark"',
@@ -49,7 +49,7 @@ class DownloadScriptTests(unittest.TestCase):
         )
         return subprocess.run(
             ["bash", str(temp_script)],
-            cwd=Path(__file__).resolve().parents[1],
+            cwd=Path(__file__).resolve().parents[2],
             env=env,
             text=True,
             capture_output=True,
@@ -116,7 +116,7 @@ class DownloadXllmScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.script = (
-            Path(__file__).resolve().parents[1] / "tools" / "download_xllm.sh"
+            Path(__file__).resolve().parents[2] / "tools" / "download_xllm.sh"
         ).read_text(encoding="utf-8")
 
     def test_install_and_lookup_use_the_same_python(self):
@@ -249,7 +249,7 @@ class DownloadXllmScriptTests(unittest.TestCase):
 class PrepareXllmScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(__file__).resolve().parents[1]
+        cls.root = Path(__file__).resolve().parents[2]
         cls.script = (cls.root / "tools" / "prepare_xllm.sh").read_text(
             encoding="utf-8"
         )
@@ -560,7 +560,7 @@ class BuildXllmInContainerScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.script = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "tools"
             / "build_xllm_in_container.sh"
         ).read_text(encoding="utf-8")
@@ -611,7 +611,7 @@ class PrepareXllmServiceScriptTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.root = Path(__file__).resolve().parents[1]
+        cls.root = Path(__file__).resolve().parents[2]
         cls.script = (cls.root / "tools" / "prepare_xllm_service.sh").read_text(
             encoding="utf-8"
         )
@@ -992,7 +992,7 @@ class PrepareXllmServiceScriptTests(unittest.TestCase):
 class BuildXllmServiceScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         cls.outer_script = (root / "tools" / "prepare_xllm_service.sh").read_text(
             encoding="utf-8"
         )

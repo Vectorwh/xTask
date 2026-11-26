@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 REPAIR_SCRIPT = ROOT / "tools" / "repair_submodule_heads.py"
 PREPARE_SCRIPT = ROOT / "tools" / "prepare_xllm.sh"
 

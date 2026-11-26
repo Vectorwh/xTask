@@ -20,7 +20,7 @@ from xtask.tasks.task_parser import _normalize_assess_parameters
 from xtask.tasks.topology_search import normalize_assess_topologies
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 E2E_ROOT = ROOT / "tests/e2e"
 REFERENCE = (
     E2E_ROOT

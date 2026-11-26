@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tools/cleanup_npu_hosts.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "tools/cleanup_npu_hosts.py"
 SPEC = importlib.util.spec_from_file_location("cleanup_npu_hosts_under_test", SCRIPT)
 cleanup = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = cleanup

@@ -12,7 +12,7 @@ from xtask.core.result_processor import parse_perf_baseline_rules, _perf_rule_ho
 from xtask.serv_fmk.xllm_serv.generate_xllm_serv import _build_script_params, _format_startup_environment
 from xtask.benchmarks.aisbench import generate_aisbench_script as generator
 
-CASES = Path(__file__).resolve().parents[1] / "tests/e2e/xllm/deepseek/deepseek_v41_1017"
+CASES = Path(__file__).resolve().parents[2] / "tests/e2e/xllm/deepseek/deepseek_v41_1017"
 
 
 @pytest.mark.parametrize("hosts", [("11.87.191.75", "11.87.191.121"), ("11.87.191.66", "11.87.191.68"), ("10.20.30.11", "10.20.30.12")])

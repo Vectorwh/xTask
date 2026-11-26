@@ -26,7 +26,7 @@ from xtask.core.xllm_service_config import (
 )
 from xtask.core.xllm_service_cluster import ManagedServiceProcess, XllmServiceCluster
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "tools/manage_xllm_service_process.py"
 
 

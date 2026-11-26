@@ -1120,7 +1120,7 @@ class AisbenchScriptGenerationTests(unittest.TestCase):
         import importlib.util
 
         module_path = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "xtask"
             / "datasets"
             / "custom"
@@ -1504,7 +1504,7 @@ class ExternalEndpointExampleTests(unittest.TestCase):
     """The shipped domain-endpoint example must keep exercising url mode."""
 
     EXAMPLE = (
-        Path(__file__).resolve().parent
+        Path(__file__).resolve().parent.parent
         / "e2e" / "xllm" / "examples" / "yaml_authoring"
         / "43_external_aisbench_gpqa_acc_domain.yaml"
     )

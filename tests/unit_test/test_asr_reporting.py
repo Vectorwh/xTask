@@ -325,7 +325,7 @@ class ASRRemoteArchiveTests(unittest.TestCase):
 class ASRDashboardTests(unittest.TestCase):
     def test_main_optional_hook_routes_asr_without_overwriting_unknown_version(self):
         import main
-        root = Path(__file__).resolve().parents[1] / "third_party/bench-reporter"
+        root = Path(__file__).resolve().parents[2] / "third_party/bench-reporter"
         sys.path.insert(0, str(root))
         try:
             from bench_reporter import integration
@@ -341,7 +341,7 @@ class ASRDashboardTests(unittest.TestCase):
             sys.path.remove(str(root))
 
     def test_opt_in_adapter_preserves_asr_units_and_has_no_fake_accuracy(self):
-        root = Path(__file__).resolve().parents[1] / "third_party/bench-reporter"
+        root = Path(__file__).resolve().parents[2] / "third_party/bench-reporter"
         sys.path.insert(0, str(root))
         try:
             from bench_reporter import integration

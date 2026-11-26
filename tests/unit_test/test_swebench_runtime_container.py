@@ -86,12 +86,12 @@ class DriverTests(unittest.TestCase):
 
         for name in ("28_single_aisbench_swebench", "31_single_aisbench_swebench_dsv4"):
             with self.subTest(case=name):
-                path = Path(__file__).parent / "e2e/xllm/examples/yaml_authoring" / f"{name}.yaml"
+                path = Path(__file__).parent.parent / "e2e/xllm/examples/yaml_authoring" / f"{name}.yaml"
                 swe = yaml.safe_load(path.read_text(encoding="utf-8"))["benchmark"]["acc"]
                 self.assertNotIn("setup", swe)
                 self.assertNotIn("name", swe["runner"]["runtime_container"])
                 self.assertEqual(swe["runner"]["runtime_container"]["image"], IMAGE)
-        external = Path(__file__).parent / "e2e/xllm/examples/yaml_authoring/29_external_aisbench_swebench.yaml"
+        external = Path(__file__).parent.parent / "e2e/xllm/examples/yaml_authoring/29_external_aisbench_swebench.yaml"
         swe = yaml.safe_load(external.read_text(encoding="utf-8"))["benchmark"]["acc"]
         self.assertNotIn("runtime_container", swe["runner"])
 
