@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -624,6 +625,19 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertNotIn("{DICT_CONF_EXTENSIBLE}", content)
             # 不写入 gflags 透传（dict.conf 字段非 gflags 参数）
             self.assertNotIn("--ps_jsf_prefix=", content)
+            # 注释中的占位符引用不应被替换为多行片段导致注释泄漏
+            # （泄漏行失去 # 前缀会被 shell 当作命令执行）。
+            # 合法行仅为注释或 heredoc 内的纯 JSON 行（行尾无注释文字）。
+            json_line_re = re.compile(
+                r'^\s*"ps_jsf_prefix":\s*"[^"]*"\s*$'
+            )
+            for line in content.splitlines():
+                if '"ps_jsf_prefix"' in line:
+                    self.assertTrue(
+                        line.lstrip().startswith("#")
+                        or json_line_re.match(line),
+                        f"ps_jsf_prefix 泄漏到非注释非 JSON 行: {line!r}",
+                    )
 
     def test_extensiable_param_dict_conf_empty(self):
         """无 dict_conf 分组时 dict.conf 保持基础三字段结构。

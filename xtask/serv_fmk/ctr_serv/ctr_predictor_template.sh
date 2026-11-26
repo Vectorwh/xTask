@@ -234,9 +234,9 @@ $CTR_EXTENSIABLE_GFLAGS
 
 # 4. 更新模型注册 dict.conf
 # 直接写入 {MODEL_PATH}，LocalVersionManager 自行扫描其下数字版本号子目录加载模型。
-# {DICT_CONF_EXTENSIBLE} 非空时渲染为 dict.conf 扩展字段（JSON 片段），
-# 配置入口 serving_extensiable_param.dict_conf 子字典（如 ps_jsf_prefix），
-# 为空时整个占位符替换为空串，dict.conf 保持基础三字段结构。
+# DICT_CONF_EXTENSIBLE 占位符（下方 update_interval 行末）非空时渲染为
+# dict.conf 扩展字段（JSON 片段），配置入口 serving_extensiable_param.dict_conf
+# 子字典（如 ps_jsf_prefix）；为空时替换为空串，dict.conf 保持基础三字段结构。
 cat > "${DICT_CONF_FILE}" << EOF
 [
   {
