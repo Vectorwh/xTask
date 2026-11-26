@@ -2027,9 +2027,9 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             # remoteps 专用参数（分组形式，与 serving 风格统一）
             "9n_remoteps_extensiable_param": {
                 "gflags": {"business_domain": "simple"},
-                # dict_conf 组对 remoteps 无效（模板无 dict.conf），
-                # 不应导致报错或内容泄漏
-                "dict_conf": {"ps_jsf_prefix": "should-not-appear"},
+                # dict_conf 组：ps_jsf_prefix 由 Python 解析注入 platform 别名
+                # （remoteps 模板无 dict.conf 占位符，不写入脚本文件）
+                "dict_conf": {"ps_jsf_prefix": "rps-test-prefix"},
             },
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -2052,15 +2052,17 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # gflags 组参数写入 remoteps gflags（sed 原地更新命令含目标值；
         # heredoc 中模板占位值仍在，sed 在运行时覆盖）
         self.assertIn("--business_domain=simple", rps_content)
-        # dict_conf 组不生效：内容不泄漏到 remoteps 脚本
-        self.assertNotIn("should-not-appear", rps_content)
+        # dict_conf 组的 ps_jsf_prefix 注入 platform 别名
+        # （remoteps 侧优先：rps-test-prefix-shard0-1）
+        self.assertIn("-platform=rps-test-prefix-shard0-1", rps_content)
         # 与 9n_predictor_extensiable_param 隔离：predictor 的 gflags 参数不泄漏
         self.assertNotIn("pred-test-alias", rps_content)
-        # 注：PS_JSF_PREFIX 是 predictor/remoteps 共享配置，
-        # remoteps platform 别名用它拼接（pred-test-prefix-shard0-1），
-        # 属设计行为，不算泄漏
         # predictor 脚本含自己的参数
         self.assertIn("--platform=pred-test-alias", pred_content)
+        # predictor dict.conf 反向读取 remoteps 侧 ps_jsf_prefix
+        # （remoteps 侧优先，覆盖 predictor 侧 pred-test-prefix）
+        self.assertIn('"ps_jsf_prefix": "rps-test-prefix"', pred_content)
+        self.assertNotIn('"ps_jsf_prefix": "pred-test-prefix"', pred_content)
 
     def test_remoteps_template_shard_params_substituted(self):
         """remoteps 模板分片展开后 ps_id/ps_count 按分片替换。"""
@@ -2164,7 +2166,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
 
         predictor+remoteps 协同模式：remoteps 向 JSF 注册中心注册
         {ps_jsf_prefix}-shard{i}-{n} 别名，predictor 按同格式发现。
-        PS_JSF_PREFIX 从 9n_predictor_extensiable_param 解析（两服务共享配置）。
+        PS_JSF_PREFIX 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2177,7 +2179,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
         task_config = {
             "hardware_type": "gpu", "port": 9010,
-            "9n_predictor_extensiable_param": {
+            "9n_remoteps_extensiable_param": {
                 "dict_conf": {
                     "ps_jsf_prefix": "pred-gp-g36281m115486-ht",
                 },
@@ -2212,7 +2214,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         """未配置 ps_jsf_prefix 时 remoteps platform 用防呆默认值。
 
         默认前缀 xtask-ctr-test 不与生产别名冲突；
-        扁平键 9n_predictor_extensiable_param.ps_jsf_prefix 作为回退源。
+        remoteps 侧优先，predictor 侧扁平键作为回退源（向后兼容）。
         """
         defaults = dict(self.MOCK_DEFAULTS)
         defaults["remoteps_home"] = "/workspace/9n_remoteps"
@@ -2223,7 +2225,7 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 "image_name": "rps-img", "gpus": "", "shm_size": "4g",
                 "optional": False, "shard_count": 1}]
         )
-        # 场景 1：无 9n_predictor_extensiable_param → 防呆默认值
+        # 场景 1：无任何 extensiable_param → 防呆默认值
         task_config = {"hardware_type": "gpu", "port": 9010}
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(
@@ -2244,7 +2246,32 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             )
             self.assertNotIn("{PS_JSF_PREFIX}", content)
 
-        # 场景 2：扁平键 ps_jsf_prefix → 回退解析
+        # 场景 2：remoteps 侧扁平键 ps_jsf_prefix → 解析（新位置）
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "9n_remoteps_extensiable_param": {
+                "ps_jsf_prefix": "rps-flat-prefix-ht",
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            script_path = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(script_path) as f:
+                content = f.read()
+            self.assertIn(
+                "-platform=rps-flat-prefix-ht-shard0-1", content
+            )
+
+        # 场景 3：predictor 侧扁平键 ps_jsf_prefix → 回退解析（向后兼容）
         task_config = {
             "hardware_type": "gpu", "port": 9010,
             "9n_predictor_extensiable_param": {
@@ -2268,6 +2295,62 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             self.assertIn(
                 "-platform=flat-prefix-ht-shard0-1", content
             )
+
+    def test_predictor_dict_conf_ps_jsf_prefix_reverse_read(self):
+        """predictor dict.conf 从 9n_remoteps_extensiable_param 反向读取 ps_jsf_prefix。
+
+        ps_jsf_prefix 由 remoteps 定义（9n_remoteps_extensiable_param.dict_conf），
+        predictor dict.conf 反向读取同值（predictor 按 {ps_jsf_prefix}-shard{i}-{n}
+        发现 remoteps），确保两服务别名始终同源。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 2}]
+        )
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "9n_remoteps_extensiable_param": {
+                "dict_conf": {
+                    "ps_jsf_prefix": "pred-gp-g36281m115486-ht",
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+            # predictor dict.conf 反向读取 remoteps 侧 ps_jsf_prefix
+            self.assertIn(
+                '"ps_jsf_prefix": "pred-gp-g36281m115486-ht"', pred_content
+            )
+            # 不写入 gflags 透传（dict.conf 字段非 gflags 参数）
+            self.assertNotIn("--ps_jsf_prefix=", pred_content)
+            # remoteps platform 别名同源
+            for idx in range(2):
+                rps_script = os.path.join(
+                    tmp, f"start_ctr_9n_remoteps-{idx}.sh"
+                )
+                with open(rps_script) as f:
+                    rps_content = f.read()
+                self.assertIn(
+                    f"-platform=pred-gp-g36281m115486-ht-shard{idx}-2",
+                    rps_content,
+                )
 
     def test_featureserver_template_fs_config_model_configs(self):
         """featureserver 模板生成 fs_config.json modelConfigs 数组。

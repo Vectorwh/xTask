@@ -1033,6 +1033,31 @@ def _render_dict_conf_ext(dict_conf_fields):
     return ",\n" + ",\n".join(parts)
 
 
+def _resolve_ps_jsf_prefix(config):
+    """解析 ps_jsf_prefix（remoteps JSF 别名前缀）。
+
+    remoteps 定义自己的别名，predictor dict.conf 从同一来源获取
+    （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
+    优先级：
+      1. 9n_remoteps_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
+      2. 9n_remoteps_extensiable_param.ps_jsf_prefix（扁平形式）
+      3. 9n_predictor_extensiable_param.dict_conf.ps_jsf_prefix（向后兼容）
+      4. 9n_predictor_extensiable_param.ps_jsf_prefix（扁平形式）
+      5. 默认 xtask-ctr-test（防呆，不与生产别名冲突）
+    """
+    remoteps_ext = config.get("9n_remoteps_extensiable_param", {}) or {}
+    remoteps_dict_conf = remoteps_ext.get("dict_conf", {}) or {}
+    predictor_ext = config.get("9n_predictor_extensiable_param", {}) or {}
+    predictor_dict_conf = predictor_ext.get("dict_conf", {}) or {}
+    return (
+        remoteps_dict_conf.get("ps_jsf_prefix", "")
+        or remoteps_ext.get("ps_jsf_prefix", "")
+        or predictor_dict_conf.get("ps_jsf_prefix", "")
+        or predictor_ext.get("ps_jsf_prefix", "")
+        or "xtask-ctr-test"
+    )
+
+
 def _build_script_params(config, output_file_path=None):
     """构建模板替换参数。"""
     defaults = _load_ctr_config_defaults()
@@ -1175,18 +1200,9 @@ def _build_service_script_params(
         # PS_JSF_PREFIX: remoteps 向 JSF 注册中心注册的别名前缀，
         # 必须与 predictor dict.conf 中 ps_jsf_prefix 一致
         # （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
-        # 从 9n_predictor_extensiable_param 解析（predictor/remoteps 共享配置）：
-        #   1. 9n_predictor_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
-        #   2. 9n_predictor_extensiable_param.ps_jsf_prefix（扁平形式）
-        #   3. 默认 xtask-ctr-test（防呆，不与生产别名冲突）
-        serving_ext = config.get("9n_predictor_extensiable_param", {}) or {}
-        dict_conf_ext = serving_ext.get("dict_conf", {}) or {}
-        ps_jsf_prefix = (
-            dict_conf_ext.get("ps_jsf_prefix", "")
-            or serving_ext.get("ps_jsf_prefix", "")
-            or "xtask-ctr-test"
-        )
-        params["PS_JSF_PREFIX"] = ps_jsf_prefix
+        # 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名），
+        # 回退 9n_predictor_extensiable_param（向后兼容），见 _resolve_ps_jsf_prefix。
+        params["PS_JSF_PREFIX"] = _resolve_ps_jsf_prefix(config)
 
     return params
 
@@ -1224,9 +1240,22 @@ def generate_ctr_script(
     # DICT_CONF_EXTENSIBLE 占位符）。
     grouped_ext = _split_extensiable_param(extensiable_param)
     gflags_ext = grouped_ext.get("gflags", {})
-    params["DICT_CONF_EXTENSIBLE"] = _render_dict_conf_ext(
-        grouped_ext.get("dict_conf", {})
+    dict_conf_ext = dict(grouped_ext.get("dict_conf", {}))
+
+    # ps_jsf_prefix 反向读取：remoteps 定义自己的别名（9n_remoteps_extensiable_param），
+    # predictor dict.conf 从 remoteps 配置获取（predictor 按 {ps_jsf_prefix}-shard{i}-{n}
+    # 发现 remoteps）。remoteps 侧优先（与 _resolve_ps_jsf_prefix 一致，确保两服务
+    # 别名始终同源），predictor 侧配置向后兼容（predictor_only 模式连生产 PS）。
+    remoteps_ext = config.get("9n_remoteps_extensiable_param", {}) or {}
+    remoteps_dict_conf = remoteps_ext.get("dict_conf", {}) or {}
+    remoteps_ps_jsf_prefix = (
+        remoteps_dict_conf.get("ps_jsf_prefix", "")
+        or remoteps_ext.get("ps_jsf_prefix", "")
     )
+    if remoteps_ps_jsf_prefix:
+        dict_conf_ext["ps_jsf_prefix"] = remoteps_ps_jsf_prefix
+
+    params["DICT_CONF_EXTENSIBLE"] = _render_dict_conf_ext(dict_conf_ext)
 
     template_path = os.path.join(
         "xtask/serv_fmk/ctr_serv/", template_name
