@@ -47,8 +47,9 @@ serving_extensiable_param:          # predictor 扩展参数，按目标配置�
     business_domain: simple         # 业务域：与 jimdb 版本 key 前缀一致（simple:unirank-v2-8layer-combo-v6-online），predictor 与 remoteps 必须相同
   dict_conf:                        # dict.conf 模型注册扩展字段（渲染到 JSON，不写入 gflags）
     ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps，remoteps platform 别名同源（predictor/remoteps 共享此配置）
-9n_remoteps_extensiable_param:      # remoteps 扩展参数（与 serving_extensiable_param 隔离）
-  business_domain: simple           # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name）
+9n_remoteps_extensiable_param:      # remoteps 扩展参数（与 serving_extensiable_param 隔离，同样支持 gflags/dict_conf 分组）
+  gflags:                           # gflags 覆盖（写入 9n_remoteps.gflags；remoteps 模板无 dict.conf，dict_conf 组不生效）
+    business_domain: simple         # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name，覆盖模板测试占位值）
 # jimdb 凭据说明：predictor/remoteps 模板默认预发 space（28531/3451446873081173308），
 # 与生产 space（15181）物理隔离；需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token。
 # JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），

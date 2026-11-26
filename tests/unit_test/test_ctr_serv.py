@@ -1991,6 +1991,71 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # predictor 脚本含 predictor 专用参数
         self.assertIn("pred-test-alias", pred_content)
 
+    def test_remoteps_extensiable_param_grouped_gflags(self):
+        """9n_remoteps_extensiable_param 分组形式：gflags 组写入 gflags 文件。
+
+        与 serving_extensiable_param 走同一套 _split_extensiable_param，
+        支持 gflags/dict_conf 分组。remoteps 模板无 dict.conf，
+        dict_conf 组不生效（不渲染任何内容）；gflags 组参数 sed 原地
+        更新到 9n_remoteps.gflags。同时验证与 serving_extensiable_param
+        隔离（predictor 的参数不泄漏到 remoteps 脚本）。
+        """
+        defaults = dict(self.MOCK_DEFAULTS)
+        defaults["remoteps_home"] = "/workspace/9n_remoteps"
+        defaults["allinone_services"] = (
+            self.MOCK_DEFAULTS["allinone_services"]
+            + [{"name": "9n_remoteps", "port": 8010,
+                "script_template": "ctr_remoteps_template.sh",
+                "image_name": "rps-img", "gpus": "", "shm_size": "4g",
+                "optional": False, "shard_count": 1}]
+        )
+        task_config = {
+            "hardware_type": "gpu", "port": 9010,
+            "served_model_name": "test-model-001",
+            "model_path": "/data/test-model-001",
+            # predictor 专用参数（分组形式，含 dict_conf）
+            "serving_extensiable_param": {
+                "gflags": {"platform": "pred-test-alias"},
+                "dict_conf": {"ps_jsf_prefix": "pred-test-prefix"},
+            },
+            # remoteps 专用参数（分组形式，与 serving 风格统一）
+            "9n_remoteps_extensiable_param": {
+                "gflags": {"business_domain": "simple"},
+                # dict_conf 组对 remoteps 无效（模板无 dict.conf），
+                # 不应导致报错或内容泄漏
+                "dict_conf": {"ps_jsf_prefix": "should-not-appear"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ), mock.patch.object(
+                ctr, "_load_ctr_config_defaults", return_value=defaults,
+            ):
+                commands = ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+            rps_script = os.path.join(tmp, "start_ctr_9n_remoteps.sh")
+            with open(rps_script) as f:
+                rps_content = f.read()
+            pred_script = os.path.join(tmp, "start_ctr_9n_predictor.sh")
+            with open(pred_script) as f:
+                pred_content = f.read()
+        # gflags 组参数写入 remoteps gflags（sed 原地更新命令含目标值；
+        # heredoc 中模板占位值仍在，sed 在运行时覆盖）
+        self.assertIn("--business_domain=simple", rps_content)
+        # dict_conf 组不生效：内容不泄漏到 remoteps 脚本
+        self.assertNotIn("should-not-appear", rps_content)
+        # 与 serving_extensiable_param 隔离：predictor 的 gflags 参数不泄漏
+        self.assertNotIn("pred-test-alias", rps_content)
+        # 注：PS_JSF_PREFIX 是 predictor/remoteps 共享配置，
+        # remoteps platform 别名用它拼接（pred-test-prefix-shard0-1），
+        # 属设计行为，不算泄漏
+        # predictor 脚本含自己的参数
+        self.assertIn("--platform=pred-test-alias", pred_content)
+
     def test_remoteps_template_shard_params_substituted(self):
         """remoteps 模板分片展开后 ps_id/ps_count 按分片替换。"""
         defaults = dict(self.MOCK_DEFAULTS)
