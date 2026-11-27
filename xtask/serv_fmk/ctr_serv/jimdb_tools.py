@@ -15,10 +15,17 @@ PB 序列化由 proto/model_version.proto 重新生成（protoc 29.3 + protobuf 
 import logging
 import time
 
-import redis
-from google.protobuf import json_format
+try:
+    import redis
+except ImportError:  # 运行环境未安装 redis 包时允许模块导入，实际使用时报错降级
+    redis = None
 
-from xtask.serv_fmk.ctr_serv.proto import model_version_pb2
+try:
+    from google.protobuf import json_format
+    from xtask.serv_fmk.ctr_serv.proto import model_version_pb2
+except ImportError:  # 运行环境未安装 protobuf 包时允许模块导入，实际使用时降级报错
+    json_format = None
+    model_version_pb2 = None
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +82,11 @@ class JimdbModelVersionClient(object):
     # ------------------------------------------------------------------
     def _get_client(self):
         """惰性创建 redis 客户端（ConnectionPool + StrictRedis）。"""
+        if redis is None:
+            raise ImportError(
+                "redis 包未安装，jimdb 功能不可用；"
+                "请 pip install redis 或忽略此告警（不影响主流程）"
+            )
         if self._client is None:
             self._pool = redis.ConnectionPool(
                 host=self.host, port=self.port, password=self.password
@@ -90,7 +102,7 @@ class JimdbModelVersionClient(object):
         """
         try:
             return self._get_client().ping()
-        except redis.RedisError as exc:
+        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
             logger.warning("jimdb ping failed (%s:%s): %s",
                            self.host, self.port, exc)
             return False
@@ -117,6 +129,11 @@ class JimdbModelVersionClient(object):
         Returns:
             model_version_pb2.ModelVersionInCfgCenter
         """
+        if model_version_pb2 is None:
+            raise ImportError(
+                "protobuf 包未安装，jimdb 版本指针功能不可用；"
+                "请 pip install protobuf"
+            )
         if track_ts is None:
             track_ts = int(time.time())
         msg = model_version_pb2.ModelVersionInCfgCenter()
@@ -141,7 +158,11 @@ class JimdbModelVersionClient(object):
         Returns:
             bool: 写入成功返回 True。
         """
-        msg = self.build_version_message(version_dir, shard_num, track_ts)
+        try:
+            msg = self.build_version_message(version_dir, shard_num, track_ts)
+        except ImportError as exc:
+            logger.error("jimdb set %s failed: %s", key, exc)
+            return False
         return self.set_model_version_pb(key, msg)
 
     def set_model_version_from_json(self, key, json_config):
@@ -166,6 +187,12 @@ class JimdbModelVersionClient(object):
         Returns:
             bool: 写入成功返回 True。
         """
+        if model_version_pb2 is None or json_format is None:
+            logger.error(
+                "jimdb set %s failed: protobuf 包未安装，jimdb 版本指针功能不可用；"
+                "请 pip install protobuf", key,
+            )
+            return False
         msg = model_version_pb2.ModelVersionInCfgCenter()
         json_format.ParseDict(json_config, msg)
         return self.set_model_version_pb(key, msg)
@@ -188,7 +215,7 @@ class JimdbModelVersionClient(object):
                         message.serving_version.major_version.version,
                         message.shard_num, result)
             return bool(result)
-        except (redis.RedisError, Exception) as exc:
+        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
             logger.error("jimdb set %s failed: %s", key, exc)
             return False
 
@@ -202,6 +229,11 @@ class JimdbModelVersionClient(object):
             dict: camelCase JSON 格式的版本信息；key 不存在或出错返回 None。
         """
         try:
+            if model_version_pb2 is None or json_format is None:
+                raise ImportError(
+                    "protobuf 包未安装，jimdb 版本指针功能不可用；"
+                    "请 pip install protobuf"
+                )
             raw = self._get_client().get(key)
             if raw is None:
                 logger.info("jimdb get %s: key not found.", key)
@@ -209,7 +241,7 @@ class JimdbModelVersionClient(object):
             msg = model_version_pb2.ModelVersionInCfgCenter()
             msg.ParseFromString(raw)
             return json_format.MessageToDict(msg)
-        except (redis.RedisError, Exception) as exc:
+        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
             logger.error("jimdb get %s failed: %s", key, exc)
             return None
 
@@ -226,6 +258,6 @@ class JimdbModelVersionClient(object):
             result = self._get_client().delete(key)
             logger.info("jimdb delete %s (deleted=%s)", key, result)
             return bool(result)
-        except (redis.RedisError, Exception) as exc:
+        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
             logger.error("jimdb delete %s failed: %s", key, exc)
             return False
