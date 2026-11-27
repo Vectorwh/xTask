@@ -3683,6 +3683,20 @@ def _start_ctr_allinone_services(context):
     allinone_containers = state["ctr_allinone_containers"]
     service_commands = state["startup_cmd"]
 
+    # jimdb 版本指针写入（predictor VVM 发现 remoteps 的前置条件）：
+    # 部署 remoteps 且 predictor enable_vvm=true 时，predictor 启动即从
+    # jimdb 读取版本指针，必须在服务启动前写入。失败不阻断流程
+    # （predictor 启动报错会暴露根因，日志中 jimdb 错误可快速定位）。
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        prepare_jimdb_version_pointer,
+    )
+
+    if not prepare_jimdb_version_pointer(task_config):
+        logging.error(
+            "CTR allinone: jimdb version pointer write failed; "
+            "predictor with enable_vvm=true may fail to discover remoteps."
+        )
+
     # 依次在各服务容器中执行启动命令
     for svc_cmd in service_commands:
         name = svc_cmd.get("name", "")

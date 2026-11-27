@@ -1,0 +1,34 @@
+// CTR jimdb 模型版本指针消息定义。
+// 从 9n-onlineps jimdb_tools/model_version_mgmt_service.proto 还原的最小子集，
+// 仅包含 jimdb set/get 所需消息（ModelVersionInCfgCenter 及其依赖）。
+// package/消息名/字段编号与 C++ 端保持一致，确保 wire format 兼容。
+syntax = "proto3";
+
+package lightps;
+
+// 时间戳（对应 google.protobuf.Timestamp 的本地定义）。
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}
+
+// 模型版本信息（版本目录名 + CFS 路径）。
+message VersionInfo {
+  string version = 1;  // CFS 版本目录名
+  string path = 2;     // CFS 路径（与 version 相同）
+}
+
+// 模型版本详情。
+message ModelVersionInfo {
+  VersionInfo major_version = 1;         // 主版本
+  repeated VersionInfo inc_versions = 2; // 增量版本列表
+  Timestamp track_ts = 3;                // 版本跟踪时间戳
+  uint64 term = 4;                       // 任期（选举用）
+}
+
+// jimdb 中存储的模型版本指针（key = business_domain:model_id）。
+message ModelVersionInCfgCenter {
+  ModelVersionInfo serving_version = 1; // 当前服务版本
+  ModelVersionInfo backup_version = 2;  // 备份版本
+  int32 shard_num = 3;                  // 分片数
+}

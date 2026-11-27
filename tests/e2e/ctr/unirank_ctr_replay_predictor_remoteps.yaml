@@ -3,10 +3,13 @@
 # predictor + remoteps 协同部署：predictor 通过 jimdb 版本管理（enable_vvm=true）
 # 发现 remoteps 参数服务，remoteps 向 JSF 注册中心注册 {ps_jsf_prefix}-shard{i}-{n} 别名。
 #
-# 前置条件（jimdb 版本写入，独立于 xTask）：
-#   需预先向预发 jimdb（space_id=28531）写入模型版本指针，
+# jimdb 版本指针自动写入（xTask 集成，无需手动前置）：
+#   服务启动前 xTask 自动向预发 jimdb（space_id=28531）写入模型版本指针，
 #   key 格式 {business_domain}:{model_id} = simple:unirank-v2-8layer-combo-v6-online，
 #   value 为 lightps::ModelVersionInCfgCenter protobuf 二进制序列化。
+#   版本目录默认 "1"（model_version 可覆盖），分片数取 9n_remoteps_shard_count。
+#   连接参数默认预发（与模板 gflag 一致），可通过 extensiable_param.gflags
+#   的 jimdb_space_id/jimdb_token 覆盖。
 #
 # 使用 Sharingan 流量回放（replay）评测模型精度：moduleinfo + traffic_signs
 # 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。

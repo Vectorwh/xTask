@@ -1497,6 +1497,166 @@ def generate_ctr_serv_commands(
     return commands
 
 
+# ---------------------------------------------------------------------------
+# jimdb 模型版本指针（predictor VVM 发现 remoteps）
+# ---------------------------------------------------------------------------
+def _resolve_jimdb_gflags(config):
+    """从 extensiable_param.gflags 解析 jimdb 连接参数（space_id/token）。
+
+    predictor 与 remoteps 模板 gflag 默认值一致（预发 space 28531），
+    任一服务的 extensiable_param.gflags 覆盖即可生效。
+
+    Returns:
+        tuple: (space_id, token)，未配置返回 (None, None)。
+    """
+    for ext_key in (
+        "9n_predictor_extensiable_param", "9n_remoteps_extensiable_param"
+    ):
+        ext = config.get(ext_key) or {}
+        grouped = _split_extensiable_param(ext)
+        gflags = grouped.get("gflags", {})
+        space_id = gflags.get("jimdb_space_id")
+        token = gflags.get("jimdb_token")
+        if space_id and token:
+            return str(space_id), str(token)
+    return None, None
+
+
+def _resolve_enable_vvm(config):
+    """解析 predictor 是否启用 VVM（enable_vvm gflag）。
+
+    从 9n_predictor_extensiable_param 解析（gflags 组或扁平形式），
+    默认 false（enable_vvm=false 时 predictor 不读 jimdb）。
+    """
+    ext = config.get("9n_predictor_extensiable_param") or {}
+    grouped = _split_extensiable_param(ext)
+    gflags = grouped.get("gflags", {})
+    return bool(gflags.get("enable_vvm", False))
+
+
+def _resolve_business_domain(config):
+    """解析 business_domain（jimdb key 前缀）。
+
+    优先级：remoteps gflags → predictor gflags → "simple"。
+    predictor 与 remoteps 必须一致，取任一即可。
+    """
+    for ext_key in (
+        "9n_remoteps_extensiable_param", "9n_predictor_extensiable_param"
+    ):
+        ext = config.get(ext_key) or {}
+        grouped = _split_extensiable_param(ext)
+        gflags = grouped.get("gflags", {})
+        domain = gflags.get("business_domain")
+        if domain:
+            return str(domain)
+    return "simple"
+
+
+def _resolve_remoteps_shard_count(config, defaults=None):
+    """解析 remoteps 分片数（jimdb 版本指针 shard_num 字段）。
+
+    与 get_allinone_services 分片展开同源：
+    9n_remoteps_shard_count（task YAML 便捷覆盖）→
+    allinone_services 中 9n_remoteps 条目 shard_count → 1。
+    """
+    override = config.get("9n_remoteps_shard_count")
+    if override:
+        return int(override)
+    if defaults is None:
+        defaults = _load_ctr_config_defaults()
+    services = (
+        config.get("allinone_services")
+        or defaults.get("allinone_services")
+        or []
+    )
+    for svc in services:
+        if svc.get("name") == "9n_remoteps":
+            return int(svc.get("shard_count", 1) or 1)
+    return 1
+
+
+def prepare_jimdb_version_pointer(config, defaults=None):
+    """remoteps 部署前向 jimdb 写入模型版本指针（predictor VVM 发现用）。
+
+    当任务部署 9n_remoteps 且 predictor 启用 VVM（enable_vvm=true）时，
+    predictor 启动时从 jimdb 读取模型版本指针（key=business_domain:model_id）
+    才能发现 remoteps。本函数在服务启动前自动写入该指针，替代手动前置。
+
+    参数解析（与 _build_service_script_params 同源）：
+      - model_id: served_model_name → model_id
+      - business_domain: remoteps gflags → predictor gflags → "simple"
+      - version_dir: model_version 配置 → "1"
+        （LocalVersionManager 扫描 model_path 下数字目录，测试环境标准 "1"）
+      - shard_num: 9n_remoteps_shard_count → 服务条目 shard_count → 1
+      - jimdb 连接: extensiable_param.gflags.jimdb_space_id/jimdb_token
+        覆盖默认预发参数（space 28531，与模板 gflag 一致）
+
+    Args:
+        config: 任务 YAML 配置
+        defaults: ctr_config.json 默认值（None 时自动加载）
+
+    Returns:
+        bool: True=写入成功或无需写入（未部署 remoteps / 未启用 VVM）；
+        False=写入失败（model_id 缺失 / jimdb 不可达 / 验证失败）。
+    """
+    # 触发条件：部署 remoteps 且 predictor 启用 VVM
+    if not _is_remoteps_deployed(config, defaults):
+        return True
+    if not _resolve_enable_vvm(config):
+        logging.debug(
+            "jimdb version pointer skipped: predictor enable_vvm is false."
+        )
+        return True
+
+    model_id = config.get("served_model_name", config.get("model_id", ""))
+    if not model_id:
+        logging.error(
+            "jimdb version pointer: model_id is empty "
+            "(served_model_name/model_id not configured)."
+        )
+        return False
+
+    business_domain = _resolve_business_domain(config)
+    version_dir = str(config.get("model_version") or "1")
+    shard_num = _resolve_remoteps_shard_count(config, defaults)
+
+    # jimdb 连接参数：extensiable_param 覆盖默认预发
+    space_id, token = _resolve_jimdb_gflags(config)
+    password = None
+    if space_id and token:
+        password = "jim://{}/{}".format(token, space_id)
+
+    from xtask.serv_fmk.ctr_serv.jimdb_tools import (
+        JimdbModelVersionClient, build_jimdb_key,
+    )
+
+    key = build_jimdb_key(business_domain, model_id)
+    client = JimdbModelVersionClient(password=password)
+    try:
+        ok = client.set_model_version(key, version_dir, shard_num=shard_num)
+        if not ok:
+            logging.error(
+                "jimdb version pointer write failed: key=%s version=%s "
+                "shard_num=%s", key, version_dir, shard_num,
+            )
+            return False
+        # 写入后读回验证（确保 predictor 启动时可读到）
+        verify = client.get_model_version(key)
+        if verify is None:
+            logging.error(
+                "jimdb version pointer verify failed (get returned None): "
+                "key=%s", key,
+            )
+            return False
+        logging.info(
+            "jimdb version pointer ready: key=%s version=%s shard_num=%s",
+            key, version_dir, shard_num,
+        )
+        return True
+    finally:
+        client.close()
+
+
 def check_ctr_serv_ready(host, port, endpoint="brpc_metrics", timeout=5):
     """检测 CTR 服务是否就绪（HTTP GET /brpc_metrics 返回 200）。
 

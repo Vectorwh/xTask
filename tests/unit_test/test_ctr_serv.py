@@ -3975,5 +3975,278 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         self.assertEqual(rps1["hw_type"], "cpu")
 
 
+class ResolveJimdbParamsTests(unittest.TestCase):
+    """jimdb 版本指针参数解析辅助函数测试。"""
+
+    def test_resolve_jimdb_gflags_from_predictor(self):
+        config = {"9n_predictor_extensiable_param": {
+            "gflags": {"jimdb_space_id": "15181",
+                       "jimdb_token": "2855592146199021307"},
+        }}
+        space, token = ctr._resolve_jimdb_gflags(config)
+        self.assertEqual(space, "15181")
+        self.assertEqual(token, "2855592146199021307")
+
+    def test_resolve_jimdb_gflags_from_remoteps(self):
+        config = {"9n_remoteps_extensiable_param": {
+            "gflags": {"jimdb_space_id": "999", "jimdb_token": "tok"},
+        }}
+        space, token = ctr._resolve_jimdb_gflags(config)
+        self.assertEqual(space, "999")
+        self.assertEqual(token, "tok")
+
+    def test_resolve_jimdb_gflags_predictor_takes_priority(self):
+        config = {
+            "9n_predictor_extensiable_param": {
+                "gflags": {"jimdb_space_id": "111", "jimdb_token": "t1"},
+            },
+            "9n_remoteps_extensiable_param": {
+                "gflags": {"jimdb_space_id": "222", "jimdb_token": "t2"},
+            },
+        }
+        space, token = ctr._resolve_jimdb_gflags(config)
+        self.assertEqual(space, "111")
+
+    def test_resolve_jimdb_gflags_none_when_unconfigured(self):
+        self.assertEqual(ctr._resolve_jimdb_gflags({}), (None, None))
+
+    def test_resolve_jimdb_gflags_partial_token_returns_none(self):
+        """space_id 有但 token 缺失时返回 (None, None)（不拼半截 password）。"""
+        config = {"9n_predictor_extensiable_param": {
+            "gflags": {"jimdb_space_id": "15181"},
+        }}
+        self.assertEqual(ctr._resolve_jimdb_gflags(config), (None, None))
+
+    def test_resolve_enable_vvm_true(self):
+        config = {"9n_predictor_extensiable_param": {
+            "gflags": {"enable_vvm": True},
+        }}
+        self.assertTrue(ctr._resolve_enable_vvm(config))
+
+    def test_resolve_enable_vvm_false_by_default(self):
+        self.assertFalse(ctr._resolve_enable_vvm({}))
+
+    def test_resolve_enable_vvm_flat_form(self):
+        """扁平形式（非 gflags 分组）也能解析。"""
+        config = {"9n_predictor_extensiable_param": {"enable_vvm": True}}
+        self.assertTrue(ctr._resolve_enable_vvm(config))
+
+    def test_resolve_business_domain_from_remoteps(self):
+        config = {
+            "9n_remoteps_extensiable_param": {
+                "gflags": {"business_domain": "domain-rps"},
+            },
+            "9n_predictor_extensiable_param": {
+                "gflags": {"business_domain": "domain-pred"},
+            },
+        }
+        self.assertEqual(ctr._resolve_business_domain(config), "domain-rps")
+
+    def test_resolve_business_domain_falls_back_to_predictor(self):
+        config = {"9n_predictor_extensiable_param": {
+            "gflags": {"business_domain": "domain-pred"},
+        }}
+        self.assertEqual(ctr._resolve_business_domain(config), "domain-pred")
+
+    def test_resolve_business_domain_defaults_to_simple(self):
+        self.assertEqual(ctr._resolve_business_domain({}), "simple")
+
+    def test_resolve_remoteps_shard_count_from_override(self):
+        config = {"9n_remoteps_shard_count": 4}
+        self.assertEqual(
+            ctr._resolve_remoteps_shard_count(config, defaults={}), 4
+        )
+
+    def test_resolve_remoteps_shard_count_from_defaults_entry(self):
+        defaults = {"allinone_services": [
+            {"name": "9n_remoteps", "shard_count": 3},
+        ]}
+        self.assertEqual(ctr._resolve_remoteps_shard_count({}, defaults), 3)
+
+    def test_resolve_remoteps_shard_count_defaults_to_one(self):
+        self.assertEqual(ctr._resolve_remoteps_shard_count({}, {}), 1)
+
+
+class PrepareJimdbVersionPointerTests(unittest.TestCase):
+    """prepare_jimdb_version_pointer 单元测试。"""
+
+    DEFAULTS = {
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": True,
+             "enable_key": "enable_remoteps", "shard_count": 1},
+        ],
+    }
+
+    def _remoteps_vvm_config(self, **overrides):
+        """构造部署 remoteps + predictor enable_vvm=true 的标准配置。"""
+        config = {
+            "enable_remoteps": True,
+            "enabled_services": ["9n_predictor", "9n_remoteps"],
+            "served_model_name": "unirank-v2-8layer-combo-v6-online",
+            "9n_predictor_extensiable_param": {
+                "gflags": {"enable_vvm": True, "business_domain": "simple"},
+            },
+            "9n_remoteps_extensiable_param": {
+                "gflags": {"business_domain": "simple"},
+            },
+        }
+        config.update(overrides)
+        return config
+
+    def _patch_client(self, set_result=True, get_result="__default__"):
+        """patch jimdb_tools.JimdbModelVersionClient，返回 mock 实例。
+
+        get_result 默认 "__default__" 时返回正常 dict；显式传 None
+        模拟 key 读不到（区分"未指定"与"显式 None"）。
+        """
+        patcher = mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        )
+        client_cls = patcher.start()
+        instance = client_cls.return_value
+        instance.set_model_version.return_value = set_result
+        if get_result == "__default__":
+            get_result = {"servingVersion": {"majorVersion": {"version": "1"}}}
+        instance.get_model_version.return_value = get_result
+        self.addCleanup(patcher.stop)
+        return instance
+
+    # --- 触发条件 ---
+
+    def test_skip_when_remoteps_not_deployed(self):
+        config = {"enable_remoteps": False}
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        ) as client_cls:
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        client_cls.assert_not_called()
+
+    def test_skip_when_vvm_disabled(self):
+        config = self._remoteps_vvm_config()
+        config["9n_predictor_extensiable_param"]["gflags"]["enable_vvm"] = False
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        ) as client_cls:
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        client_cls.assert_not_called()
+
+    # --- 参数解析与写入 ---
+
+    def test_writes_with_resolved_params(self):
+        config = self._remoteps_vvm_config(model_version="2")
+        config["9n_remoteps_shard_count"] = 2
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        # key = business_domain:model_id
+        instance.set_model_version.assert_called_once_with(
+            "simple:unirank-v2-8layer-combo-v6-online",
+            "2", shard_num=2,
+        )
+
+    def test_defaults_version_one_shard_one(self):
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        instance.set_model_version.assert_called_once_with(
+            "simple:unirank-v2-8layer-combo-v6-online",
+            "1", shard_num=1,
+        )
+
+    def test_model_id_falls_back_to_model_id_key(self):
+        config = self._remoteps_vvm_config(model_id="fallback-id")
+        config.pop("served_model_name")
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        call_args = instance.set_model_version.call_args
+        self.assertTrue(call_args[0][0].endswith(":fallback-id"))
+
+    def test_model_id_empty_returns_false(self):
+        config = self._remoteps_vvm_config()
+        config.pop("served_model_name")
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertFalse(result)
+        instance.set_model_version.assert_not_called()
+
+    def test_password_from_gflags_override(self):
+        config = self._remoteps_vvm_config()
+        config["9n_predictor_extensiable_param"]["gflags"].update({
+            "jimdb_space_id": "15181",
+            "jimdb_token": "2855592146199021307",
+        })
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        ) as client_cls:
+            ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        client_cls.assert_called_once_with(
+            password="jim://2855592146199021307/15181"
+        )
+
+    def test_password_none_when_no_override(self):
+        """无 jimdb_space_id/jimdb_token 覆盖时 password=None（用预发默认）。"""
+        config = self._remoteps_vvm_config()
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        ) as client_cls:
+            ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        client_cls.assert_called_once_with(password=None)
+
+    # --- 写入与验证 ---
+
+    def test_write_success_returns_true(self):
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        instance.get_model_version.assert_called_once()
+
+    def test_write_failure_returns_false(self):
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client(set_result=False)
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertFalse(result)
+
+    def test_verify_failure_returns_false(self):
+        """set 成功但 get 返回 None（写入后读不到）→ False。"""
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client(get_result=None)
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertFalse(result)
+
+    def test_client_closed_after_call(self):
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client()
+        ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        instance.close.assert_called_once()
+
+    def test_client_closed_on_write_failure(self):
+        """写入失败时 finally 仍关闭连接。"""
+        config = self._remoteps_vvm_config()
+        instance = self._patch_client(set_result=False)
+        ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        instance.close.assert_called_once()
+
+    # --- 扁平形式 extensiable_param ---
+
+    def test_flat_extensiable_param_form(self):
+        """非分组形式的 extensiable_param（扁平键值）也能解析。"""
+        config = self._remoteps_vvm_config()
+        config["9n_predictor_extensiable_param"] = {
+            "enable_vvm": True, "business_domain": "flat-domain",
+        }
+        config["9n_remoteps_extensiable_param"] = {}
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        call_args = instance.set_model_version.call_args
+        self.assertTrue(call_args[0][0].startswith("flat-domain:"))
+
+
 if __name__ == "__main__":
     unittest.main()
