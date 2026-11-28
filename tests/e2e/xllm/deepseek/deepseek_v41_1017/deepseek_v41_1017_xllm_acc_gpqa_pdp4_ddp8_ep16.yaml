@@ -74,7 +74,8 @@ deployment:
       engram_config: '''{"cpu_offload":true,"dp_shared_memory":false}'''
       enable_graph_aux_hidden_states: true
       enable_fused_mc2: 1
-      draft_sampling_mode: greedy
+      # draft_sampling_mode: greedy  # 参数已由引擎 c913490a 删除(投机解码统一化),
+      # 新参数 enable_probabilistic_draft 默认 false = greedy argmax, 语义等价, 无需配置
       enable_dsa_cp: true
       expert_parallel_degree: 2
       enable_swa_bounded_replay: true
@@ -156,7 +157,8 @@ deployment:
       engram_config: '''{"cpu_offload":true,"dp_shared_memory":false}'''
       enable_graph_aux_hidden_states: true
       enable_fused_mc2: 1
-      draft_sampling_mode: greedy
+      # draft_sampling_mode: greedy  # 参数已由引擎 c913490a 删除(投机解码统一化),
+      # 新参数 enable_probabilistic_draft 默认 false = greedy argmax, 语义等价, 无需配置
       enable_dsa_cp: true
       expert_parallel_degree: 2
       enable_swa_bounded_replay: true
