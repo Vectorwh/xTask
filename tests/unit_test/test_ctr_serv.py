@@ -4171,6 +4171,83 @@ class PrepareJimdbVersionPointerTests(unittest.TestCase):
             "1", shard_num=1,
         )
 
+    # --- 版本目录自动探测 ---
+
+    def test_detect_version_dir_returns_max_digit(self):
+        """_detect_version_dir 扫描纯数字子目录取数值最大者。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        os.makedirs(os.path.join(root, "1"))
+        os.makedirs(os.path.join(root, "20261025123225299"))
+        # 非数字目录与文件应被忽略
+        os.makedirs(os.path.join(root, "update_version"))
+        open(os.path.join(root, "update_version.json"), "w").close()
+        result = ctr._detect_version_dir(root)
+        self.assertEqual(result, "20261025123225299")
+
+    def test_detect_version_dir_no_digit_dirs(self):
+        """无纯数字子目录（仅文件/非数字目录）→ None。"""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        os.makedirs(os.path.join(root, "update_version"))
+        open(os.path.join(root, "update_version.json"), "w").close()
+        self.assertIsNone(ctr._detect_version_dir(root))
+
+    def test_detect_version_dir_not_accessible(self):
+        """model_path 为空 / None / 不存在 → None。"""
+        self.assertIsNone(ctr._detect_version_dir(""))
+        self.assertIsNone(ctr._detect_version_dir(None))
+        self.assertIsNone(ctr._detect_version_dir("/nonexistent/path/xyz"))
+
+    def test_version_auto_detected_when_no_model_version(self):
+        """未配置 model_version 时自动探测 model_path 下版本目录。"""
+        config = self._remoteps_vvm_config(model_path="/mnt/cfs/model_ps")
+        with mock.patch.object(
+            ctr, "_detect_version_dir", return_value="20261025123225299"
+        ) as detect:
+            instance = self._patch_client()
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        detect.assert_called_once_with("/mnt/cfs/model_ps")
+        instance.set_model_version.assert_called_once_with(
+            "simple:unirank-v2-8layer-combo-v6-online",
+            "20261025123225299", shard_num=1,
+        )
+
+    def test_model_version_config_overrides_detection(self):
+        """model_version 显式配置优先于自动探测（不触发探测）。"""
+        config = self._remoteps_vvm_config(
+            model_path="/mnt/cfs/model_ps", model_version="42",
+        )
+        with mock.patch.object(
+            ctr, "_detect_version_dir", return_value="20261025123225299"
+        ) as detect:
+            instance = self._patch_client()
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        detect.assert_not_called()
+        instance.set_model_version.assert_called_once_with(
+            "simple:unirank-v2-8layer-combo-v6-online",
+            "42", shard_num=1,
+        )
+
+    def test_defaults_version_one_when_detect_fails(self):
+        """model_path 不可达且未配置 model_version → 兜底 "1"。"""
+        config = self._remoteps_vvm_config(model_path="/nonexistent/path")
+        with mock.patch.object(
+            ctr, "_detect_version_dir", return_value=None
+        ) as detect:
+            instance = self._patch_client()
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        detect.assert_called_once_with("/nonexistent/path")
+        instance.set_model_version.assert_called_once_with(
+            "simple:unirank-v2-8layer-combo-v6-online",
+            "1", shard_num=1,
+        )
+
     def test_model_id_falls_back_to_model_id_key(self):
         config = self._remoteps_vvm_config(model_id="fallback-id")
         config.pop("served_model_name")

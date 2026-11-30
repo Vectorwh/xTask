@@ -1577,6 +1577,36 @@ def _resolve_remoteps_shard_count(config, defaults=None):
     return 1
 
 
+def _detect_version_dir(model_path):
+    """从 CFS model_path 自动探测版本目录名（纯数字子目录取最大值）。
+
+    LocalVersionManager 只认真实目录（DT_DIR）+ 纯数字命名作为版本号子目录，
+    本函数采用相同规则扫描 model_path，取数值最大者（时间戳版本号越大越新）。
+
+    控制机未挂载 CFS 时 model_path 不可达，返回 None 由调用方兜底。
+
+    Args:
+        model_path: CFS 模型根目录（如 /mnt/cfs/.../unirank-v2-8layer-combo-v6-online_ps）。
+
+    Returns:
+        str: 版本目录名（如 "20261025123225299"）；不可达或无数字目录返回 None。
+    """
+    if not model_path:
+        return None
+    try:
+        if not os.path.isdir(model_path):
+            return None
+        candidates = [
+            name for name in os.listdir(model_path)
+            if name.isdigit() and os.path.isdir(os.path.join(model_path, name))
+        ]
+        if not candidates:
+            return None
+        return max(candidates, key=int)
+    except OSError:
+        return None
+
+
 def prepare_jimdb_version_pointer(config, defaults=None):
     """remoteps 部署前向 jimdb 写入模型版本指针（predictor VVM 发现用）。
 
@@ -1587,8 +1617,8 @@ def prepare_jimdb_version_pointer(config, defaults=None):
     参数解析（与 _build_service_script_params 同源）：
       - model_id: served_model_name → model_id
       - business_domain: remoteps gflags → predictor gflags → "simple"
-      - version_dir: model_version 配置 → "1"
-        （LocalVersionManager 扫描 model_path 下数字目录，测试环境标准 "1"）
+      - version_dir: model_version 配置 → 自动探测 model_path 下数字目录
+        （取最大值，如时间戳版本 20261025123225299）→ "1" 兜底
       - shard_num: 9n_remoteps_shard_count → 服务条目 shard_count → 1
       - jimdb 连接: extensiable_param.gflags.jimdb_space_id/jimdb_token/
         jimdb_cfs_url 覆盖默认预发参数（space 28531，与模板 gflag 一致）
@@ -1619,7 +1649,23 @@ def prepare_jimdb_version_pointer(config, defaults=None):
         return False
 
     business_domain = _resolve_business_domain(config)
-    version_dir = str(config.get("model_version") or "1")
+    version_dir = str(config.get("model_version") or "")
+    if not version_dir:
+        model_path = config.get("model_path", "")
+        detected = _detect_version_dir(model_path)
+        if detected:
+            version_dir = detected
+            logging.info(
+                "jimdb version pointer: auto-detected version_dir=%s from %s",
+                version_dir, model_path,
+            )
+        else:
+            version_dir = "1"
+            logging.warning(
+                "jimdb version pointer: model_version not configured and "
+                "auto-detect failed (model_path=%s not accessible or no digit "
+                "subdirs), defaulting to '1'", model_path,
+            )
     shard_num = _resolve_remoteps_shard_count(config, defaults)
 
     # jimdb 连接参数：extensiable_param 覆盖默认预发

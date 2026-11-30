@@ -8,7 +8,8 @@
 #   jimdb（space_id=28531）写入模型版本指针，
 #   key 格式 {business_domain}:{model_id} = simple:unirank-v2-8layer-combo-v6-online，
 #   value 为 lightps::ModelVersionInCfgCenter protobuf 二进制序列化。
-#   版本目录默认 "1"（model_version 可覆盖），分片数取 9n_remoteps_shard_count。
+#   版本目录：model_version 显式指定 → 否则自动探测 model_path 下纯数字子目录
+#   （取最大值，如时间戳版本 20261025123225299；控制机未挂载 CFS 时兜底 "1"），
 #   连接参数默认预发（与模板 gflag 一致），可通过 extensiable_param.gflags
 #   的 jimdb_space_id/jimdb_token/jimdb_cfs_url 覆盖（cfs_url 默认 cfs.jim.jd.local）。
 #
@@ -16,8 +17,9 @@
 # 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
 case_name: unirank_ctr_replay_predictor_remoteps
 engine_type: ctr                    # 必须为 ctr
-model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，predictor dict.conf / remoteps version_manager.conf 均直接写入，LocalVersionManager 自行扫描其下数字版本号子目录加载
-served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识（jimdb key 的 model_id 部分）
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online_ps  # 模型根目录，predictor dict.conf / remoteps version_manager.conf 均直接写入，LocalVersionManager 自行扫描其下数字版本号子目录加载
+served_model_name: unirank-v2-8layer-combo-v6-online_ps        # 模型标识（jimdb key 的 model_id 部分）
+model_version: "20261025123225299"      # CFS 实际版本子目录（时间戳格式，非 "1"）；不配置时自动探测 model_path 下纯数字子目录取最大值
 port: 8010                          # gRPC 服务端口（对齐生产 8010，覆盖 predictor 端口）
 hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
