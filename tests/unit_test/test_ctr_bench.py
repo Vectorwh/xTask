@@ -779,6 +779,21 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
             )
             self.assertNotIn("sys.exit(1)", content)
 
+    def test_replay_script_has_report_url(self):
+        """生成的 replay 脚本包含回放报告 URL 构造和打印逻辑。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_replay_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("import datetime", content)
+            self.assertIn("def build_report_url", content)
+            self.assertIn("/modelreport/", content)
+            self.assertIn("report_urls", content)
+            # dsl 含 traffic_sign 和 date 数组
+            self.assertIn('"traffic_sign"', content)
+            self.assertIn('"date"', content)
+
     def test_replay_shell_no_proto_chain(self):
         """replay-only shell 脚本不含 proto 编译链路（git clone/protoc/SSH）。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -963,6 +978,29 @@ class CtrBenchReplayPostProcessTests(unittest.TestCase):
             self.assertEqual(
                 len(result["sign_results"]["sign_a"]["badcases"]), 1
             )
+
+    def test_replay_post_process_report_urls(self):
+        """post process 提取 report_urls 并输出到结果。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._write_result(
+                tmp,
+                "ctr_replay_result.json",
+                {
+                    "overall_pass": True,
+                    "job": "xtask_789",
+                    "session_count": 1,
+                    "sign_results": {},
+                    "report_urls": {
+                        "sign_a": (
+                            "https://algo-devops.jd.com/modelreport/"
+                            "?project=p&job=xtask_789&dsl=%7B%22traffic_sign%22%3A%22sign_a%22%7D"
+                        ),
+                    },
+                },
+            )
+            result, _ = post.ctr_bench_replay_post_process({}, tmp, [])
+            self.assertIn("sign_a", result["report_urls"])
+            self.assertIn("/modelreport/", result["report_urls"]["sign_a"])
 
     def test_replay_post_process_missing_file(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -121,7 +121,6 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | 部署模式 | `allinone`（全量服务）/ `localps`（仅推理，连本地 PS）等 | `localps` |
 
 示例：
-- `unirank_ctr_replay_predictor_localps.yaml` — unirank 模型，流量回放，仅部署 9n_predictor（连本地生产 PS）
 - `twin_cross_ctr_acc_perf.yaml` — twin-cross 模型，精度 + 性能，默认全量部署
 
 `case_name` 建议与文件名（去 `.yaml`）保持一致。

@@ -17,6 +17,7 @@
 2. 轮询 GET /batchreplayed/query 至 Progress=100
 3. 汇总 DiffRate / Pass / Badcases → ctr_replay_result.json
 """
+import datetime
 import json
 import os
 import socket
@@ -267,6 +268,38 @@ def evaluate_results(results):
     return overall_pass, summary
 
 
+def build_report_url(job, traffic_sign):
+    """构造 Sharingan 回放报告页 URL。
+
+    报告页 base 为 {SHARINGAN_URL}/modelreport/，通过 query params 指定
+    project / job / dsl；dsl 为 URL 编码的 JSON，含 traffic_sign 和 date
+    数组（流量录制日期范围，默认昨天~今天）。
+
+    Args:
+        job: 回放 job 名（xtask_{timestamp}）
+        traffic_sign: 单个流量标识名
+
+    Returns:
+        报告页 URL 字符串
+    """
+    today = datetime.date.today()
+    yesterday = today - datetime.timedelta(days=1)
+    dsl = {
+        "traffic_sign": traffic_sign,
+        "date": [
+            yesterday.strftime("%Y-%m-%d"),
+            today.strftime("%Y-%m-%d"),
+        ],
+    }
+    params = {
+        "project": PROJECT,
+        "job": job,
+        "dsl": json.dumps(dsl, ensure_ascii=False),
+    }
+    query = urllib.parse.urlencode(params)
+    return f"{SHARINGAN_URL.rstrip('/')}/modelreport/?{query}"
+
+
 def run_replay_test():
     """流量回放测试入口。"""
     print("===== 开始 CTR 流量回放测试 =====")
@@ -291,10 +324,21 @@ def run_replay_test():
     summary["job"] = job
     summary["session_count"] = len(session_ids)
 
-    # 4. 写结果文件
+    # 4. 构造回放报告 URL（每个 traffic_sign 一个）
+    report_urls = {}
+    for traffic_sign in TRAFFIC_SIGNS:
+        report_urls[traffic_sign] = build_report_url(job, traffic_sign)
+    summary["report_urls"] = report_urls
+
+    # 5. 写结果文件
     with open(RESULT_FILE, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
     print(f"[replay] result written to {RESULT_FILE}")
+
+    # 6. 打印回放报告 URL
+    for traffic_sign, url in report_urls.items():
+        print(f"[replay] report URL for {traffic_sign}:")
+        print(f"  {url}")
 
     status_str = "PASS" if overall_pass else "FAIL"
     print(f"===== CTR 流量回放测试完成: {status_str} =====")

@@ -198,6 +198,7 @@ def ctr_bench_replay_post_process(task_config, output_path, init_entries):
     sign_results = replay_result.get("sign_results", {})
     job = replay_result.get("job", "")
     session_count = int(replay_result.get("session_count", 0))
+    report_urls = replay_result.get("report_urls", {})
 
     # 脚本异常兜底写入的 error 字段（网络错误、API 异常等）
     error_msg = replay_result.get("error", "")
@@ -217,6 +218,7 @@ def ctr_bench_replay_post_process(task_config, output_path, init_entries):
         "traffic_signs": replay_result.get("traffic_signs", []),
         "diff_threshold": replay_result.get("diff_threshold", 0),
         "sign_results": sign_results,
+        "report_urls": report_urls,
     }
 
     status_str = "PASS" if overall_pass else "FAIL"
@@ -237,5 +239,8 @@ def ctr_bench_replay_post_process(task_config, output_path, init_entries):
             logging.warning(
                 "  traffic_sign %s has %d badcases", traffic_sign, len(badcases)
             )
+
+    for traffic_sign, url in report_urls.items():
+        logging.info("  traffic_sign %s report: %s", traffic_sign, url)
 
     return post_processed_result, output_path
