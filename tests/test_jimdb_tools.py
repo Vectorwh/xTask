@@ -169,11 +169,11 @@ class TestJimdbClientOps(unittest.TestCase):
         self.assertEqual(msg.serving_version.track_ts.seconds, 1719554400)
         self.assertEqual(msg.shard_num, 1)
 
-    def test_set_model_version_result_none_treated_as_success(self):
-        """SDK set 返回 None 时视为成功（返回值语义未文档化）。"""
+    def test_set_model_version_result_none_treated_as_failure(self):
+        """SDK set 返回 None（非预期，parse_to_bool 正常只返回 True/False）时视为失败。"""
         client, mock_sdk = self._make_client_with_mock()
         mock_sdk.set.return_value = None
-        self.assertTrue(client.set_model_version("simple:model_a", "1"))
+        self.assertFalse(client.set_model_version("simple:model_a", "1"))
 
     def test_set_model_version_result_false_treated_as_failure(self):
         """SDK set 返回 False 时视为失败。"""
@@ -296,10 +296,14 @@ class TestJimdbClientConfig(unittest.TestCase):
     """连接参数默认值与覆盖（space_id/token/cfs_url）。"""
 
     def test_default_params_match_template_gflag(self):
-        """默认参数与 ctr_predictor/ctr_remoteps 模板 gflag 一致（预发 space 28531）。"""
+        """默认参数与 ctr_predictor/ctr_remoteps 模板 gflag 一致（预发 space 28531）。
+
+        SDK CJimdbClient 对 space_id 调 .encode()，必须传 str，故统一存 str。
+        """
         c = JimdbModelVersionClient()
-        self.assertEqual(c.space_id, JIMDB_PRE_SPACE_ID)
-        self.assertEqual(c.space_id, 28531)
+        self.assertEqual(c.space_id, str(JIMDB_PRE_SPACE_ID))
+        self.assertEqual(c.space_id, "28531")
+        self.assertIsInstance(c.space_id, str)
         self.assertEqual(c.token, JIMDB_PRE_TOKEN)
         self.assertEqual(c.cfs_url, JIMDB_CFS_URL)
         self.assertEqual(c.cfs_url, "cfs.jim.jd.local")
@@ -308,15 +312,38 @@ class TestJimdbClientConfig(unittest.TestCase):
         c = JimdbModelVersionClient(
             space_id=15181, token="2855592146199021307", cfs_url="test.cfs.jim.jd.local"
         )
-        self.assertEqual(c.space_id, 15181)
+        self.assertEqual(c.space_id, "15181")
+        self.assertIsInstance(c.space_id, str)
         self.assertEqual(c.token, "2855592146199021307")
         self.assertEqual(c.cfs_url, "test.cfs.jim.jd.local")
 
-    def test_space_id_str_coerced_to_int(self):
-        """space_id 传入 str 时自动转 int。"""
+    def test_space_id_int_coerced_to_str(self):
+        """space_id 传入 int 时自动转 str（SDK __init__ 对 space_id 调 .encode()）。"""
+        c = JimdbModelVersionClient(space_id=15181)
+        self.assertEqual(c.space_id, "15181")
+        self.assertIsInstance(c.space_id, str)
+
+    def test_space_id_str_kept_as_str(self):
+        """space_id 传入 str 时保持 str。"""
         c = JimdbModelVersionClient(space_id="15181")
-        self.assertEqual(c.space_id, 15181)
-        self.assertIsInstance(c.space_id, int)
+        self.assertEqual(c.space_id, "15181")
+        self.assertIsInstance(c.space_id, str)
+
+    def test_get_client_passes_str_space_id_to_sdk(self):
+        """回归：_get_client 必须向 SDK 传 str space_id。
+
+        SDK CJimdbClient.__init__ 对 space_id 直接调 .encode()，传 int 会抛
+        'int' object has no attribute 'encode'（且客户端惰性创建，错误在首次
+        set/get 时才暴露）。
+        """
+        with mock.patch("xtask.serv_fmk.ctr_serv.jimdb_tools._JimdbSdkClient") as m:
+            c = JimdbModelVersionClient(space_id=28531)  # 传 int 也会被转 str
+            c._get_client()
+        m.assert_called_once_with(
+            "28531", JIMDB_PRE_TOKEN, cfs_url=JIMDB_CFS_URL, config_id=0
+        )
+        # 确保首参为 str（防止回归为 int）
+        self.assertIsInstance(m.call_args[0][0], str)
 
     def test_lazy_connection(self):
         """构造时不创建连接，首次操作才创建。"""

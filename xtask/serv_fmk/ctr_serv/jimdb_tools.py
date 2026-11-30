@@ -9,7 +9,9 @@
 proxy（proxy 对标准 SET 返回 "not support"）。SDK 用法::
 
     from jimdb_client.client import Client
-    client = Client(space_id, token, cfs_url="cfs.jim.jd.local", config_id=0)
+    # space_id/token 必须传 str（SDK 内部调 .encode() 转 C 字符串）
+    client = Client("28531", "3451446873081173308",
+                    cfs_url="cfs.jim.jd.local", config_id=0)
     client.set(key, value)   # debug 日志可传 log_level=4
 
 安装（仅内网 artifactory 可达）::
@@ -76,20 +78,22 @@ class JimdbModelVersionClient(object):
     提供 set/get/delete 三个操作。
 
     Args:
-        space_id: jimdb space ID，默认预发 28531。
-        token: jimdb 认证 token，默认预发 token。
+        space_id: jimdb space ID（SDK 要求 str，内部会转 bytes），默认预发 28531。
+        token: jimdb 认证 token（str），默认预发 token。
         cfs_url: CFS 服务发现地址，默认 cfs.jim.jd.local（国内线上）。
-        config_id: SDK 配置 ID，默认 0。
-        log_level: SDK 日志级别（debug=4），默认不设置。
+        config_id: SDK 配置 ID（int），默认 0。
+        log_level: SDK 日志级别（int，debug=4），默认不设置。
     """
 
     def __init__(self, space_id=None, token=None, cfs_url=None,
                  config_id=0, log_level=None):
-        self.space_id = int(space_id) if space_id else JIMDB_PRE_SPACE_ID
+        # SDK CJimdbClient 内部对 space_id/token 调 .encode()，必须传 str；
+        # config_id 经 CheckUtil.check_int、log_level 经 jimdb_log_level_set，必须传 int
+        self.space_id = str(space_id) if space_id else str(JIMDB_PRE_SPACE_ID)
         self.token = str(token) if token else JIMDB_PRE_TOKEN
         self.cfs_url = cfs_url or JIMDB_CFS_URL
         self.config_id = int(config_id)
-        self.log_level = log_level
+        self.log_level = int(log_level) if log_level is not None else None
         self._client = None
 
     # ------------------------------------------------------------------
@@ -242,9 +246,8 @@ class JimdbModelVersionClient(object):
                         key,
                         message.serving_version.major_version.version,
                         message.shard_num, result)
-            # jimdb-client SDK set 返回值语义未文档化（可能 True/None/"OK"），
-            # 仅 False/0 视为失败，其余（含 None）视为成功
-            return result is not False and result != 0
+            # SDK set 响应经 parse_to_bool 解析（OK→True / NIL→False）
+            return bool(result)
         except Exception as exc:  # noqa: BLE001 - 含 SDK 缺失/连接失败等
             logger.error("jimdb set %s failed: %s", key, exc)
             return False
