@@ -1067,7 +1067,7 @@ def _render_dict_conf_ext(dict_conf_fields):
 def _ensure_test_suffix(prefix):
     """确保 ps_jsf_prefix 带 test 标识，不与生产 JSF 别名冲突。
 
-    remoteps 向 JSF 注册中心（i.jsf.jd.com）注册 {ps_jsf_prefix}-shard{i}-{n}
+    remoteps 向 JSF 注册中心（i.jsf.jd.com）注册 {ps_jsf_prefix}-{i}-{n}
     别名，prefix 与生产一致将抢占生产别名（生产流量打到测试机器）。
     约定：值已含 -test/_test 片段视为测试标识原样返回，否则追加 -test。
     """
@@ -1115,7 +1115,7 @@ def _resolve_ps_jsf_prefix(config, defaults=None, force_test=None):
     """解析 ps_jsf_prefix（remoteps JSF 别名前缀）。
 
     remoteps 定义自己的别名，predictor dict.conf 从同一来源获取
-    （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
+    （predictor 按 {ps_jsf_prefix}-{i}-{n} 发现 remoteps）。
     优先级：
       1. 9n_remoteps_extensiable_param.dict_conf.ps_jsf_prefix（分组形式）
       2. 9n_remoteps_extensiable_param.ps_jsf_prefix（扁平形式）
@@ -1291,7 +1291,7 @@ def _build_service_script_params(
         params["MODEL_PATH"] = config.get("model_path", "")
         # PS_JSF_PREFIX: remoteps 向 JSF 注册中心注册的别名前缀，
         # 必须与 predictor dict.conf 中 ps_jsf_prefix 一致
-        # （predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现 remoteps）。
+        # （predictor 按 {ps_jsf_prefix}-{i}-{n} 发现 remoteps）。
         # 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名），
         # 回退 9n_predictor_extensiable_param（向后兼容），见 _resolve_ps_jsf_prefix。
         # force_test=True：remoteps 注册别名强制 test 标识（_ensure_test_suffix），
@@ -1339,7 +1339,7 @@ def generate_ctr_script(
     dict_conf_ext = dict(grouped_ext.get("dict_conf", {}))
 
     # ps_jsf_prefix 反向读取：remoteps 部署时 predictor dict.conf 必须与
-    # remoteps 注册别名同源（predictor 按 {ps_jsf_prefix}-shard{i}-{n} 发现
+    # remoteps 注册别名同源（predictor 按 {ps_jsf_prefix}-{i}-{n} 发现
     # remoteps）。统一走 _resolve_ps_jsf_prefix（含 test 标识强制：remoteps
     # 注册别名不与生产冲突，predictor 同值发现），确保两服务别名始终一致。
     # localps 模式（连生产 PS，仅消费不注册）不覆盖，保留 predictor

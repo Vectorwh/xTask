@@ -323,7 +323,7 @@ predictor 固定使用 `ctr_predictor_template.sh` 模板。
 | 9n_predictor | `9n_predictor_extensiable_param` | 覆盖 predictor gflags |
 | 9n_proxy | `9n_proxy_extensiable_param` | 覆盖 proxy gflags（如 JSF 别名、超时） |
 | 9n_featureserver | `9n_featureserver_extensiable_param` | 覆盖 featureserver gflags（如 platform 别名、限流） |
-| 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms）；`dict_conf` 分组的 `ps_jsf_prefix` 定义 remoteps JSF 别名前缀（platform 注册 `{ps_jsf_prefix}-shard{i}-{n}`，predictor dict.conf 反向读取同值；强制 test 标识：不含 `-test`/`_test` 自动追加 `-test`，防生产别名冲突） |
+| 9n_remoteps | `9n_remoteps_extensiable_param` | 覆盖 remoteps gflags（如 business_domain、ps_timeout_ms）；`dict_conf` 分组的 `ps_jsf_prefix` 定义 remoteps JSF 别名前缀（`-platform` 只设前缀 `{ps_jsf_prefix}`，二进制按 ps_id/ps_count 自动追加 `-{i}-{n}`，最终注册 `{ps_jsf_prefix}-{i}-{n}`，predictor dict.conf 反向读取同值；强制 test 标识：不含 `-test`/`_test` 自动追加 `-test`，防生产别名冲突） |
 | 其他模板服务 | `{base_name}_extensiable_param` | 按服务 base_name 命名 |
 
 示例——为 proxy 覆盖 JSF 别名和超时：
@@ -452,7 +452,7 @@ deployment:
 9n_remoteps_extensiable_param:
   business_domain: simple
   dict_conf:
-    ps_jsf_prefix: pred-gp-g36281m115486-ht  # remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值；强制 test 标识（不含 -test/_test 自动追加 -test，实际注册 pred-gp-g36281m115486-ht-test-shard{i}-{n}）
+    ps_jsf_prefix: pred-gp-g36281m115486-ht  # remoteps 定义自己的别名：-platform 只设前缀，二进制按 ps_id/ps_count 自动追加 -{i}-{n}，最终注册 {ps_jsf_prefix}-{i}-{n}，predictor dict.conf 反向读取同值；强制 test 标识（不含 -test/_test 自动追加 -test，实际注册 pred-gp-g36281m115486-ht-test-{i}-{n}）
 ```
 
 **注意**：CTR 多机不走 xLLM 的 ranktable/HCCL 路径（`engine_type: ctr` 时

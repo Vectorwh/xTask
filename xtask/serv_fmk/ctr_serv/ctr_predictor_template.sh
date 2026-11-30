@@ -204,7 +204,7 @@ PROC_EOF
 
 # 2.4 jsf-consumer.xml
 # predictor 作为 PS consumer 需从 JSF 注册中心发现 remoteps
-# （alias 格式 {ps_jsf_prefix}-shard{i}-{n}，由 dict.conf ps_jsf_prefix 拼接）
+# （alias 格式 {ps_jsf_prefix}-{i}-{n}，由 dict.conf ps_jsf_prefix 拼接）
 cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration xmlns:jsf="http://jsf.jd.com/schema/jsf">

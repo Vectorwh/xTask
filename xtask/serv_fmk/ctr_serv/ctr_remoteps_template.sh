@@ -5,7 +5,8 @@
 # gflags 配置对齐生产 ps-fundscale-unified 典型配置。
 # 分片参数：-ps_id={SHARD_INDEX}、-ps_count={SHARD_COUNT}，
 # 由分片展开机制自动替换（shard_count>1 时每分片独立容器）。
-# platform 别名格式 {PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，
+# platform 别名格式 {PS_JSF_PREFIX}（二进制自动追加 -{ps_id}-{ps_count}），
+# 最终注册别名 {PS_JSF_PREFIX}-{SHARD_INDEX}-{SHARD_COUNT}，
 # 与 predictor dict.conf 中 ps_jsf_prefix 拼接的发现别名一致；
 # PS_JSF_PREFIX 强制 test 标识（不含 -test/_test 时自动追加 -test），
 # 防止注册别名与生产 PS 冲突（生产流量打到测试机器）；
@@ -58,11 +59,12 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -jsf_support=true
 
 -jsf_iface=com.jd.NineNService.Predictor
-# JSF 别名：{PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}，与 predictor
-# dict_conf 中 ps_jsf_prefix 拼接的发现别名保持一致（如 pred-gp-g36281m115486-ht-test-shard0-1）；
+# JSF 别名：二进制自动在 -platform 后追加 -{ps_id}-{ps_count}，
+# 最终注册别名 {PS_JSF_PREFIX}-{SHARD_INDEX}-{SHARD_COUNT}（如 pred-gp-g36281m115486-ht-test-0-2），
+# 与 predictor dict_conf 中 ps_jsf_prefix 拼接的发现别名 {ps_jsf_prefix}-{i}-{n} 一致；
 # PS_JSF_PREFIX 由 generate_ctr_serv.py 从 9n_remoteps_extensiable_param 解析注入，
 # 强制 test 标识（不含 -test/_test 自动追加 -test，防生产别名冲突）
--platform={PS_JSF_PREFIX}-shard{SHARD_INDEX}-{SHARD_COUNT}
+-platform={PS_JSF_PREFIX}
 
 -compass_log_ratio=1000
 -compass_writer=true
@@ -109,7 +111,7 @@ cat > ./conf/jsf-consumer.xml << 'JSF_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration xmlns:jsf="http://jsf.jd.com/schema/jsf">
     <logger level="2" type="file" file="./logs/" file_max_size="1024000" rotation_number="10" autoflush="1"/>
-    <!-- 注册到 JSF 注册中心：alias 为 {PS_JSF_PREFIX}-shard{i}-{n} 格式（-test 无关），
+    <!-- 注册到 JSF 注册中心：alias 为 {PS_JSF_PREFIX}-{i}-{n} 格式（-test 无关），
          不会与生产别名冲突；predictor 通过同一注册中心发现本服务 -->
     <jsf:registry index="i.jsf.jd.com" timeout="5000" connectTimeout="20000" file="./"/>
 </configuration>

@@ -1,7 +1,7 @@
 # tests/e2e/ctr/unirank_ctr_replay_predictor_remoteps.yaml
 # 命名格式：{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml（见 docs/ctr_user_guide.md 3.0 节）
 # predictor + remoteps 协同部署：predictor 通过 jimdb 版本管理（enable_vvm=true）
-# 发现 remoteps 参数服务，remoteps 向 JSF 注册中心注册 {ps_jsf_prefix}-shard{i}-{n} 别名。
+# 发现 remoteps 参数服务，remoteps 向 JSF 注册中心注册 {ps_jsf_prefix}-{i}-{n} 别名。
 #
 # jimdb 版本指针自动写入（xTask 集成，无需手动前置）：
 #   服务启动前 xTask 通过官方 jimdb-client SDK（基于 CFS 服务发现）向预发
@@ -17,8 +17,8 @@
 # 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
 case_name: unirank_ctr_replay_predictor_remoteps
 engine_type: ctr                    # 必须为 ctr
-model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online_ps  # 模型根目录，predictor dict.conf / remoteps version_manager.conf 均直接写入，LocalVersionManager 自行扫描其下数字版本号子目录加载
-served_model_name: unirank-v2-8layer-combo-v6-online_ps        # 模型标识（jimdb key 的 model_id 部分）
+model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # 模型根目录，predictor dict.conf / remoteps version_manager.conf 均直接写入，LocalVersionManager 自行扫描其下数字版本号子目录加载
+served_model_name: unirank-v2-8layer-combo-v6-online        # 模型标识（jimdb key 的 model_id 部分）
 model_version: "20261025123225299"      # CFS 实际版本子目录（时间戳格式，非 "1"）；不配置时自动探测 model_path 下纯数字子目录取最大值
 port: 8010                          # gRPC 服务端口（对齐生产 8010，覆盖 predictor 端口）
 9n_remoteps_port: 8110               # remoteps 独立端口基准：分片从 8110 递增（8110/8111），与 predictor 8010 按服务区分避免同机/残留进程端口冲突
@@ -29,7 +29,7 @@ serving_wait_time: 10               # 后台启动后初始等待秒数（就绪
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
 enabled_services: [9n_predictor, 9n_remoteps]  # 白名单：predictor + remoteps 协同，跳过 proxy/featureserver
 enable_remoteps: true              # optional 服务须显式开启（白名单不含 optional 免检，仍受 enable_key 控制）
-9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 9n_remoteps_port 基准 8110 递增（8110/8111），别名 pred-gp-g36281m115486-ht-test-shard0-2 / -shard1-2
+9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 9n_remoteps_port 基准 8110 递增（8110/8111），-platform 只设前缀 pred-gp-g36281m115486-ht-test，二进制按 ps_id/ps_count 自动追加，最终注册别名 ...-test-0-2 / ...-test-1-2
 deployment:                         # 多机部署：predictor 与 remoteps 分机
   instances:
     - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
@@ -42,7 +42,7 @@ benchmark:
   benchmark_type: ctr_bench         # 必须为 ctr_bench
   replay:                           # 流量回放：Sharingan 平台回放真实流量
     project: pred-fundscale-unified  # Sharingan moduleinfo project
-    aalias: pred-fundscale-unirank-ht-6               # A 环境 JSF 别名（基线/生产）
+    aalias: pred-fundscale-unirank-ht-8layer-v6-2-test  # A 环境 JSF 别名（基线/生产）
     balias: pred-fundscale-unirank-ht-8layer-v6-2-test  # B 环境 JSF 别名（待测，-test 后缀）
     traffic_signs:                   # 已录制的流量标志
       - unirank-v2-8layer-combo-v6-online
@@ -56,13 +56,13 @@ benchmark:
   gflags:                           # gflags 覆盖（写入 9n_remoteps.gflags）
     business_domain: simple         # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name，覆盖模板测试占位值）
   dict_conf:                        # dict_conf 组：ps_jsf_prefix 由 Python 解析注入（remoteps 模板无 dict.conf 占位符，不写入脚本文件）
-    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值按同格式发现；remoteps 部署时强制 test 标识：不含 -test/_test 自动追加 -test（实际注册 pred-gp-g36281m115486-ht-test-shard{i}-{n}），防生产 PS 别名冲突
+    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，remoteps 定义自己的别名：platform 设 {ps_jsf_prefix}（二进制追加 -{ps_id}-{ps_count}），predictor dict.conf 反向读取同值按同格式发现；remoteps 部署时强制 test 标识：不含 -test/_test 自动追加 -test（实际注册 pred-gp-g36281m115486-ht-test-{i}-{n}），防生产 PS 别名冲突
 # jimdb 凭据说明：xTask 通过 jimdb-client SDK（CFS 服务发现，cfs_url=cfs.jim.jd.local）
 # 连接，默认预发 space（28531/3451446873081173308），与生产 space（15181）物理隔离；
 # 需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token/jimdb_cfs_url。
 # JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），
-# ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test）+ shard 后缀，
-# 注册别名与生产 PS 物理隔离，配生产前缀也不会冲突。
+# ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test），
+# 注册别名 {ps_jsf_prefix}-{i}-{n} 与生产 PS 物理隔离，配生产前缀也不会冲突。
 # 端口分配（按服务区分）：predictor 8010（11.87.191.121）/ remoteps 8110+8111（11.127.53.4）。
 # 各服务端口独立指定（{base_name}_port），即使同机部署或多任务并行也不冲突；
 # 多机部署时不同主机端口可重叠（端口唯一性按主机分组校验）。

@@ -2230,8 +2230,9 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         # heredoc 中模板占位值仍在，sed 在运行时覆盖）
         self.assertIn("--business_domain=simple", rps_content)
         # dict_conf 组的 ps_jsf_prefix 注入 platform 别名
-        # （remoteps 侧优先：rps-test-prefix-shard0-1）
-        self.assertIn("-platform=rps-test-prefix-shard0-1", rps_content)
+        # （remoteps 侧优先：rps-test-prefix，二进制追加 -{ps_id}-{ps_count}）
+        self.assertIn("-platform=rps-test-prefix", rps_content)
+        self.assertNotIn("-platform=rps-test-prefix-shard", rps_content)
         # 与 9n_predictor_extensiable_param 隔离：predictor 的 gflags 参数不泄漏
         self.assertNotIn("pred-test-alias", rps_content)
         # predictor 脚本含自己的参数
@@ -2342,7 +2343,8 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         """remoteps 模板 platform 别名从 ps_jsf_prefix 解析注入（强制 test 标识）。
 
         predictor+remoteps 协同模式：remoteps 向 JSF 注册中心注册
-        {ps_jsf_prefix}-shard{i}-{n} 别名，predictor 按同格式发现。
+        {ps_jsf_prefix}-{i}-{n} 别名（-platform 设前缀，二进制追加 -{ps_id}-{ps_count}），
+        predictor 按同格式发现。
         PS_JSF_PREFIX 从 9n_remoteps_extensiable_param 解析（remoteps 定义自己的别名）。
         生产前缀（不含 test 标识）自动追加 -test（_ensure_test_suffix），
         防止 remoteps 注册别名与生产 PS 冲突（生产流量打到测试机器）。
@@ -2382,10 +2384,14 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(script_path))
                 with open(script_path) as f:
                     content = f.read()
-                # platform 别名 = {ps_jsf_prefix}-shard{idx}-{count}
+                # platform 别名 = {ps_jsf_prefix}（二进制自动追加 -{ps_id}-{ps_count}）
                 # 生产前缀自动追加 -test（防 JSF 注册中心别名冲突）
                 self.assertIn(
-                    f"-platform=pred-gp-g36281m115486-ht-test-shard{idx}-2",
+                    "-platform=pred-gp-g36281m115486-ht-test",
+                    content,
+                )
+                self.assertNotIn(
+                    "-platform=pred-gp-g36281m115486-ht-test-shard",
                     content,
                 )
                 self.assertNotIn("{PS_JSF_PREFIX}", content)
@@ -2422,8 +2428,9 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             self.assertIn(
-                "-platform=xtask-ctr-test-shard0-1", content
+                "-platform=xtask-ctr-test", content
             )
+            self.assertNotIn("-platform=xtask-ctr-test-shard", content)
             self.assertNotIn("{PS_JSF_PREFIX}", content)
 
         # 场景 2：remoteps 侧扁平键 ps_jsf_prefix → 解析（新位置），
@@ -2449,7 +2456,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             self.assertIn(
-                "-platform=rps-flat-prefix-ht-test-shard0-1", content
+                "-platform=rps-flat-prefix-ht-test", content
+            )
+            self.assertNotIn(
+                "-platform=rps-flat-prefix-ht-test-shard", content
             )
 
         # 场景 3：predictor 侧扁平键 ps_jsf_prefix → 回退解析（向后兼容），
@@ -2475,14 +2485,17 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
             with open(script_path) as f:
                 content = f.read()
             self.assertIn(
-                "-platform=flat-prefix-ht-test-shard0-1", content
+                "-platform=flat-prefix-ht-test", content
+            )
+            self.assertNotIn(
+                "-platform=flat-prefix-ht-test-shard", content
             )
 
     def test_predictor_dict_conf_ps_jsf_prefix_reverse_read(self):
         """predictor dict.conf 从 9n_remoteps_extensiable_param 反向读取 ps_jsf_prefix。
 
         ps_jsf_prefix 由 remoteps 定义（9n_remoteps_extensiable_param.dict_conf），
-        predictor dict.conf 反向读取同值（predictor 按 {ps_jsf_prefix}-shard{i}-{n}
+        predictor dict.conf 反向读取同值（predictor 按 {ps_jsf_prefix}-{i}-{n}
         发现 remoteps），确保两服务别名始终同源。生产前缀自动追加 -test
         （remoteps 注册别名与 predictor 发现别名同源同规范化）。
         """
@@ -2533,7 +2546,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 with open(rps_script) as f:
                     rps_content = f.read()
                 self.assertIn(
-                    f"-platform=pred-gp-g36281m115486-ht-test-shard{idx}-2",
+                    "-platform=pred-gp-g36281m115486-ht-test",
+                    rps_content,
+                )
+                self.assertNotIn(
+                    "-platform=pred-gp-g36281m115486-ht-test-shard",
                     rps_content,
                 )
 
@@ -2635,7 +2652,10 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
         )
         # remoteps platform 别名同源同规范化
         self.assertIn(
-            "-platform=pred-gp-g36281m115486-ht-test-shard0-1", rps_content
+            "-platform=pred-gp-g36281m115486-ht-test", rps_content
+        )
+        self.assertNotIn(
+            "-platform=pred-gp-g36281m115486-ht-test-shard", rps_content
         )
 
     def test_featureserver_template_fs_config_model_configs(self):
