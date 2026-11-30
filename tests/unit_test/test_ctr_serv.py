@@ -927,6 +927,46 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("GeneralInference", content)
             self.assertIn("TFModelProcessor", content)
 
+    def test_predictor_ge_config_files_generated(self):
+        """implmode.ini 与 fusionSwitch.cfg 内置生成（GEInitialize 依赖）。
+
+        回归测试：gflags 无条件引用 --op_precision_mode_ini_file 和
+        --fusion_switch_file，NPU 场景 GEInitialize 加载这两个文件，
+        缺失会导致 GEInitialize 返回 -1 → GE 未初始化 → AddGraph 失败。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                container_manager,
+                "path_mapping_in_container",
+                side_effect=lambda p: p,
+            ):
+                ctr.generate_ctr_script(self._task_config(), tmp)
+            content = (Path(tmp) / "start_ctr_serv.sh").read_text(
+                encoding="utf-8"
+            )
+        # gflags 引用路径
+        self.assertIn(
+            "--op_precision_mode_ini_file=./conf/implmode.ini", content
+        )
+        self.assertIn(
+            "--fusion_switch_file=./conf/fusionSwitch.cfg", content
+        )
+        # implmode.ini heredoc 生成
+        self.assertIn(
+            "cat > ./conf/implmode.ini << 'IMPLMODE_EOF'", content
+        )
+        self.assertIn(
+            "Conv2D=enable_float_32_execution", content
+        )
+        self.assertIn("GatherV2=high_performance", content)
+        # fusionSwitch.cfg heredoc 生成
+        self.assertIn(
+            "cat > ./conf/fusionSwitch.cfg << 'FUSION_EOF'", content
+        )
+        self.assertIn("GraphFusion", content)
+        self.assertIn("UBFusion", content)
+        self.assertIn("SubMulConcatFusionPass", content)
+
     def test_no_external_conf_mount_dependency(self):
         """不依赖 /mnt/ctr-conf 外部挂载，conf 全部内置生成。"""
         with tempfile.TemporaryDirectory() as tmp:

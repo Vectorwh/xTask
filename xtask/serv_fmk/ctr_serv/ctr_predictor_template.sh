@@ -229,6 +229,41 @@ cat > ./conf/ratelimit.json << 'RL_EOF'
 }
 RL_EOF
 
+# 2.6 implmode.ini（算子精度配置，ge.exec.op_precision_mode）
+# gflags --op_precision_mode_ini_file=./conf/implmode.ini 无条件引用；
+# NPU 场景 GEInitialize 加载本文件设置算子精度模式，缺失会导致
+# GEInitialize 返回 -1 → GE 未初始化 → 后续 AddGraph 全部失败。
+# GPU/CPU 场景下 GE 引擎未启用，文件存在但不被加载，无副作用。
+cat > ./conf/implmode.ini << 'IMPLMODE_EOF'
+Conv2D=enable_float_32_execution
+GatherV2=high_performance
+IMPLMODE_EOF
+
+# 2.7 fusionSwitch.cfg（融合开关配置，ge.fusionSwitchFile）
+# gflags --fusion_switch_file=./conf/fusionSwitch.cfg 无条件引用；
+# NPU 场景 GEInitialize 加载本文件控制图融合/UB 融合开关，缺失会导致
+# GEInitialize 返回 -1。关闭部分融合 pass 对齐生产环境配置，
+# 避免特定融合 pass 导致精度或性能问题。
+cat > ./conf/fusionSwitch.cfg << 'FUSION_EOF'
+{
+    "Switch": {
+        "GraphFusion": {
+            "SubMulConcatFusionPass": "off",
+            "softmaxTransFusionPass": "off",
+            "ConcatTileFusionPass": "off",
+            "InplaceAddRmsNormFusionPass": "off",
+            "BatchMatMulV2ReshapeFusionPass": "off"
+        },
+        "UBFusion": {
+            "TbeEltwiseFusionPass": "off",
+            "TbeMultiOutputFusionPass": "off",
+            "ATbeMatmulElemwiseFusionPass": "off",
+            "TbeCommonRules0FusionPass": "off"
+        }
+    }
+}
+FUSION_EOF
+
 # 3. 扩展参数（9n_predictor_extensiable_param 透传到 gflags 文件）
 # 已存在的参数用 sed 原地更新（避免与上方 heredoc 基础配置重复），
 # 不存在的参数追加到末尾
