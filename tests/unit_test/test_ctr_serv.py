@@ -157,6 +157,28 @@ class BuildScriptParamsTests(unittest.TestCase):
         params = ctr._build_script_params(config)
         self.assertEqual(params["PORT"], 9020)
 
+    def test_predictor_port_key_overrides_top_level_port(self):
+        """9n_predictor_port 优先级高于顶层 port，与 get_allinone_services 一致。"""
+        config = {
+            "hardware_type": "gpu",
+            "port": 8010,
+            "9n_predictor_port": 9500,
+        }
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PORT"], 9500)
+
+    def test_predictor_port_key_overrides_svc_entry_port(self):
+        """9n_predictor_port 优先级高于 predictor 服务条目 port。"""
+        config = {
+            "hardware_type": "gpu",
+            "9n_predictor_port": 9500,
+            "allinone_services": [
+                {"name": "9n_predictor", "port": 9020},
+            ],
+        }
+        params = ctr._build_script_params(config)
+        self.assertEqual(params["PORT"], 9500)
+
     def test_cpu_mode(self):
         config = {"hardware_type": "cpu"}
         params = ctr._build_script_params(config)
@@ -1160,6 +1182,69 @@ class GetAllinoneServicesTests(unittest.TestCase):
         self.assertEqual(len(services), 1)
         self.assertEqual(services[0]["name"], "9n_remoteps")
 
+    def test_service_level_port_override_sharded(self):
+        """{base_name}_port 覆盖服务基准端口，分片从新基准递增。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
+            {"name": "9n_remoteps", "port": 8010, "optional": False,
+             "shard_count": 2, "startup_command": "rps"},
+        ]
+        # 9n_remoteps_port=8110 覆盖条目 port=8010，分片 8110/8111
+        services = ctr.get_allinone_services(
+            {"9n_remoteps_port": 8110},
+            defaults={"allinone_services": services_def,
+                      "gpu_image_name": "pred-gpu-img"}
+        )
+        rps_ports = [s["port"] for s in services if s["base_name"] == "9n_remoteps"]
+        self.assertEqual(rps_ports, [8110, 8111])
+        # predictor 未覆盖，保持条目端口
+        pred = next(s for s in services if s["name"] == "9n_predictor")
+        self.assertEqual(pred["port"], 9010)
+
+    def test_service_level_port_override_predictor_beats_top_port(self):
+        """9n_predictor_port 优先级高于顶层 port（更明确的服务级配置胜出）。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
+        ]
+        services = ctr.get_allinone_services(
+            {"port": 8010, "9n_predictor_port": 9020},
+            defaults={"allinone_services": services_def}
+        )
+        self.assertEqual(services[0]["port"], 9020)
+
+    def test_top_port_predictor_plus_service_port_remoteps_no_conflict(self):
+        """顶层 port 覆盖 predictor + 9n_remoteps_port 区分 remoteps，按服务区分避免冲突。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "image_name": "pred-img", "optional": False},
+            {"name": "9n_remoteps", "port": 8010, "optional": False,
+             "shard_count": 2, "startup_command": "rps"},
+        ]
+        # e2e yaml 场景：predictor 对齐生产 8010，remoteps 独立基准 8110
+        services = ctr.get_allinone_services(
+            {"port": 8010, "9n_remoteps_port": 8110},
+            defaults={"allinone_services": services_def,
+                      "gpu_image_name": "pred-gpu-img"}
+        )
+        pred = next(s for s in services if s["name"] == "9n_predictor")
+        self.assertEqual(pred["port"], 8010)
+        rps_ports = [s["port"] for s in services if s["base_name"] == "9n_remoteps"]
+        self.assertEqual(rps_ports, [8110, 8111])
+        # 单机部署（无 deployment）端口全局唯一，不冲突
+        all_ports = [s["port"] for s in services]
+        self.assertEqual(len(all_ports), len(set(all_ports)))
+
+    def test_service_level_port_override_absent_uses_entry_value(self):
+        """无 {base_name}_port 覆盖时沿用服务条目端口（向后兼容）。"""
+        services_def = [
+            {"name": "9n_remoteps", "port": 8010, "optional": False,
+             "shard_count": 1, "startup_command": "rps"},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def,
+                          "gpu_image_name": "pred-gpu-img"}
+        )
+        self.assertEqual(services[0]["port"], 8010)
+
     def test_shard_count_1_no_expansion(self):
         """shard_count=1（默认）不展开，name 无后缀。"""
         services_def = [
@@ -1258,6 +1343,83 @@ class GetAllinoneServicesTests(unittest.TestCase):
         ports = [s["port"] for s in services]
         self.assertEqual(ports, [8010, 8011])
 
+    def test_startup_order_sorts_services_ascending(self):
+        """startup_order 控制服务启动顺序：升序排列。"""
+        services_def = [
+            {"name": "9n_proxy", "port": 9011, "startup_command": "proxy",
+             "image_name": "proxy-img", "optional": False,
+             "startup_order": 40},
+            {"name": "9n_remoteps", "port": 9013, "startup_command": "rps",
+             "image_name": "rps-img", "optional": False,
+             "startup_order": 10},
+            {"name": "9n_featureserver", "port": 9012, "startup_command": "fs",
+             "image_name": "fs-img", "optional": False,
+             "startup_order": 30},
+            {"name": "9n_predictor", "port": 9010, "startup_command": "pred",
+             "image_name": "pred-img", "optional": False,
+             "startup_order": 20},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(
+            names, ["9n_remoteps", "9n_predictor",
+                    "9n_featureserver", "9n_proxy"]
+        )
+
+    def test_startup_order_default_100_sorts_last(self):
+        """未指定 startup_order 的服务缺省值 100，排在显式低值之后。"""
+        services_def = [
+            {"name": "svc_unspecified", "port": 9020,
+             "startup_command": "cmd_u", "image_name": "img-u",
+             "optional": False},
+            {"name": "svc_early", "port": 9010,
+             "startup_command": "cmd_e", "image_name": "img-e",
+             "optional": False, "startup_order": 5},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["svc_early", "svc_unspecified"])
+
+    def test_startup_order_shard_entries_stay_adjacent(self):
+        """分片展开后同 base_name 的分片条目排序后仍相邻。"""
+        services_def = [
+            {"name": "9n_predictor", "port": 9010, "startup_command": "pred",
+             "image_name": "pred-img", "optional": False,
+             "startup_order": 20},
+            {"name": "9n_remoteps", "port": 9013, "startup_command": "rps",
+             "image_name": "rps-img", "optional": False,
+             "startup_order": 10, "shard_count": 3},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        names = [s["name"] for s in services]
+        # remoteps 3 个分片相邻，排在 predictor 之前
+        self.assertEqual(
+            names, ["9n_remoteps-0", "9n_remoteps-1",
+                    "9n_remoteps-2", "9n_predictor"]
+        )
+
+    def test_startup_order_stable_preserves_definition_order(self):
+        """相同 startup_order 的服务保持定义顺序（稳定排序）。"""
+        services_def = [
+            {"name": "svc_a", "port": 9010, "startup_command": "a",
+             "image_name": "img-a", "optional": False, "startup_order": 50},
+            {"name": "svc_b", "port": 9011, "startup_command": "b",
+             "image_name": "img-b", "optional": False, "startup_order": 50},
+            {"name": "svc_c", "port": 9012, "startup_command": "c",
+             "image_name": "img-c", "optional": False, "startup_order": 50},
+        ]
+        services = ctr.get_allinone_services(
+            {}, defaults={"allinone_services": services_def}
+        )
+        names = [s["name"] for s in services]
+        self.assertEqual(names, ["svc_a", "svc_b", "svc_c"])
+
 
 class GetCtrBenchmarkEndpointTests(unittest.TestCase):
     """get_ctr_benchmark_endpoint 单元测试。"""
@@ -1298,6 +1460,21 @@ class GetCtrBenchmarkEndpointTests(unittest.TestCase):
             {"port": 8010}, defaults=self.DEFAULTS,
         )
         self.assertEqual(port, 8010)
+
+    def test_predictor_port_key_reflected_in_endpoint(self):
+        """9n_predictor_port 覆盖 predictor 端口后，benchmark 端点同步使用。"""
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"9n_predictor_port": 9500}, defaults=self.DEFAULTS,
+        )
+        self.assertEqual(port, 9500)
+
+    def test_predictor_port_key_beats_top_level_port_in_endpoint(self):
+        """9n_predictor_port 优先级高于顶层 port。"""
+        host, port = ctr.get_ctr_benchmark_endpoint(
+            {"port": 8010, "9n_predictor_port": 9500},
+            defaults=self.DEFAULTS,
+        )
+        self.assertEqual(port, 9500)
 
     def test_host_0_0_0_0_normalized(self):
         host, port = ctr.get_ctr_benchmark_endpoint(

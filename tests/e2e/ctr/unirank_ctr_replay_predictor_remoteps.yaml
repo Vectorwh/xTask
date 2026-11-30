@@ -21,6 +21,7 @@ model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-
 served_model_name: unirank-v2-8layer-combo-v6-online_ps        # 模型标识（jimdb key 的 model_id 部分）
 model_version: "20261025123225299"      # CFS 实际版本子目录（时间戳格式，非 "1"）；不配置时自动探测 model_path 下纯数字子目录取最大值
 port: 8010                          # gRPC 服务端口（对齐生产 8010，覆盖 predictor 端口）
+9n_remoteps_port: 8110               # remoteps 独立端口基准：分片从 8110 递增（8110/8111），与 predictor 8010 按服务区分避免同机/残留进程端口冲突
 hardware_type: npu                  # 按硬件选所有 CTR 服务镜像：gpu→gpu_image_name / npu→npu_image_name / cpu→cpu_image_name；启动环境变量随之切换（GPU: CUDA_VISIBLE_DEVICES / NPU: ASCEND toolkit + GE 推理引擎 / CPU: 无设备变量）
 device_ids: [0]                     # 可见 NPU/GPU 设备，默认 [0]
 metrics: [replay]                   # 流量回放：Sharingan 平台回放真实流量，DiffRate/Pass 判定
@@ -28,7 +29,7 @@ serving_wait_time: 10               # 后台启动后初始等待秒数（就绪
 serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
 enabled_services: [9n_predictor, 9n_remoteps]  # 白名单：predictor + remoteps 协同，跳过 proxy/featureserver
 enable_remoteps: true              # optional 服务须显式开启（白名单不含 optional 免检，仍受 enable_key 控制）
-9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 8010 递增（8010/8011），别名 pred-gp-g36281m115486-ht-test-shard0-2 / -shard1-2
+9n_remoteps_shard_count: 2          # remoteps 分片副本数：展开为 9n_remoteps-0/9n_remoteps-1 两个容器，端口从 9n_remoteps_port 基准 8110 递增（8110/8111），别名 pred-gp-g36281m115486-ht-test-shard0-2 / -shard1-2
 deployment:                         # 多机部署：predictor 与 remoteps 分机
   instances:
     - host: 11.87.191.121           # NPU 机器：9n_predictor（推理引擎）
@@ -62,4 +63,6 @@ benchmark:
 # JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），
 # ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test）+ shard 后缀，
 # 注册别名与生产 PS 物理隔离，配生产前缀也不会冲突。
-# 端口分配：predictor 8010（11.87.191.121）/ remoteps 8010+8011（11.127.53.4），多机端口可重叠不冲突。
+# 端口分配（按服务区分）：predictor 8010（11.87.191.121）/ remoteps 8110+8111（11.127.53.4）。
+# 各服务端口独立指定（{base_name}_port），即使同机部署或多任务并行也不冲突；
+# 多机部署时不同主机端口可重叠（端口唯一性按主机分组校验）。

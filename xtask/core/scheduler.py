@@ -3670,12 +3670,58 @@ def _cleanup_gedit_services(context):
                 )
 
 
+def _wait_ctr_service_ready_in_container(
+    svc_manager, container_name, service_name, port, endpoint,
+    ready_timeout, check_interval,
+):
+    """在服务自身容器内轮询就绪端点，等待服务就绪。
+
+    多机部署时各服务在不同主机上，从控制机跨机探测可能不通，
+    因此在服务自身容器内 curl 127.0.0.1:port 探测（与 allinone
+    健康检查同策略），用于启动顺序门控：前一服务就绪后才启动下一个。
+
+    Args:
+        svc_manager: 该服务所在主机的容器管理器
+        container_name: 服务容器名
+        service_name: 服务名（日志用）
+        port: 服务端口
+        endpoint: 就绪探测端点（如 brpc_metrics）
+        ready_timeout: 就绪等待总超时（秒）
+        check_interval: 轮询间隔（秒）
+
+    Returns:
+        bool: 服务是否在超时内就绪
+    """
+    check_cmd = f"curl -i http://127.0.0.1:{port}/{endpoint}"
+    start_time = time.time()
+    while True:
+        result = svc_manager.exec_in_container(
+            container_name, check_cmd, timeout=10,
+        )
+        if result.success and "200" in (result.stdout or ""):
+            logging.info(
+                "CTR service %s is ready (in-container probe).", service_name,
+            )
+            return True
+        if time.time() - start_time >= ready_timeout:
+            return False
+        elapsed = int(time.time() - start_time)
+        logging.info(
+            "CTR service %s launching, waited %ss/%ss, retry in %ss...",
+            service_name, elapsed, ready_timeout, check_interval,
+        )
+        time.sleep(check_interval)
+
+
 def _start_ctr_allinone_services(context):
     """CTR allinone：依次启动各服务容器并等待就绪。
 
     startup_cmd 为 list[dict]（由 generate_ctr_serv_commands 生成），
     每项含 name/startup_cmd/download_cmd/port/ready_endpoint 等。按服务顺序
-    在各自容器中执行启动命令，然后统一等待所有服务就绪。
+    （get_allinone_services 已按 startup_order 排序）在各自容器中执行启动
+    命令，并在启动下一个服务前于当前服务容器内轮询就绪端点（依赖顺序门控：
+    remoteps 就绪后 predictor 才启动）。全部门控通过后统一等待复核；
+    任一服务启动失败或门控超时则跳过统一等待，由健康检查给出最终判定。
     """
     state = context.state
     task_config = state["task_config"]
@@ -3697,7 +3743,17 @@ def _start_ctr_allinone_services(context):
             "predictor with enable_vvm=true may fail to discover remoteps."
         )
 
-    # 依次在各服务容器中执行启动命令
+    # 就绪门控参数（与 wait_ctr_serv_start 一致）
+    ready_timeout = int(
+        task_config.get("serving_ready_timeout")
+        or task_config.get("serving_timeout")
+        or 601
+    )
+    check_interval = int(task_config.get("ready_check_interval", 10) or 10)
+
+    # 依次在各服务容器中执行启动命令，并在启动下一个服务前等待当前服务
+    # 就绪（依赖顺序：remoteps 就绪后 predictor 才启动，确保 jimdb VVM 发现）
+    gate_failed = False
     for svc_cmd in service_commands:
         name = svc_cmd.get("name", "")
         startup_cmd = svc_cmd.get("startup_cmd", "")
@@ -3735,33 +3791,57 @@ def _start_ctr_allinone_services(context):
                 f"CTR service {name} startup failed: {err_detail}"
             )
             logging.error(context.result["message"])
-        else:
-            logging.debug(
-                "CTR service %s startup output: %s",
-                name, startup_result.stderr,
+            gate_failed = True
+            continue
+
+        logging.debug(
+            "CTR service %s startup output: %s",
+            name, startup_result.stderr,
+        )
+
+        # 就绪门控：在服务自身容器内轮询就绪端点，就绪后才启动下一个服务
+        port = int(svc_cmd.get("port", 9010))
+        endpoint = svc_cmd.get("ready_endpoint", "brpc_metrics")
+        ready = _wait_ctr_service_ready_in_container(
+            svc_manager, svc_config.container_name, name,
+            port, endpoint, ready_timeout, check_interval,
+        )
+        if not ready:
+            gate_failed = True
+            logging.error(
+                "CTR service %s not ready within %ss (port %s); "
+                "proceeding to next service, downstream may fail.",
+                name, ready_timeout, port,
             )
 
     # 等待所有服务就绪
-    logging.info("Waiting for all CTR allinone services to start...")
-    engine_config_key = f"{state['engine'].upper()}_CONFIG"
-    serving_wait_time = (
-        task_config.get("serving_wait_time")
-        if task_config.get("serving_wait_time")
-        else state["config_data"].get(engine_config_key, {}).get(
-            "serving_wait_time", 30
-        )
-    )
-    time.sleep(serving_wait_time)
-
-    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import wait_ctr_serv_start
-
-    serv_started = wait_ctr_serv_start(
-        task_config, serving_wait_time, context.output_file_path
-    )
-    if not serv_started:
+    if gate_failed:
+        # 门控已发现失败，跳过统一等待（避免重复长时间阻塞），
+        # 健康检查仍会给出最终判定
         logging.error("CTR allinone services startup failed.")
     else:
-        logging.info("All CTR allinone services are ready.")
+        logging.info("Waiting for all CTR allinone services to start...")
+        engine_config_key = f"{state['engine'].upper()}_CONFIG"
+        serving_wait_time = (
+            task_config.get("serving_wait_time")
+            if task_config.get("serving_wait_time")
+            else state["config_data"].get(engine_config_key, {}).get(
+                "serving_wait_time", 30
+            )
+        )
+        time.sleep(serving_wait_time)
+
+        from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+            wait_ctr_serv_start,
+        )
+
+        serv_started = wait_ctr_serv_start(
+            task_config, serving_wait_time, context.output_file_path
+        )
+        if not serv_started:
+            logging.error("CTR allinone services startup failed.")
+        else:
+            logging.info("All CTR allinone services are ready.")
 
     # 健康检查：对 benchmark 目标服务做 brpc_metrics 探测。
     # 多机部署时目标服务可能在远端主机——在其自身容器中执行 curl

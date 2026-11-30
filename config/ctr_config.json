@@ -20,7 +20,8 @@
                 "gpus": "all",
                 "shm_size": "8g",
                 "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-predictor/R2.13/9n_predictor_server_npu_R2.13.19.tgz",
-                "optional": false
+                "optional": false,
+                "startup_order": 20
             },
             {
                 "name": "9n_proxy",
@@ -30,7 +31,8 @@
                 "gpus": "",
                 "shm_size": "4g",
                 "download_url": "./9n_proxy_server_R2.3.9.tgz",
-                "optional": false
+                "optional": false,
+                "startup_order": 40
             },
             {
                 "name": "9n_featureserver",
@@ -42,7 +44,8 @@
                 "shm_size": "4g",
                 "download_url": "https://9n-online-service.s3-internal.cn-north-1.jdcloud-oss.com/9n-feature/R2.4/onefs_r2.4.7.tgz",
                 "lib_download_url": "http://storage.jd.local/pinoctl/onefg/libfg_2_3_10_pb392.tgz",
-                "optional": false
+                "optional": false,
+                "startup_order": 30
             },
             {
                 "name": "9n_remoteps",
@@ -54,7 +57,8 @@
                 "download_url": "./9n_predictor_ps_R2.4.2.tgz",
                 "optional": true,
                 "enable_key": "enable_remoteps",
-                "shard_count": 1
+                "shard_count": 1,
+                "startup_order": 10
             }
         ],
         "replay": {

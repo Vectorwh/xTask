@@ -2738,6 +2738,238 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         )
 
 
+    def test_start_ctr_allinone_starts_in_order_with_ready_gates(self):
+        """启动顺序门控：按列表顺序启动，每个服务启动后就绪探测通过才继续。"""
+        from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+
+        # 两个服务：remoteps → predictor（startup_order 排序后）
+        context.state["startup_cmd"] = [
+            {"name": "9n_remoteps", "startup_cmd": "bash start_rps.sh",
+             "port": 9013, "ready_endpoint": "brpc_metrics"},
+            {"name": "9n_predictor", "startup_cmd": "bash start_pred.sh",
+             "port": 9010, "ready_endpoint": "brpc_metrics"},
+        ]
+        context.state["ctr_allinone_containers"] = {
+            "9n_remoteps": {
+                "container_config": SimpleNamespace(container_name="ctr-rps"),
+                "container_manager": manager,
+            },
+            "9n_predictor": {
+                "container_config": SimpleNamespace(container_name="ctr-pred"),
+                "container_manager": manager,
+            },
+        }
+
+        exec_calls = []
+
+        def exec_side_effect(container_name, cmd, **kwargs):
+            exec_calls.append((container_name, cmd))
+            if "curl" in cmd:
+                return SimpleNamespace(
+                    success=True, stdout="HTTP/1.1 200 OK", stderr=""
+                )
+            return SimpleNamespace(success=True, stdout="", stderr="")
+
+        manager.exec_in_container.side_effect = exec_side_effect
+
+        with mock.patch.object(
+            generate_ctr_serv, "prepare_jimdb_version_pointer",
+            return_value=True,
+        ), mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
+        ) as mock_wait, mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"):
+            scheduler._start_ctr_allinone_services(context)
+
+        # 启动命令按顺序执行
+        startup_cmds = [c[1] for c in exec_calls if "curl" not in c[1]]
+        self.assertEqual(startup_cmds, ["bash start_rps.sh", "bash start_pred.sh"])
+        # remoteps 启动后、predictor 启动前，有 remoteps 就绪探测
+        rps_start_idx = exec_calls.index(("ctr-rps", "bash start_rps.sh"))
+        pred_start_idx = exec_calls.index(("ctr-pred", "bash start_pred.sh"))
+        probe_between = [
+            c for c in exec_calls[rps_start_idx + 1:pred_start_idx]
+            if "curl" in c[1]
+        ]
+        self.assertEqual(len(probe_between), 1)
+        self.assertIn("127.0.0.1:9013", probe_between[0][1])
+        # 全部门控通过 → 调用统一等待
+        mock_wait.assert_called_once()
+        # 健康检查执行
+        self.assertIn("health_result", context.state)
+
+    def test_start_ctr_allinone_gate_failure_skips_unified_wait(self):
+        """就绪门控失败 → gate_failed，跳过统一等待，健康检查仍执行。"""
+        from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+
+        context.state["startup_cmd"] = [
+            {"name": "9n_remoteps", "startup_cmd": "bash start_rps.sh",
+             "port": 9013, "ready_endpoint": "brpc_metrics"},
+            {"name": "9n_predictor", "startup_cmd": "bash start_pred.sh",
+             "port": 9010, "ready_endpoint": "brpc_metrics"},
+        ]
+        context.state["ctr_allinone_containers"] = {
+            "9n_remoteps": {
+                "container_config": SimpleNamespace(container_name="ctr-rps"),
+                "container_manager": manager,
+            },
+            "9n_predictor": {
+                "container_config": SimpleNamespace(container_name="ctr-pred"),
+                "container_manager": manager,
+            },
+        }
+
+        # 启动命令和健康检查均成功，但门控函数返回 False
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="HTTP/1.1 200 OK", stderr=""
+        )
+
+        with mock.patch.object(
+            scheduler, "_wait_ctr_service_ready_in_container",
+            return_value=False,
+        ), mock.patch.object(
+            generate_ctr_serv, "prepare_jimdb_version_pointer",
+            return_value=True,
+        ), mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
+        ) as mock_wait, mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"):
+            scheduler._start_ctr_allinone_services(context)
+
+        # 门控失败 → 统一等待被跳过
+        mock_wait.assert_not_called()
+        # 两个服务均被启动（gate_failed 不阻断后续服务）
+        exec_cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+        ]
+        self.assertIn("bash start_rps.sh", exec_cmds)
+        self.assertIn("bash start_pred.sh", exec_cmds)
+        # 健康检查仍执行
+        self.assertIn("health_result", context.state)
+
+    def test_start_ctr_allinone_startup_failure_skips_unified_wait(self):
+        """启动命令失败 → gate_failed，跳过统一等待，后续服务仍启动。"""
+        from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
+
+        context = self._make_context()
+        manager = context.state["container_manager"]
+
+        context.state["startup_cmd"] = [
+            {"name": "9n_remoteps", "startup_cmd": "bash start_rps.sh",
+             "port": 9013, "ready_endpoint": "brpc_metrics"},
+            {"name": "9n_predictor", "startup_cmd": "bash start_pred.sh",
+             "port": 9010, "ready_endpoint": "brpc_metrics"},
+        ]
+        context.state["ctr_allinone_containers"] = {
+            "9n_remoteps": {
+                "container_config": SimpleNamespace(container_name="ctr-rps"),
+                "container_manager": manager,
+            },
+            "9n_predictor": {
+                "container_config": SimpleNamespace(container_name="ctr-pred"),
+                "container_manager": manager,
+            },
+        }
+
+        def exec_side_effect(container_name, cmd, **kwargs):
+            if "start_rps" in cmd:
+                return SimpleNamespace(
+                    success=False, stdout="", stderr="rps crashed"
+                )
+            if "curl" in cmd:
+                return SimpleNamespace(
+                    success=True, stdout="HTTP/1.1 200 OK", stderr=""
+                )
+            return SimpleNamespace(success=True, stdout="", stderr="")
+
+        manager.exec_in_container.side_effect = exec_side_effect
+
+        with mock.patch.object(
+            generate_ctr_serv, "prepare_jimdb_version_pointer",
+            return_value=True,
+        ), mock.patch.object(
+            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
+        ) as mock_wait, mock.patch.object(
+            generate_ctr_serv, "get_ctr_benchmark_endpoint",
+            return_value=("127.0.0.1", 9010),
+        ), mock.patch("time.sleep"):
+            scheduler._start_ctr_allinone_services(context)
+
+        # 启动失败 → 统一等待被跳过
+        mock_wait.assert_not_called()
+        # 错误信息记录到 result
+        self.assertIn("9n_remoteps startup failed", context.result["message"])
+        # predictor 仍被启动
+        exec_cmds = [
+            call.args[1] if len(call.args) > 1 else ""
+            for call in manager.exec_in_container.call_args_list
+        ]
+        self.assertIn("bash start_pred.sh", exec_cmds)
+        # 健康检查仍执行
+        self.assertIn("health_result", context.state)
+
+
+    def test_wait_ctr_service_ready_in_container_success(self):
+        """就绪探测：首次 curl 返回 200 即就绪。"""
+        from xtask.core import scheduler
+
+        manager = mock.Mock()
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=True, stdout="HTTP/1.1 200 OK", stderr=""
+        )
+
+        ready = scheduler._wait_ctr_service_ready_in_container(
+            manager, "ctr-rps", "9n_remoteps", 9013, "brpc_metrics",
+            ready_timeout=10, check_interval=5,
+        )
+
+        self.assertTrue(ready)
+        self.assertEqual(manager.exec_in_container.call_count, 1)
+        # 探测命令格式：curl -i http://127.0.0.1:{port}/{endpoint}
+        call = manager.exec_in_container.call_args
+        self.assertIn("curl -i http://127.0.0.1:9013/brpc_metrics", call.args[1])
+
+    def test_wait_ctr_service_ready_in_container_timeout(self):
+        """就绪探测：持续失败直到超时返回 False。"""
+        from xtask.core import scheduler
+
+        manager = mock.Mock()
+        manager.exec_in_container.return_value = SimpleNamespace(
+            success=False, stdout="", stderr="refused"
+        )
+
+        # 用 fake time 模块控制超时：避免真实等待
+        fake_time = mock.Mock()
+        # start_time=1000 → check1=1000.5(< 1s 不超时) → elapsed=1001 →
+        # check2=1001.5(>= 1s 超时)
+        fake_time.time.side_effect = [1000.0, 1000.5, 1001.0, 1001.5]
+        fake_time.sleep = mock.Mock()
+
+        with mock.patch.object(scheduler, "time", fake_time):
+            ready = scheduler._wait_ctr_service_ready_in_container(
+                manager, "ctr-rps", "9n_remoteps", 9013, "brpc_metrics",
+                ready_timeout=1, check_interval=10,
+            )
+
+        self.assertFalse(ready)
+        # 探测了 2 次后超时退出
+        self.assertEqual(manager.exec_in_container.call_count, 2)
+
+
 class ExtractFrameworkTests(unittest.TestCase):
     """Tests for TaskConfig.extract_framework engine detection."""
 

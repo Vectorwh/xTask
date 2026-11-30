@@ -202,9 +202,17 @@ def get_allinone_services(config, defaults=None):
         defaults: ctr_config.json 默认值字典
 
     Returns:
-        list[dict]: 启用的服务列表（分片已展开），每项含
-        name/image_name/port/startup_command/ready_endpoint/
-        gpus/shm_size/optional/shard_index/shard_count/base_name/hw_type
+        list[dict]: 启用的服务列表（分片已展开，按 startup_order 排序），
+        每项含 name/image_name/port/startup_command/ready_endpoint/
+        gpus/shm_size/optional/shard_index/shard_count/base_name/hw_type/
+        startup_order
+
+    启动顺序（startup_order）：
+    - 展开后的服务列表按 startup_order 稳定升序排序，缺省值 100
+      （排在已知服务之后，同序保持配置相对顺序）
+    - 默认依赖顺序：9n_remoteps(10) → 9n_predictor(20) →
+      9n_featureserver(30) → 9n_proxy(40)
+    - task YAML 可在 allinone_services 条目中覆盖 startup_order
 
     Raises:
         ValueError: 服务 name 或 port 重复
@@ -253,6 +261,18 @@ def get_allinone_services(config, defaults=None):
             if svc.get("name") == "9n_predictor":
                 svc["port"] = int(top_port)
 
+    # 服务级端口覆盖：{base_name}_port（如 9n_predictor_port /
+    # 9n_remoteps_port）优先级最高，允许按服务独立指定端口，避免
+    # 同机部署或多服务场景下端口冲突（如顶层 port 覆盖 predictor 与
+    # remoteps 默认基准端口同为 8010）。与 {base_name}_shard_count /
+    # {base_name}_download_url 同模式，在分片展开前生效，分片按
+    # 覆盖后的基准端口 + idx 递增。
+    for svc in enabled:
+        base_name = svc.get("name", "")
+        svc_port_override = config.get(f"{base_name}_port")
+        if svc_port_override:
+            svc["port"] = int(svc_port_override)
+
     # 分片展开：shard_count > 1 的服务按分片数生成多个条目。
     # 支持 task YAML 便捷覆盖：{base_name}_shard_count > 服务条目 shard_count，
     # 与 {base_name}_download_url 同模式，无需重写整个 allinone_services 列表。
@@ -297,6 +317,12 @@ def get_allinone_services(config, defaults=None):
                 )
                 shard["startup_command"] = expanded_cmd
             expanded.append(shard)
+
+    # 启动顺序排序：按 startup_order 稳定升序排列（缺省 100，排在已知
+    # 服务之后；同序保持配置相对顺序）。确保依赖顺序：remoteps(10) →
+    # predictor(20) → featureserver(30) → proxy(40)，分片展开后同
+    # base_name 的分片相邻。容器创建与服务启动均遵循此顺序。
+    expanded.sort(key=lambda s: int(s.get("startup_order", 100)))
 
     # 校验 name 唯一性（展开后）
     names = [s.get("name", "") for s in expanded]
@@ -448,7 +474,12 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
         if svc.get("name") == "9n_predictor":
             return host, int(svc.get("port", 9010))
 
-    return host, int(config.get("port", 9010) or 9010)
+    # 兜底：9n_predictor_port > task YAML port > 9010，与 _build_script_params 一致
+    return host, int(
+        config.get("9n_predictor_port")
+        or config.get("port", 9010)
+        or 9010
+    )
 
 
 # 各服务的二进制相对路径（相对于 service_home）
@@ -1141,9 +1172,12 @@ def _build_script_params(config, output_file_path=None):
         {"name": "9n_predictor"},
     )
 
-    # port: task YAML port > predictor 服务条目 port > 9010
+    # port: 9n_predictor_port > task YAML port > predictor 服务条目 port > 9010
+    # 9n_predictor_port 优先级最高，与 get_allinone_services 保持一致，
+    # 避免容器端口映射与脚本渲染 -port= 不一致。
     port = int(
-        config.get("port")
+        config.get("9n_predictor_port")
+        or config.get("port")
         or predictor_svc.get("port", 9010)
         or 9010
     )
