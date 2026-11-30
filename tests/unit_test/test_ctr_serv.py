@@ -3232,6 +3232,29 @@ class GenerateCtrDownloadCommandTests(unittest.TestCase):
             "/workspace/9n-predictor/bin/9n_predictor_server", cmd
         )
 
+    def test_chmod_plus_x_after_extraction(self):
+        """解压后对二进制 chmod +x，防止发布包权限位缺失导致
+        启动 Permission denied。"""
+        svc = self._svc(download_url="http://oss.example.com/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        binary = "/workspace/9n-predictor/bin/9n_predictor_server"
+        # 下载解压分支包含 chmod +x
+        self.assertIn(f"chmod +x '{binary}'", cmd)
+
+    def test_chmod_plus_x_in_idempotent_skip_branch(self):
+        """幂等跳过分支也补 chmod +x，处理镜像预置无执行权限的二进制。"""
+        svc = self._svc(download_url="http://oss.example.com/pred.tgz")
+        cmd = ctr.generate_ctr_download_command(
+            {}, svc, defaults=self._defaults()
+        )
+        # 幂等跳过分支（skipping download 之后）也应有 chmod +x
+        skip_idx = cmd.index("skipping download")
+        binary = "/workspace/9n-predictor/bin/9n_predictor_server"
+        chmod_after_skip = f"chmod +x '{binary}'"
+        self.assertIn(chmod_after_skip, cmd[skip_idx:])
+
     def test_binary_path_per_service(self):
         """各服务二进制相对路径正确。"""
         # proxy

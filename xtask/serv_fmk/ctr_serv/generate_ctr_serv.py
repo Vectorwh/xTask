@@ -846,10 +846,14 @@ def generate_ctr_download_command(
             f"cp '{local_path}' {tgz_path}"
         )
 
-    # 幂等：二进制已存在则跳过；否则获取+解压+扁平化+校验+清理
+    # 幂等：二进制已存在则跳过（仍补 chmod +x，处理镜像预置或历史解压
+    # 无执行权限的二进制）；否则获取+解压+扁平化+校验+赋执行权限。
+    # tar 解压保留归档权限位，发布包内二进制可能无 +x，启动时会
+    # Permission denied，故统一在下载阶段强制赋可执行权限。
     return (
         f"if [ -f '{binary_path}' ]; then "
         f"echo 'Binary already exists at {binary_path}, skipping download.'; "
+        f"chmod +x '{binary_path}'; "
         f"else "
         f"mkdir -p {service_home} && "
         f"{fetch_cmd} && "
@@ -858,6 +862,7 @@ def generate_ctr_download_command(
         f"rm -f {tgz_path} && "
         f"{flatten_cmd} && "
         f"{verify_cmd} && "
+        f"chmod +x '{binary_path}' && "
         f"echo 'Downloaded and extracted {download_url} to {service_home}'; "
         f"fi"
     )

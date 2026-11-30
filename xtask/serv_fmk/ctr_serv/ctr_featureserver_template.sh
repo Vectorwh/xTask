@@ -18,6 +18,14 @@ if [ ! -f "${FEATURESERVER_BIN}" ]; then
     echo "ERROR: featureserver binary not found: ${FEATURESERVER_BIN}"
     exit 1
 fi
+# 防御：二进制无执行权限时尝试修复（发布包解压可能丢失 +x 位）
+if [ ! -x "${FEATURESERVER_BIN}" ]; then
+    echo "WARN: featureserver binary not executable, chmod +x ${FEATURESERVER_BIN}"
+    chmod +x "${FEATURESERVER_BIN}" || {
+        echo "ERROR: failed to chmod +x ${FEATURESERVER_BIN}"
+        exit 1
+    }
+fi
 
 # 0. 安装系统依赖：onefs 运行时依赖 libzip，CentOS7 基底镜像可能未预装。
 # 幂等：已安装则跳过；容器内通常以 root 运行，sudo 不可用时直接 yum。

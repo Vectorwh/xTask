@@ -24,6 +24,14 @@ if [ ! -f "${REMOTEPS_BIN}" ]; then
     echo "ERROR: remoteps binary not found: ${REMOTEPS_BIN}"
     exit 1
 fi
+# 防御：二进制无执行权限时尝试修复（发布包解压可能丢失 +x 位）
+if [ ! -x "${REMOTEPS_BIN}" ]; then
+    echo "WARN: remoteps binary not executable, chmod +x ${REMOTEPS_BIN}"
+    chmod +x "${REMOTEPS_BIN}" || {
+        echo "ERROR: failed to chmod +x ${REMOTEPS_BIN}"
+        exit 1
+    }
+fi
 
 # 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
 # conf/logs 互相覆盖；带 {SHARD_INDEX} 确保多分片部署时各分片 gflags 隔离

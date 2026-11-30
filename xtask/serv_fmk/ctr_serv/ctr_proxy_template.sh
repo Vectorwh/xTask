@@ -18,6 +18,14 @@ if [ ! -f "${PROXY_BIN}" ]; then
     echo "ERROR: proxy binary not found: ${PROXY_BIN}"
     exit 1
 fi
+# 防御：二进制无执行权限时尝试修复（发布包解压可能丢失 +x 位）
+if [ ! -x "${PROXY_BIN}" ]; then
+    echo "WARN: proxy binary not executable, chmod +x ${PROXY_BIN}"
+    chmod +x "${PROXY_BIN}" || {
+        echo "ERROR: failed to chmod +x ${PROXY_BIN}"
+        exit 1
+    }
+fi
 
 # 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
 # conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删掉先启动服务的配置）。

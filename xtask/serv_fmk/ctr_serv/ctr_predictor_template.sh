@@ -21,6 +21,14 @@ if [ ! -f "${PREDICTOR_BIN}" ]; then
     echo "ERROR: predictor binary not found: ${PREDICTOR_BIN}"
     exit 1
 fi
+# 防御：二进制无执行权限时尝试修复（发布包解压可能丢失 +x 位）
+if [ ! -x "${PREDICTOR_BIN}" ]; then
+    echo "WARN: predictor binary not executable, chmod +x ${PREDICTOR_BIN}"
+    chmod +x "${PREDICTOR_BIN}" || {
+        echo "ERROR: failed to chmod +x ${PREDICTOR_BIN}"
+        exit 1
+    }
+fi
 
 # 运行时目录：每个服务使用专属子目录，避免 allinone 多服务共享
 # 任务输出目录时 conf/logs 互相覆盖（后启动服务 rm -rf ./conf 会删
