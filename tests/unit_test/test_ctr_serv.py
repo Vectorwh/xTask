@@ -878,6 +878,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             # GPU 分支条件不满足：if [ "npu" = "gpu" ]
             self.assertIn('if [ "npu" = "gpu" ]', content)
             self.assertIn('elif [ "npu" = "npu" ]', content)
+            # CANN TBE Python 依赖（decorator 缺失时 pip 安装，
+            # 修复 GEInitialize 4294967295）
+            self.assertIn('python3 -c "import decorator"', content)
+            self.assertIn("pip3 install", content)
+            self.assertIn("decorator sympy scipy attrs psutil absl-py", content)
 
     def test_cpu_mode_script(self):
         """CPU 模式：GPU/NPU 环境分支均不满足。"""

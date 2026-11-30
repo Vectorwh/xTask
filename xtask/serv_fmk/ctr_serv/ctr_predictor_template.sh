@@ -314,6 +314,16 @@ elif [ "{HARDWARE_TYPE}" = "npu" ]; then
         echo "WARNING: Ascend toolkit not found at /usr/local/Ascend/ascend-toolkit/set_env.sh"
     fi
     export ASCEND_RT_VISIBLE_DEVICES="{VISIBLE_DEVICES}"
+    # CANN TBE (Tensor Boost Engine) 内置 tvm 依赖 Python 包 decorator/sympy 等；
+    # 镜像若未预装，import tvm 失败 → TBE 初始化失败 → GEInitialize 报 4294967295。
+    # 依赖清单对齐 9n-deploy-tools ctr-predictor NPU Dockerfile，仅缺失时安装。
+    if ! python3 -c "import decorator" 2>/dev/null; then
+        echo "Installing CANN TBE Python dependencies (decorator missing)..."
+        pip3 install --no-cache-dir -i http://mirrors.jd.com/pypi/web/simple \
+            --trusted-host mirrors.jd.com \
+            decorator sympy scipy attrs psutil absl-py \
+            || echo "WARNING: TBE dependency install failed; GEInitialize may fail (4294967295)"
+    fi
 fi
 
 # 7. 启动 9n_predictor_server（后台运行，对齐 xllm 模板启动模式）
