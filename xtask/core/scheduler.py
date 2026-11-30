@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -3717,10 +3718,10 @@ def _start_ctr_allinone_services(context):
     """CTR allinone：依次启动各服务容器并等待就绪。
 
     startup_cmd 为 list[dict]（由 generate_ctr_serv_commands 生成），
-    每项含 name/startup_cmd/download_cmd/port/ready_endpoint 等。按服务顺序
-    （get_allinone_services 已按 startup_order 排序）在各自容器中执行启动
-    命令，并在启动下一个服务前于当前服务容器内轮询就绪端点（依赖顺序门控：
-    remoteps 就绪后 predictor 才启动）。全部门控通过后统一等待复核；
+    每项含 name/base_name/startup_cmd/download_cmd/port/ready_endpoint 等。
+    按服务分组（同 base_name 的分片为一组），组间按 startup_order 串行
+    启动并门控（remoteps 就绪后 predictor 才启动），组内分片并行启动 +
+    并行就绪门控（分片间无依赖）。全部门控通过后统一等待复核；
     任一服务启动失败或门控超时则跳过统一等待，由健康检查给出最终判定。
     """
     state = context.state
@@ -3751,20 +3752,27 @@ def _start_ctr_allinone_services(context):
     )
     check_interval = int(task_config.get("ready_check_interval", 10) or 10)
 
-    # 依次在各服务容器中执行启动命令，并在启动下一个服务前等待当前服务
-    # 就绪（依赖顺序：remoteps 就绪后 predictor 才启动，确保 jimdb VVM 发现）
-    gate_failed = False
+    # 按服务分组（同 base_name 的分片归为一组）：组间按 startup_order 串行
+    # 门控（remoteps 就绪后 predictor 才启动，确保 jimdb VVM 发现），组内
+    # 分片并行启动 + 并行门控（分片间无依赖，并行缩短多分片启动耗时）。
+    groups = []
     for svc_cmd in service_commands:
+        base = svc_cmd.get("base_name") or svc_cmd.get("name", "")
+        if groups and groups[-1][0] == base:
+            groups[-1][1].append(svc_cmd)
+        else:
+            groups.append((base, [svc_cmd]))
+
+    def _start_one_service(svc_cmd):
+        """在服务自身容器中执行启动命令。
+
+        Returns:
+            tuple: (svc_cmd, success, err_detail)
+        """
         name = svc_cmd.get("name", "")
-        startup_cmd = svc_cmd.get("startup_cmd", "")
         entry = allinone_containers.get(name)
         if entry is None:
-            _fail_stage(
-                context,
-                f"CTR allinone: no container found for service {name}",
-            )
-            return
-
+            return svc_cmd, False, f"no container found for service {name}"
         svc_manager = entry["container_manager"]
         svc_config = entry["container_config"]
         svc_host = entry.get("host", "")
@@ -3775,7 +3783,7 @@ def _start_ctr_allinone_services(context):
         )
         startup_result = svc_manager.exec_in_container(
             svc_config.container_name,
-            startup_cmd,
+            svc_cmd.get("startup_cmd", ""),
             timeout=engine_config.get("startup_timeout", 300),
             user="root",
         )
@@ -3787,32 +3795,104 @@ def _start_ctr_allinone_services(context):
                 or startup_result.stdout.strip()
                 or "(no output captured)"
             )
-            context.result["message"] = (
-                f"CTR service {name} startup failed: {err_detail}"
-            )
-            logging.error(context.result["message"])
-            gate_failed = True
-            continue
-
+            return svc_cmd, False, err_detail
         logging.debug(
             "CTR service %s startup output: %s",
             name, startup_result.stderr,
         )
+        return svc_cmd, True, ""
 
-        # 就绪门控：在服务自身容器内轮询就绪端点，就绪后才启动下一个服务
+    def _wait_one_ready(svc_cmd):
+        """在服务自身容器内轮询就绪端点。
+
+        Returns:
+            tuple: (svc_cmd, ready)
+        """
+        name = svc_cmd.get("name", "")
+        entry = allinone_containers.get(name)
         port = int(svc_cmd.get("port", 9010))
         endpoint = svc_cmd.get("ready_endpoint", "brpc_metrics")
         ready = _wait_ctr_service_ready_in_container(
-            svc_manager, svc_config.container_name, name,
-            port, endpoint, ready_timeout, check_interval,
+            entry["container_manager"],
+            entry["container_config"].container_name,
+            name, port, endpoint, ready_timeout, check_interval,
         )
-        if not ready:
-            gate_failed = True
-            logging.error(
-                "CTR service %s not ready within %ss (port %s); "
-                "proceeding to next service, downstream may fail.",
-                name, ready_timeout, port,
-            )
+        return svc_cmd, ready
+
+    gate_failed = False
+    for base_name, group_cmds in groups:
+        # 容器存在性前置校验（缺容器直接失败，不进入并行启动）
+        for svc_cmd in group_cmds:
+            if svc_cmd.get("name", "") not in allinone_containers:
+                _fail_stage(
+                    context,
+                    f"CTR allinone: no container found for service "
+                    f"{svc_cmd.get('name', '')}",
+                )
+                return
+
+        if len(group_cmds) == 1:
+            # 单服务：串行启动 + 门控
+            svc_cmd, ok, err_detail = _start_one_service(group_cmds[0])
+            if not ok:
+                context.result["message"] = (
+                    f"CTR service {svc_cmd.get('name', '')} "
+                    f"startup failed: {err_detail}"
+                )
+                logging.error(context.result["message"])
+                gate_failed = True
+                continue
+            svc_cmd, ready = _wait_one_ready(svc_cmd)
+            if not ready:
+                gate_failed = True
+                logging.error(
+                    "CTR service %s not ready within %ss (port %s); "
+                    "proceeding to next service, downstream may fail.",
+                    svc_cmd.get("name", ""), ready_timeout,
+                    svc_cmd.get("port", 9010),
+                )
+            continue
+
+        # 多分片：并行启动所有分片，再并行等待就绪
+        logging.info(
+            "CTR allinone: starting %d shards of %s in parallel",
+            len(group_cmds), base_name,
+        )
+        started = {}
+        with ThreadPoolExecutor(max_workers=len(group_cmds)) as pool:
+            futures = [
+                pool.submit(_start_one_service, sc) for sc in group_cmds
+            ]
+            for fut in as_completed(futures):
+                sc, ok, err_detail = fut.result()
+                started[sc["name"]] = ok
+                if not ok:
+                    context.result["message"] = (
+                        f"CTR service {sc.get('name', '')} "
+                        f"startup failed: {err_detail}"
+                    )
+                    logging.error(context.result["message"])
+                    gate_failed = True
+
+        # 并行等待启动成功的分片就绪（启动失败的分片不再等待）
+        wait_targets = [sc for sc in group_cmds if started.get(sc["name"])]
+        if wait_targets:
+            with ThreadPoolExecutor(
+                max_workers=len(wait_targets)
+            ) as pool:
+                futures = [
+                    pool.submit(_wait_one_ready, sc) for sc in wait_targets
+                ]
+                for fut in as_completed(futures):
+                    sc, ready = fut.result()
+                    if not ready:
+                        gate_failed = True
+                        logging.error(
+                            "CTR service %s not ready within %ss (port %s); "
+                            "proceeding to next service, downstream may fail.",
+                            sc.get("name", ""), ready_timeout,
+                            sc.get("port", 9010),
+                        )
 
     # 等待所有服务就绪
     if gate_failed:

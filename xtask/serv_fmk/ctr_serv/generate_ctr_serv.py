@@ -1520,6 +1520,7 @@ def generate_ctr_serv_commands(
 
         commands.append({
             "name": name,
+            "base_name": base_name,
             "startup_cmd": startup_cmd,
             "download_cmd": download_cmd,
             "port": int(svc.get("port", 9010)),
