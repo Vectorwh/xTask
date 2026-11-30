@@ -3983,17 +3983,30 @@ class ResolveJimdbParamsTests(unittest.TestCase):
             "gflags": {"jimdb_space_id": "15181",
                        "jimdb_token": "2855592146199021307"},
         }}
-        space, token = ctr._resolve_jimdb_gflags(config)
+        space, token, cfs_url = ctr._resolve_jimdb_gflags(config)
         self.assertEqual(space, "15181")
         self.assertEqual(token, "2855592146199021307")
+        self.assertIsNone(cfs_url)
 
     def test_resolve_jimdb_gflags_from_remoteps(self):
         config = {"9n_remoteps_extensiable_param": {
             "gflags": {"jimdb_space_id": "999", "jimdb_token": "tok"},
         }}
-        space, token = ctr._resolve_jimdb_gflags(config)
+        space, token, cfs_url = ctr._resolve_jimdb_gflags(config)
         self.assertEqual(space, "999")
         self.assertEqual(token, "tok")
+        self.assertIsNone(cfs_url)
+
+    def test_resolve_jimdb_gflags_with_cfs_url(self):
+        """jimdb_cfs_url 配置时一并返回。"""
+        config = {"9n_predictor_extensiable_param": {
+            "gflags": {"jimdb_space_id": "15181", "jimdb_token": "tok",
+                       "jimdb_cfs_url": "cfs.jim.jd.local"},
+        }}
+        space, token, cfs_url = ctr._resolve_jimdb_gflags(config)
+        self.assertEqual(space, "15181")
+        self.assertEqual(token, "tok")
+        self.assertEqual(cfs_url, "cfs.jim.jd.local")
 
     def test_resolve_jimdb_gflags_predictor_takes_priority(self):
         config = {
@@ -4004,18 +4017,19 @@ class ResolveJimdbParamsTests(unittest.TestCase):
                 "gflags": {"jimdb_space_id": "222", "jimdb_token": "t2"},
             },
         }
-        space, token = ctr._resolve_jimdb_gflags(config)
+        space, token, cfs_url = ctr._resolve_jimdb_gflags(config)
         self.assertEqual(space, "111")
+        self.assertIsNone(cfs_url)
 
     def test_resolve_jimdb_gflags_none_when_unconfigured(self):
-        self.assertEqual(ctr._resolve_jimdb_gflags({}), (None, None))
+        self.assertEqual(ctr._resolve_jimdb_gflags({}), (None, None, None))
 
     def test_resolve_jimdb_gflags_partial_token_returns_none(self):
-        """space_id 有但 token 缺失时返回 (None, None)（不拼半截 password）。"""
+        """space_id 有但 token 缺失时返回 (None, None, None)（不传半截参数）。"""
         config = {"9n_predictor_extensiable_param": {
             "gflags": {"jimdb_space_id": "15181"},
         }}
-        self.assertEqual(ctr._resolve_jimdb_gflags(config), (None, None))
+        self.assertEqual(ctr._resolve_jimdb_gflags(config), (None, None, None))
 
     def test_resolve_enable_vvm_true(self):
         config = {"9n_predictor_extensiable_param": {
@@ -4174,7 +4188,7 @@ class PrepareJimdbVersionPointerTests(unittest.TestCase):
         self.assertFalse(result)
         instance.set_model_version.assert_not_called()
 
-    def test_password_from_gflags_override(self):
+    def test_params_from_gflags_override(self):
         config = self._remoteps_vvm_config()
         config["9n_predictor_extensiable_param"]["gflags"].update({
             "jimdb_space_id": "15181",
@@ -4185,17 +4199,21 @@ class PrepareJimdbVersionPointerTests(unittest.TestCase):
         ) as client_cls:
             ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
         client_cls.assert_called_once_with(
-            password="jim://2855592146199021307/15181"
+            space_id="15181",
+            token="2855592146199021307",
+            cfs_url=None,
         )
 
-    def test_password_none_when_no_override(self):
-        """无 jimdb_space_id/jimdb_token 覆盖时 password=None（用预发默认）。"""
+    def test_params_none_when_no_override(self):
+        """无 jimdb_space_id/jimdb_token 覆盖时参数为 None（用预发默认）。"""
         config = self._remoteps_vvm_config()
         with mock.patch(
             "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
         ) as client_cls:
             ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
-        client_cls.assert_called_once_with(password=None)
+        client_cls.assert_called_once_with(
+            space_id=None, token=None, cfs_url=None
+        )
 
     # --- 写入与验证 ---
 

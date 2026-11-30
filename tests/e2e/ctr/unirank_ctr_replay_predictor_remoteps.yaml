@@ -4,12 +4,13 @@
 # 发现 remoteps 参数服务，remoteps 向 JSF 注册中心注册 {ps_jsf_prefix}-shard{i}-{n} 别名。
 #
 # jimdb 版本指针自动写入（xTask 集成，无需手动前置）：
-#   服务启动前 xTask 自动向预发 jimdb（space_id=28531）写入模型版本指针，
+#   服务启动前 xTask 通过官方 jimdb-client SDK（基于 CFS 服务发现）向预发
+#   jimdb（space_id=28531）写入模型版本指针，
 #   key 格式 {business_domain}:{model_id} = simple:unirank-v2-8layer-combo-v6-online，
 #   value 为 lightps::ModelVersionInCfgCenter protobuf 二进制序列化。
 #   版本目录默认 "1"（model_version 可覆盖），分片数取 9n_remoteps_shard_count。
 #   连接参数默认预发（与模板 gflag 一致），可通过 extensiable_param.gflags
-#   的 jimdb_space_id/jimdb_token 覆盖。
+#   的 jimdb_space_id/jimdb_token/jimdb_cfs_url 覆盖（cfs_url 默认 cfs.jim.jd.local）。
 #
 # 使用 Sharingan 流量回放（replay）评测模型精度：moduleinfo + traffic_signs
 # 需在 Sharingan 平台预配，xtask 引用 project / aalias / balias / traffic_signs 发起回放。
@@ -53,8 +54,9 @@ benchmark:
     business_domain: simple         # 业务域：与 predictor 保持一致（jimdb key 拼接 business_domain:model_name，覆盖模板测试占位值）
   dict_conf:                        # dict_conf 组：ps_jsf_prefix 由 Python 解析注入（remoteps 模板无 dict.conf 占位符，不写入脚本文件）
     ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务（PS）JSF 别名前缀，remoteps 定义自己的别名：platform 注册 {ps_jsf_prefix}-shard{i}-{n}，predictor dict.conf 反向读取同值按同格式发现；remoteps 部署时强制 test 标识：不含 -test/_test 自动追加 -test（实际注册 pred-gp-g36281m115486-ht-test-shard{i}-{n}），防生产 PS 别名冲突
-# jimdb 凭据说明：predictor/remoteps 模板默认预发 space（28531/3451446873081173308），
-# 与生产 space（15181）物理隔离；需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token。
+# jimdb 凭据说明：xTask 通过 jimdb-client SDK（CFS 服务发现，cfs_url=cfs.jim.jd.local）
+# 连接，默认预发 space（28531/3451446873081173308），与生产 space（15181）物理隔离；
+# 需连生产时通过 extensiable_param 覆盖 jimdb_space_id/jimdb_token/jimdb_cfs_url。
 # JSF 注册：predictor/remoteps 模板已内置 jsf:registry（i.jsf.jd.com），
 # ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test）+ shard 后缀，
 # 注册别名与生产 PS 物理隔离，配生产前缀也不会冲突。

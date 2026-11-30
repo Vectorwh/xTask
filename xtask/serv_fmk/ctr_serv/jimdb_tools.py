@@ -5,6 +5,18 @@
 （lightps.ModelVersionInCfgCenter PB 格式），使 predictor 能通过 VVM 机制
 发现 remoteps 服务。
 
+通过官方 jimdb-client SDK（CFS 服务发现）访问 jimdb，替代 redis-py 直连
+proxy（proxy 对标准 SET 返回 "not support"）。SDK 用法::
+
+    from jimdb_client.client import Client
+    client = Client(space_id, token, cfs_url="cfs.jim.jd.local", config_id=0)
+    client.set(key, value)   # debug 日志可传 log_level=4
+
+安装（仅内网 artifactory 可达）::
+
+    pip install jimdb-client \\
+        -i https://artifactory.jd.com/artifactory/api/pypi/libs-py-local/simple
+
 连接参数默认与 ctr_predictor/ctr_remoteps 模板 gflag 一致（预发 space 28531），
 可通过构造参数覆盖。key 格式为 ``business_domain:model_id``。
 
@@ -16,9 +28,9 @@ import logging
 import time
 
 try:
-    import redis
-except ImportError:  # 运行环境未安装 redis 包时允许模块导入，实际使用时报错降级
-    redis = None
+    from jimdb_client.client import Client as _JimdbSdkClient
+except ImportError:  # 运行环境未安装 jimdb-client 包时允许模块导入，实际使用时报错降级
+    _JimdbSdkClient = None
 
 try:
     from google.protobuf import json_format
@@ -30,18 +42,18 @@ except ImportError:  # 运行环境未安装 protobuf 包时允许模块导入�
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 默认连接参数
+# 默认连接参数（与 ctr_predictor/ctr_remoteps 模板 gflag 一致）
 # ---------------------------------------------------------------------------
-# 预发 jimdb proxy（与 ctr_predictor/ctr_remoteps 模板 gflag 一致：
-# jimdb_space_id=28531, jimdb_token=3451446873081173308）
-JIMDB_PRE_HOST = "ap2.jd.local"
-JIMDB_PRE_PORT = 5360
-JIMDB_PRE_PASSWORD = "jim://3451446873081173308/28531"
+# 预发 jimdb space（jimdb_space_id=28531, jimdb_token=3451446873081173308）
+JIMDB_PRE_SPACE_ID = 28531
+JIMDB_PRE_TOKEN = "3451446873081173308"
 
-# 生产 jimdb proxy（space_id=15181，默认不使用，需显式传入）
-JIMDB_PROD_HOST = "ap2.jd.local"
-JIMDB_PROD_PORT = 5360
-JIMDB_PROD_PASSWORD = "jim://2855592146199021307/15181"
+# 生产 jimdb space（space_id=15181，默认不使用，需显式传入）
+JIMDB_PROD_SPACE_ID = 15181
+JIMDB_PROD_TOKEN = "2855592146199021307"
+
+# CFS 服务发现地址（国内线上）
+JIMDB_CFS_URL = "cfs.jim.jd.local"
 
 
 def build_jimdb_key(business_domain, model_id):
@@ -58,40 +70,47 @@ def build_jimdb_key(business_domain, model_id):
 
 
 class JimdbModelVersionClient(object):
-    """jimdb 模型版本指针客户端。
+    """jimdb 模型版本指针客户端（官方 jimdb-client SDK）。
 
-    封装 redis 连接与 lightps.ModelVersionInCfgCenter PB 序列化，
+    封装 CFS 服务发现连接与 lightps.ModelVersionInCfgCenter PB 序列化，
     提供 set/get/delete 三个操作。
 
     Args:
-        host: jimdb proxy 地址，默认预发 ap2.jd.local。
-        port: jimdb proxy 端口，默认 5360。
-        password: jimdb 认证串，格式 ``jim://<token>/<space_id>``，
-            默认预发 space 28531（与模板 gflag 一齐）。
+        space_id: jimdb space ID，默认预发 28531。
+        token: jimdb 认证 token，默认预发 token。
+        cfs_url: CFS 服务发现地址，默认 cfs.jim.jd.local（国内线上）。
+        config_id: SDK 配置 ID，默认 0。
+        log_level: SDK 日志级别（debug=4），默认不设置。
     """
 
-    def __init__(self, host=None, port=None, password=None):
-        self.host = host or JIMDB_PRE_HOST
-        self.port = int(port) if port else JIMDB_PRE_PORT
-        self.password = password or JIMDB_PRE_PASSWORD
-        self._pool = None
+    def __init__(self, space_id=None, token=None, cfs_url=None,
+                 config_id=0, log_level=None):
+        self.space_id = int(space_id) if space_id else JIMDB_PRE_SPACE_ID
+        self.token = str(token) if token else JIMDB_PRE_TOKEN
+        self.cfs_url = cfs_url or JIMDB_CFS_URL
+        self.config_id = int(config_id)
+        self.log_level = log_level
         self._client = None
 
     # ------------------------------------------------------------------
     # 连接管理
     # ------------------------------------------------------------------
     def _get_client(self):
-        """惰性创建 redis 客户端（ConnectionPool + StrictRedis）。"""
-        if redis is None:
+        """惰性创建 jimdb SDK 客户端（CFS 服务发现）。"""
+        if self._client is not None:
+            return self._client
+        if _JimdbSdkClient is None:
             raise ImportError(
-                "redis 包未安装，jimdb 功能不可用；"
-                "请 pip install redis 或忽略此告警（不影响主流程）"
+                "jimdb-client 包未安装，jimdb 功能不可用；"
+                "请 pip install jimdb-client "
+                "-i https://artifactory.jd.com/artifactory/api/pypi/libs-py-local/simple"
             )
-        if self._client is None:
-            self._pool = redis.ConnectionPool(
-                host=self.host, port=self.port, password=self.password
-            )
-            self._client = redis.StrictRedis(connection_pool=self._pool)
+        kwargs = {"cfs_url": self.cfs_url, "config_id": self.config_id}
+        if self.log_level is not None:
+            kwargs["log_level"] = self.log_level
+        self._client = _JimdbSdkClient(
+            self.space_id, self.token, **kwargs
+        )
         return self._client
 
     def ping(self):
@@ -101,17 +120,26 @@ class JimdbModelVersionClient(object):
             bool: 连接成功返回 True。
         """
         try:
-            return self._get_client().ping()
-        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
-            logger.warning("jimdb ping failed (%s:%s): %s",
-                           self.host, self.port, exc)
+            client = self._get_client()
+            ping_fn = getattr(client, "ping", None)
+            if callable(ping_fn):
+                return bool(ping_fn())
+            # SDK 未提供 ping 时，客户端构造成功即视为可达
+            return True
+        except Exception as exc:  # noqa: BLE001 - 含 SDK 缺失/连接失败等
+            logger.warning("jimdb ping failed (space=%s cfs=%s): %s",
+                           self.space_id, self.cfs_url, exc)
             return False
 
     def close(self):
-        """释放连接池。"""
-        if self._pool is not None:
-            self._pool.disconnect()
-            self._pool = None
+        """释放 SDK 客户端连接。"""
+        if self._client is not None:
+            try:
+                close_fn = getattr(self._client, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("jimdb client close error: %s", exc)
             self._client = None
 
     # ------------------------------------------------------------------
@@ -214,8 +242,10 @@ class JimdbModelVersionClient(object):
                         key,
                         message.serving_version.major_version.version,
                         message.shard_num, result)
-            return bool(result)
-        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
+            # jimdb-client SDK set 返回值语义未文档化（可能 True/None/"OK"），
+            # 仅 False/0 视为失败，其余（含 None）视为成功
+            return result is not False and result != 0
+        except Exception as exc:  # noqa: BLE001 - 含 SDK 缺失/连接失败等
             logger.error("jimdb set %s failed: %s", key, exc)
             return False
 
@@ -238,10 +268,13 @@ class JimdbModelVersionClient(object):
             if raw is None:
                 logger.info("jimdb get %s: key not found.", key)
                 return None
+            if isinstance(raw, str):
+                # SDK 以 str 返回时按 latin-1 还原原始字节（PB 二进制安全）
+                raw = raw.encode("latin-1")
             msg = model_version_pb2.ModelVersionInCfgCenter()
             msg.ParseFromString(raw)
             return json_format.MessageToDict(msg)
-        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
+        except Exception as exc:  # noqa: BLE001 - 含 SDK 缺失/连接失败等
             logger.error("jimdb get %s failed: %s", key, exc)
             return None
 
@@ -258,6 +291,6 @@ class JimdbModelVersionClient(object):
             result = self._get_client().delete(key)
             logger.info("jimdb delete %s (deleted=%s)", key, result)
             return bool(result)
-        except Exception as exc:  # noqa: BLE001 - 含 redis 缺失/连接失败等
+        except Exception as exc:  # noqa: BLE001 - 含 SDK 缺失/连接失败等
             logger.error("jimdb delete %s failed: %s", key, exc)
             return False

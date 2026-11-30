@@ -4,21 +4,19 @@
 覆盖：
 - build_jimdb_key / build_version_message 基础函数
 - PB 字段定义与 9n C++ 端（老 proto）一致性（wire format 兼容性保证）
-- set/get/delete 操作（mock redis）
+- set/get/delete 操作（mock jimdb-client SDK 客户端）
 - JSON 格式兼容（与 9n jimdb_tools set 脚本相同的 camelCase 格式）
-- 错误处理（redis 异常不抛出，返回 False/None）
-- 连接参数默认值与覆盖
+- 错误处理（SDK 异常不抛出，返回 False/None）
+- 连接参数默认值与覆盖（space_id/token/cfs_url）
 """
 
 import unittest
 from unittest import mock
 
-import redis
-
 from xtask.serv_fmk.ctr_serv.jimdb_tools import (
-    JIMDB_PRE_HOST,
-    JIMDB_PRE_PASSWORD,
-    JIMDB_PRE_PORT,
+    JIMDB_CFS_URL,
+    JIMDB_PRE_SPACE_ID,
+    JIMDB_PRE_TOKEN,
     JimdbModelVersionClient,
     build_jimdb_key,
 )
@@ -145,23 +143,23 @@ class TestWireFormatCompat(unittest.TestCase):
 
 
 class TestJimdbClientOps(unittest.TestCase):
-    """set/get/delete 操作（mock redis 客户端）。"""
+    """set/get/delete 操作（mock jimdb-client SDK 客户端）。"""
 
     def _make_client_with_mock(self):
         client = JimdbModelVersionClient()
-        mock_redis = mock.MagicMock()
-        client._client = mock_redis
-        return client, mock_redis
+        mock_sdk = mock.MagicMock()
+        client._client = mock_sdk
+        return client, mock_sdk
 
     def test_set_model_version(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.set.return_value = True
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.return_value = True
         ok = client.set_model_version(
             "simple:model_a", "1", shard_num=1, track_ts=1719554400
         )
         self.assertTrue(ok)
-        mock_redis.set.assert_called_once()
-        key, value = mock_redis.set.call_args[0]
+        mock_sdk.set.assert_called_once()
+        key, value = mock_sdk.set.call_args[0]
         self.assertEqual(key, "simple:model_a")
         # 写入的 bytes 可被反序列化为正确的 PB
         msg = model_version_pb2.ModelVersionInCfgCenter()
@@ -171,38 +169,60 @@ class TestJimdbClientOps(unittest.TestCase):
         self.assertEqual(msg.serving_version.track_ts.seconds, 1719554400)
         self.assertEqual(msg.shard_num, 1)
 
+    def test_set_model_version_result_none_treated_as_success(self):
+        """SDK set 返回 None 时视为成功（返回值语义未文档化）。"""
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.return_value = None
+        self.assertTrue(client.set_model_version("simple:model_a", "1"))
+
+    def test_set_model_version_result_false_treated_as_failure(self):
+        """SDK set 返回 False 时视为失败。"""
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.return_value = False
+        self.assertFalse(client.set_model_version("simple:model_a", "1"))
+
     def test_get_model_version(self):
-        client, mock_redis = self._make_client_with_mock()
+        client, mock_sdk = self._make_client_with_mock()
         msg = JimdbModelVersionClient.build_version_message(
             "2", shard_num=1, track_ts=1719554400
         )
-        mock_redis.get.return_value = msg.SerializeToString()
+        mock_sdk.get.return_value = msg.SerializeToString()
         result = client.get_model_version("simple:model_a")
         self.assertEqual(result["servingVersion"]["majorVersion"]["version"], "2")
         self.assertEqual(result["servingVersion"]["majorVersion"]["path"], "2")
         self.assertEqual(result["servingVersion"]["trackTs"]["seconds"], "1719554400")
         self.assertEqual(result["shardNum"], 1)
 
+    def test_get_model_version_str_response(self):
+        """SDK 以 str 返回 PB bytes 时按 latin-1 还原。"""
+        client, mock_sdk = self._make_client_with_mock()
+        msg = JimdbModelVersionClient.build_version_message(
+            "7", shard_num=1, track_ts=1719554400
+        )
+        mock_sdk.get.return_value = msg.SerializeToString().decode("latin-1")
+        result = client.get_model_version("simple:model_a")
+        self.assertEqual(result["servingVersion"]["majorVersion"]["version"], "7")
+
     def test_get_model_version_not_found(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.get.return_value = None
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.get.return_value = None
         self.assertIsNone(client.get_model_version("simple:missing"))
 
     def test_delete_model_version(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.delete.return_value = 1
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.delete.return_value = 1
         self.assertTrue(client.delete_model_version("simple:model_a"))
-        mock_redis.delete.assert_called_once_with("simple:model_a")
+        mock_sdk.delete.assert_called_once_with("simple:model_a")
 
     def test_delete_model_version_not_found(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.delete.return_value = 0
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.delete.return_value = 0
         self.assertFalse(client.delete_model_version("simple:missing"))
 
     def test_set_from_json(self):
         """JSON 格式与 9n jimdb_tools set 脚本兼容（camelCase，字符串数字）。"""
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.set.return_value = True
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.return_value = True
         json_cfg = {
             "servingVersion": {
                 "majorVersion": {"version": "3", "path": "3"},
@@ -215,7 +235,7 @@ class TestJimdbClientOps(unittest.TestCase):
         self.assertTrue(
             client.set_model_version_from_json("simple:model_a", json_cfg)
         )
-        key, value = mock_redis.set.call_args[0]
+        key, value = mock_sdk.set.call_args[0]
         msg = model_version_pb2.ModelVersionInCfgCenter()
         msg.ParseFromString(value)
         self.assertEqual(msg.serving_version.major_version.version, "3")
@@ -224,83 +244,101 @@ class TestJimdbClientOps(unittest.TestCase):
 
     def test_set_get_roundtrip(self):
         """set 写入的 bytes 可被 get 读回并还原为等价 JSON。"""
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.set.return_value = True
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.return_value = True
         client.set_model_version(
             "simple:rt", "5", shard_num=1, track_ts=1719554400
         )
-        stored = mock_redis.set.call_args[0][1]
-        mock_redis.get.return_value = stored
+        stored = mock_sdk.set.call_args[0][1]
+        mock_sdk.get.return_value = stored
         result = client.get_model_version("simple:rt")
         self.assertEqual(result["servingVersion"]["majorVersion"]["version"], "5")
         self.assertEqual(result["shardNum"], 1)
 
 
 class TestJimdbClientErrorHandling(unittest.TestCase):
-    """redis 异常不抛出，返回 False/None。"""
+    """SDK 异常不抛出，返回 False/None。"""
 
     def _make_client_with_mock(self):
         client = JimdbModelVersionClient()
-        mock_redis = mock.MagicMock()
-        client._client = mock_redis
-        return client, mock_redis
+        mock_sdk = mock.MagicMock()
+        client._client = mock_sdk
+        return client, mock_sdk
 
     def test_set_error_returns_false(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.set.side_effect = redis.RedisError("connection refused")
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.set.side_effect = RuntimeError("connection refused")
         self.assertFalse(client.set_model_version("simple:model_a", "1"))
 
     def test_get_error_returns_none(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.get.side_effect = redis.RedisError("timeout")
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.get.side_effect = RuntimeError("timeout")
         self.assertIsNone(client.get_model_version("simple:model_a"))
 
     def test_delete_error_returns_false(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.delete.side_effect = redis.RedisError("timeout")
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.delete.side_effect = RuntimeError("timeout")
         self.assertFalse(client.delete_model_version("simple:model_a"))
 
     def test_ping_error_returns_false(self):
-        client, mock_redis = self._make_client_with_mock()
-        mock_redis.ping.side_effect = redis.RedisError("refused")
+        client, mock_sdk = self._make_client_with_mock()
+        mock_sdk.ping.side_effect = RuntimeError("refused")
         self.assertFalse(client.ping())
+
+    def test_ping_without_sdk_ping_method(self):
+        """SDK 未提供 ping 方法时，客户端构造成功即视为可达。"""
+        client, mock_sdk = self._make_client_with_mock()
+        del mock_sdk.ping
+        self.assertTrue(client.ping())
 
 
 class TestJimdbClientConfig(unittest.TestCase):
-    """连接参数默认值与覆盖。"""
+    """连接参数默认值与覆盖（space_id/token/cfs_url）。"""
 
     def test_default_params_match_template_gflag(self):
-        """默认参数与 ctr_predictor/ctr_remoteps 模板 gflag 一致（space 28531）。"""
+        """默认参数与 ctr_predictor/ctr_remoteps 模板 gflag 一致（预发 space 28531）。"""
         c = JimdbModelVersionClient()
-        self.assertEqual(c.host, JIMDB_PRE_HOST)
-        self.assertEqual(c.port, JIMDB_PRE_PORT)
-        self.assertEqual(c.password, JIMDB_PRE_PASSWORD)
-        self.assertIn("28531", JIMDB_PRE_PASSWORD)
+        self.assertEqual(c.space_id, JIMDB_PRE_SPACE_ID)
+        self.assertEqual(c.space_id, 28531)
+        self.assertEqual(c.token, JIMDB_PRE_TOKEN)
+        self.assertEqual(c.cfs_url, JIMDB_CFS_URL)
+        self.assertEqual(c.cfs_url, "cfs.jim.jd.local")
 
     def test_custom_params(self):
-        c = JimdbModelVersionClient(host="h1", port="6379", password="jim://t/s")
-        self.assertEqual(c.host, "h1")
-        self.assertEqual(c.port, 6379)
-        self.assertEqual(c.password, "jim://t/s")
+        c = JimdbModelVersionClient(
+            space_id=15181, token="2855592146199021307", cfs_url="test.cfs.jim.jd.local"
+        )
+        self.assertEqual(c.space_id, 15181)
+        self.assertEqual(c.token, "2855592146199021307")
+        self.assertEqual(c.cfs_url, "test.cfs.jim.jd.local")
+
+    def test_space_id_str_coerced_to_int(self):
+        """space_id 传入 str 时自动转 int。"""
+        c = JimdbModelVersionClient(space_id="15181")
+        self.assertEqual(c.space_id, 15181)
+        self.assertIsInstance(c.space_id, int)
 
     def test_lazy_connection(self):
         """构造时不创建连接，首次操作才创建。"""
         c = JimdbModelVersionClient()
         self.assertIsNone(c._client)
-        mock_redis = mock.MagicMock()
-        mock_redis.get.return_value = None
-        c._client = mock_redis
+        mock_sdk = mock.MagicMock()
+        mock_sdk.get.return_value = None
+        c._client = mock_sdk
         c.get_model_version("k")
-        mock_redis.get.assert_called_once_with("k")
+        mock_sdk.get.assert_called_once_with("k")
 
     def test_close_resets_client(self):
         c = JimdbModelVersionClient()
-        pool_mock = mock.MagicMock()
-        c._pool = pool_mock
-        c._client = mock.MagicMock()
+        sdk_mock = mock.MagicMock()
+        c._client = sdk_mock
         c.close()
-        pool_mock.disconnect.assert_called_once()
-        self.assertIsNone(c._pool)
+        sdk_mock.close.assert_called_once()
+        self.assertIsNone(c._client)
+
+    def test_close_without_client_is_noop(self):
+        c = JimdbModelVersionClient()
+        c.close()  # 未创建客户端时 close 不报错
         self.assertIsNone(c._client)
 
 

@@ -1501,13 +1501,14 @@ def generate_ctr_serv_commands(
 # jimdb 模型版本指针（predictor VVM 发现 remoteps）
 # ---------------------------------------------------------------------------
 def _resolve_jimdb_gflags(config):
-    """从 extensiable_param.gflags 解析 jimdb 连接参数（space_id/token）。
+    """从 extensiable_param.gflags 解析 jimdb 连接参数（space_id/token/cfs_url）。
 
     predictor 与 remoteps 模板 gflag 默认值一致（预发 space 28531），
     任一服务的 extensiable_param.gflags 覆盖即可生效。
+    cfs_url 未配置时由 jimdb_tools 使用默认值（cfs.jim.jd.local）。
 
     Returns:
-        tuple: (space_id, token)，未配置返回 (None, None)。
+        tuple: (space_id, token, cfs_url)，未配置返回 (None, None, None)。
     """
     for ext_key in (
         "9n_predictor_extensiable_param", "9n_remoteps_extensiable_param"
@@ -1518,8 +1519,9 @@ def _resolve_jimdb_gflags(config):
         space_id = gflags.get("jimdb_space_id")
         token = gflags.get("jimdb_token")
         if space_id and token:
-            return str(space_id), str(token)
-    return None, None
+            cfs_url = gflags.get("jimdb_cfs_url")
+            return str(space_id), str(token), str(cfs_url) if cfs_url else None
+    return None, None, None
 
 
 def _resolve_enable_vvm(config):
@@ -1588,8 +1590,8 @@ def prepare_jimdb_version_pointer(config, defaults=None):
       - version_dir: model_version 配置 → "1"
         （LocalVersionManager 扫描 model_path 下数字目录，测试环境标准 "1"）
       - shard_num: 9n_remoteps_shard_count → 服务条目 shard_count → 1
-      - jimdb 连接: extensiable_param.gflags.jimdb_space_id/jimdb_token
-        覆盖默认预发参数（space 28531，与模板 gflag 一致）
+      - jimdb 连接: extensiable_param.gflags.jimdb_space_id/jimdb_token/
+        jimdb_cfs_url 覆盖默认预发参数（space 28531，与模板 gflag 一致）
 
     Args:
         config: 任务 YAML 配置
@@ -1621,17 +1623,16 @@ def prepare_jimdb_version_pointer(config, defaults=None):
     shard_num = _resolve_remoteps_shard_count(config, defaults)
 
     # jimdb 连接参数：extensiable_param 覆盖默认预发
-    space_id, token = _resolve_jimdb_gflags(config)
-    password = None
-    if space_id and token:
-        password = "jim://{}/{}".format(token, space_id)
+    space_id, token, cfs_url = _resolve_jimdb_gflags(config)
 
     from xtask.serv_fmk.ctr_serv.jimdb_tools import (
         JimdbModelVersionClient, build_jimdb_key,
     )
 
     key = build_jimdb_key(business_domain, model_id)
-    client = JimdbModelVersionClient(password=password)
+    client = JimdbModelVersionClient(
+        space_id=space_id, token=token, cfs_url=cfs_url
+    )
     try:
         ok = client.set_model_version(key, version_dir, shard_num=shard_num)
         if not ok:
