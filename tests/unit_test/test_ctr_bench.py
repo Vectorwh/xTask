@@ -84,12 +84,9 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
         }
 
     def _generate(self, output_dir, metrics=("acc", "perf")):
-        with mock.patch.object(
-            gen, "path_mapping_in_container", side_effect=lambda p: p
-        ):
-            return gen.generate_ctr_bench_script(
-                self._task_config(metrics), str(output_dir)
-            )
+        return gen.generate_ctr_bench_script(
+            self._task_config(metrics), str(output_dir)
+        )
 
     def test_generates_python_and_shell_scripts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -327,16 +324,21 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
             self.assertIn("tf_sequence_example.proto", content)
             self.assertIn("aipaas_proto/predict_result.proto", content)
 
-    def test_shell_sets_ssh_credentials(self):
-        """shell 包装脚本包含 SSH 凭据设置（对齐 ctr_serv 方案）。"""
+    def test_shell_sets_git_ssh_command(self):
+        """shell 包装脚本设置 GIT_SSH_COMMAND 支持非交互 git clone。
+
+        本地执行直接使用控制机 ~/.ssh，无需 /mnt/host-ssh 挂载复制逻辑。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             self._generate(tmp)
             content = (Path(tmp) / "run_ctr_test.sh").read_text(
                 encoding="utf-8"
             )
-            self.assertIn("/mnt/host-ssh", content)
-            self.assertIn("cp -a /mnt/host-ssh/. /root/.ssh/", content)
             self.assertIn("GIT_SSH_COMMAND", content)
+            self.assertIn("StrictHostKeyChecking=no", content)
+            # 本地执行不应包含容器 SSH 挂载复制逻辑
+            self.assertNotIn("/mnt/host-ssh", content)
+            self.assertNotIn("cp -a /mnt/host-ssh", content)
 
     def test_shell_pip_fallback_deps(self):
         """shell 包装脚本包含 pip 依赖兜底安装。
@@ -367,6 +369,40 @@ class GenerateCtrBenchScriptTests(unittest.TestCase):
                 encoding="utf-8"
             )
             self.assertIn("export CTR_PROTO_ROOT=", content)
+
+    def test_return_command_uses_host_shell_path(self):
+        """返回命令使用控制机本地 shell 路径，不做容器路径映射。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = self._generate(tmp)
+            shell_path = str(Path(tmp) / "run_ctr_test.sh")
+            self.assertEqual(cmd, f"bash {shell_path}")
+
+    def test_python_script_output_dir_is_host_path(self):
+        """生成的 Python 脚本 OUTPUT_DIR 为控制机本地路径。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "ctr_bench_test.py").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(repr(str(tmp)), content)
+
+    def test_shell_proto_dirs_in_output_dir(self):
+        """PROTO_ROOT / MODEL_PROTO_DIR 位于 output 目录下，避免 /tmp 并发冲突。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(tmp)
+            content = (Path(tmp) / "run_ctr_test.sh").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                f"PROTO_ROOT={repr(os.path.join(str(tmp), 'ctr_protos'))}",
+                content,
+            )
+            self.assertIn(
+                f"MODEL_PROTO_DIR={repr(os.path.join(str(tmp), '9n_model_proto'))}",
+                content,
+            )
+            self.assertNotIn("/tmp/ctr_protos", content)
+            self.assertNotIn("/tmp/9n_model_proto", content)
 
 
 class CheckScoreTests(unittest.TestCase):
@@ -641,13 +677,10 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
         }
 
     def _generate(self, output_dir, metrics=("replay",), **replay_overrides):
-        with mock.patch.object(
-            gen, "path_mapping_in_container", side_effect=lambda p: p
-        ):
-            return gen.generate_ctr_bench_script(
-                self._task_config(metrics, **replay_overrides),
-                str(output_dir),
-            )
+        return gen.generate_ctr_bench_script(
+            self._task_config(metrics, **replay_overrides),
+            str(output_dir),
+        )
 
     def test_replay_only_generates_replay_script(self):
         """metrics=[replay] 只生成 ctr_replay_test.py，不生成 acc/perf 脚本。"""
@@ -898,10 +931,7 @@ class GenerateCtrReplayScriptTests(unittest.TestCase):
             config = self._task_config(metrics=("acc", "perf", "replay"))
             config["benchmark"]["acc"] = {"request_count": 10}
             config["benchmark"]["perf"] = {"request_count": 100}
-            with mock.patch.object(
-                gen, "path_mapping_in_container", side_effect=lambda p: p
-            ):
-                gen.generate_ctr_bench_script(config, str(tmp))
+            gen.generate_ctr_bench_script(config, str(tmp))
             self.assertTrue((Path(tmp) / "ctr_bench_test.py").exists())
             self.assertTrue((Path(tmp) / "ctr_replay_test.py").exists())
             self.assertTrue((Path(tmp) / "protos").exists())

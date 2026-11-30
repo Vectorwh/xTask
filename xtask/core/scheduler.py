@@ -328,25 +328,8 @@ class ContainerConfigBuilder:
                 k: v for k, v in volumes.items() if k not in _NPU_VOLUME_KEYS
             }
 
-        # CTR 引擎：挂载宿主机 SSH 凭据，供 benchmark 客户端
-        # git clone 9n_model_proto 使用（生成 gRPC stubs 必需）。
-        # 不能直接挂到 /root/.ssh：宿主文件属主不是 root，OpenSSH 会报
-        # "Bad owner or permissions"。先挂到中转目录，benchmark 脚本复制到 /root/.ssh。
-        if engine_config.get("engine_type") == "ctr":
-            _home = os.path.expanduser("~")
-            _ssh_dir = os.path.join(_home, ".ssh")
-            if os.path.isdir(_ssh_dir):
-                volumes[_ssh_dir] = "/mnt/host-ssh:ro"
-                logging.info(
-                    "CTR engine: mount SSH credentials %s -> /mnt/host-ssh",
-                    _ssh_dir,
-                )
-            else:
-                logging.warning(
-                    "CTR engine: ~/.ssh not found (%s), "
-                    "benchmark git clone 9n_model_proto may fail",
-                    _ssh_dir,
-                )
+        # CTR benchmark 已改为控制机本地执行，git clone 9n_model_proto
+        # 直接使用控制机 ~/.ssh，无需向容器挂载 SSH 凭据。
 
         host_paths = [task_config.get("model_path", "")]
         ext_params = task_config.get("serving_extensiable_param") or {}
@@ -5290,16 +5273,18 @@ def _run_benchmark_and_process(context):
         init_entries = os.listdir(context.output_file_path)
         state["init_entries"] = init_entries
         service_runtimes = state.get("service_runtimes") if state.get("multi_host") else None
-        # CTR 引擎使用 CUDA GPU（非 NPU），NPU watchdog（npu-smi proc-mem）在 GPU
-        # 容器内不存在，跳过 NpuProcessGuard，直接执行 benchmark。
+        # CTR benchmark 是 gRPC/HTTP 客户端测试，只需网络可达 predictor
+        # host:port，无需在 predictor 容器内执行。在控制机本地执行，
+        # 消除跨机器 SCP 下载结果文件的权限问题（容器内 root 属主
+        # 文件控制机用户无法读取）。
         if (engine_config or {}).get("engine_type") == "ctr":
             timeout = (task_config or {}).get("benchmark_timeout")
             if timeout in (None, ""):
                 timeout = engine_config.get("benchmark_timeout", 3600)
-            benchmark_result = benchmark_container_manager.exec_in_container(
-                benchmark_container_config.container_name,
-                benchmark_cmd,
-                timeout=int(timeout),
+            from xtask.utils.host_executor import LocalHostExecutor
+
+            benchmark_result = LocalHostExecutor().run(
+                benchmark_cmd, timeout=int(timeout)
             )
         elif state.get("external_service"):
             benchmark_result = benchmark_container_manager.exec_in_container(
@@ -5427,31 +5412,8 @@ def _run_benchmark_and_process(context):
                 context.result["message"] = f"Text-video result processing failed: {exc}"
                 logging.error(context.result["message"], exc_info=True)
 
-        # CTR 引擎：benchmark 在 predictor 容器内执行，结果文件经 volume
-        # mount 落在容器宿主机上。predictor 在远程机器时（SSH executor），
-        # 需将输出目录下载回控制机，否则本地 postprocess 读不到结果文件。
-        if (
-            (engine_config or {}).get("engine_type") == "ctr"
-            and benchmark_container_manager is not None
-        ):
-            from xtask.utils.host_executor import LocalHostExecutor
-
-            if not isinstance(benchmark_container_manager.executor, LocalHostExecutor):
-                from xtask.utils.container_manager import path_mapping_in_container
-
-                # 容器内可能以 root 写文件，先确保宿主机侧可读再下载
-                benchmark_container_manager.exec_in_container(
-                    benchmark_container_config.container_name,
-                    f"chmod -R a+rwX {shlex.quote(path_mapping_in_container(context.output_file_path))} 2>/dev/null || true",
-                    timeout=60,
-                )
-                if not benchmark_container_manager.executor.download(
-                    context.output_file_path, context.output_file_path
-                ):
-                    raise RuntimeError(
-                        "Failed to download CTR benchmark output from "
-                        f"{getattr(benchmark_container_manager.executor, 'host', 'remote')}"
-                    )
+        # CTR benchmark 已在控制机本地执行，结果文件直接落在本地
+        # output 目录，无需 SCP 下载。
 
         if benchmark_result.success:
             logging.info("perf benchmark completed successfully.")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """CTR 基准测试脚本生成模块。
 
-生成 CTR (9n_predictor) 的基准测试脚本，在容器内执行：
+生成 CTR (9n_predictor) 的基准测试脚本，在 xTask 控制机本地执行：
 1. 从 model_path 定位测试数据（TFRecord / tensor_stream.conf /
    local_scores.pbtxt / feature_spec.json）
 2. 通过 gRPC 向 9n_predictor_server 发送请求
@@ -9,8 +9,12 @@
 4. 性能测试：记录请求耗时
 5. 流量回放：基于 Sharingan 平台回放真实流量，通过 DiffRate/Pass 判定
 
+CTR benchmark 本质是 gRPC/HTTP 客户端测试，只需网络可达 predictor
+host:port，无需在 predictor 容器内执行。本地执行消除了跨机器 SCP
+下载结果文件的权限问题（容器内 root 属主文件控制机用户无法读取）。
+
 实现方式（不挂载、不 clone ctr-regression-test）：
-- 9n_model_proto 通过 git clone 获取，容器内 protoc 编译生成 pb2。
+- 9n_model_proto 通过 git clone 获取，本地 protoc 编译生成 pb2。
 - aipaas PredictResult / TF SequenceExample proto 内联到 protos/ 目录。
 - SequenceExampleClient / PredictorClient / parse_pbtxt / data_extractor /
   score_diff 业务逻辑内联到 templates/ctr_bench_test.py.template。
@@ -21,8 +25,6 @@ import logging
 import os
 import shutil
 from typing import Dict
-
-from xtask.utils.container_manager import path_mapping_in_container
 
 # 9n_model_proto git 地址（用户指定可通过 clone 获取）
 _MODEL_PROTO_REPO = "git@coding.jd.com:9n_infer/9n_model_proto.git"
@@ -180,8 +182,8 @@ def _copy_proto_files(output_file_path):
     return protos_out
 
 
-def _build_ctr_bench_python_script(params, output_dir_incontainer):
-    """从模板生成容器内执行的 CTR 基准测试 Python 脚本。
+def _build_ctr_bench_python_script(params, output_dir):
+    """从模板生成控制机本地执行的 CTR 基准测试 Python 脚本。
 
     读取 templates/ctr_bench_test.py.template，替换占位符：
     - __OUTPUT_DIR__ / __MODEL_PATH__ / __MODEL_ID__ / __HOST_ADDR__
@@ -192,7 +194,7 @@ def _build_ctr_bench_python_script(params, output_dir_incontainer):
     with open(_TEMPLATE_PATH, "r", encoding="utf-8") as f:
         content = f.read()
 
-    content = content.replace("__OUTPUT_DIR__", repr(output_dir_incontainer))
+    content = content.replace("__OUTPUT_DIR__", repr(output_dir))
     content = content.replace("__MODEL_PATH__", repr(params["model_path"]))
     content = content.replace("__MODEL_ID__", repr(params["model_id"]))
     content = content.replace("__HOST_ADDR__", repr(params["host_addr"]))
@@ -222,8 +224,8 @@ def _build_ctr_bench_python_script(params, output_dir_incontainer):
     return content
 
 
-def _build_ctr_replay_python_script(params, output_dir_incontainer):
-    """从模板生成容器内执行的 CTR 流量回放 Python 脚本。
+def _build_ctr_replay_python_script(params, output_dir):
+    """从模板生成控制机本地执行的 CTR 流量回放 Python 脚本。
 
     读取 templates/ctr_replay_test.py.template，替换占位符：
     - __OUTPUT_DIR__ / __SHARINGAN_URL__ / __PROJECT__
@@ -234,7 +236,7 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
     with open(_REPLAY_TEMPLATE_PATH, "r", encoding="utf-8") as f:
         content = f.read()
 
-    content = content.replace("__OUTPUT_DIR__", repr(output_dir_incontainer))
+    content = content.replace("__OUTPUT_DIR__", repr(output_dir))
     content = content.replace(
         "__SHARINGAN_URL__", repr(params["sharingan_url"])
     )
@@ -268,20 +270,21 @@ def _build_ctr_replay_python_script(params, output_dir_incontainer):
 
 
 def _build_shell_script(
-    output_dir_incontainer,
+    output_dir,
     python_script_name,
     python_exec,
     has_acc_perf=True,
     replay_script_name="",
 ):
-    """构建 shell 包装脚本。
+    """构建 shell 包装脚本（控制机本地执行）。
 
     执行流程（按 metrics 条件组合）：
-    - acc/perf：SSH 凭据 → pip 兜底 → clone 9n_model_proto → protoc 编译
+    - acc/perf：pip 兜底 → clone 9n_model_proto → protoc 编译
       → 执行 ctr_bench_test.py
     - replay：执行 ctr_replay_test.py（纯 stdlib，无需额外依赖）
 
     Args:
+        output_dir: 输出目录（控制机本地路径，脚本与编译产物均落在此处）
         has_acc_perf: metrics 是否含 acc/perf（需要 proto 编译链路）
         replay_script_name: replay Python 脚本文件名，空串表示不执行 replay
     """
@@ -295,9 +298,11 @@ def _build_shell_script(
     lines.append("")
 
     if has_acc_perf:
-        protos_src = os.path.join(output_dir_incontainer, "protos")
-        proto_root = "/tmp/ctr_protos"
-        model_proto_dir = "/tmp/9n_model_proto"
+        protos_src = os.path.join(output_dir, "protos")
+        # proto 编译产物与 clone 的 repo 放在 output 目录下，
+        # 避免多任务并发写 /tmp 冲突，且便于追溯。
+        proto_root = os.path.join(output_dir, "ctr_protos")
+        model_proto_dir = os.path.join(output_dir, "9n_model_proto")
 
         lines.append("PROTO_SRC_DIR=" + repr(protos_src))
         lines.append("MODEL_PROTO_REPO=" + repr(_MODEL_PROTO_REPO))
@@ -305,18 +310,9 @@ def _build_shell_script(
         lines.append("MODEL_PROTO_DIR=" + repr(model_proto_dir))
         lines.append("")
 
-        # 1. SSH 凭据设置（对齐 ctr_serv / 9n-predictor run.sh 方案）：
-        # /mnt/host-ssh 由 scheduler 从宿主机 ~/.ssh 挂载（:ro），
-        # 复制到 /root/.ssh 并 chown/chmod 修正权限（OpenSSH 要求）。
-        lines.append("# SSH 凭据设置（git clone 9n_model_proto 需要）")
-        lines.append("if [ -d /mnt/host-ssh ]; then")
-        lines.append("    mkdir -p /root/.ssh")
-        lines.append("    cp -a /mnt/host-ssh/. /root/.ssh/")
-        lines.append("    chown -R root:root /root/.ssh")
-        lines.append("    chmod 700 /root/.ssh")
-        lines.append("    find /root/.ssh -type d -exec chmod 700 {} +")
-        lines.append("    find /root/.ssh -type f -exec chmod 600 {} +")
-        lines.append("fi")
+        # 1. SSH 设置：本地执行直接使用控制机 ~/.ssh，
+        # GIT_SSH_COMMAND 关闭交互式 host key 确认以支持非交互 clone。
+        lines.append("# SSH 设置（git clone 9n_model_proto 需要）")
         lines.append(
             "export GIT_SSH_COMMAND="
             "'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'"
@@ -385,13 +381,13 @@ def _build_shell_script(
         # 5. 执行 acc/perf Python 脚本
         lines.append("# 执行精度/性能基准测试")
         lines.append('export CTR_PROTO_ROOT="$PROTO_ROOT"')
-        lines.append(f"cd {output_dir_incontainer}")
+        lines.append(f"cd {output_dir}")
         lines.append(f"{python_exec} {python_script_name}")
         lines.append("")
 
     if replay_script_name:
         lines.append("# 执行流量回放测试（Sharingan）")
-        lines.append(f"cd {output_dir_incontainer}")
+        lines.append(f"cd {output_dir}")
         lines.append(f"{python_exec} {replay_script_name}")
         lines.append("")
 
@@ -406,24 +402,27 @@ def generate_ctr_bench_script(
     output_shell_file: str = "run_ctr_test.sh",
     python_exec: str = "python3",
 ) -> str:
-    """生成 CTR 基准测试脚本。
+    """生成 CTR 基准测试脚本（控制机本地执行）。
 
     支持 metrics 组合：
     - acc/perf：gRPC 精度/性能测试（需 proto 编译链路）
     - replay：Sharingan 流量回放（纯 HTTP，无额外依赖）
     - 混合：acc + perf + replay
 
+    脚本内所有路径均为控制机本地路径，由 scheduler 在控制机上直接执行。
+
     Args:
         task_config: 任务配置
-        output_file_path: 输出目录
+        output_file_path: 输出目录（控制机本地路径）
         output_shell_file: 输出的 shell 文件名
         python_exec: Python 解释器路径
 
     Returns:
-        基准测试执行命令字符串
+        基准测试执行命令字符串（控制机本地 bash 命令）
     """
     params = _get_ctr_bench_params(task_config)
-    output_file_path_incontainer = path_mapping_in_container(output_file_path)
+    # benchmark 在控制机本地执行，脚本内路径直接使用宿主机 output_file_path，
+    # 不做容器路径映射（无需进入 predictor 容器，消除 SCP 下载权限问题）。
     metrics = params["metrics"]
 
     has_acc_perf = bool(set(metrics) & {"acc", "perf"})
@@ -464,7 +463,7 @@ def generate_ctr_bench_script(
     if has_acc_perf:
         _copy_proto_files(output_file_path)
         python_script_content = _build_ctr_bench_python_script(
-            params, output_file_path_incontainer
+            params, output_file_path
         )
         python_script_name = "ctr_bench_test.py"
         python_script_path = os.path.join(output_file_path, python_script_name)
@@ -474,7 +473,7 @@ def generate_ctr_bench_script(
     # 2. replay：生成流量回放 Python 脚本
     if has_replay:
         replay_script_content = _build_ctr_replay_python_script(
-            params, output_file_path_incontainer
+            params, output_file_path
         )
         replay_script_name = "ctr_replay_test.py"
         replay_script_path = os.path.join(output_file_path, replay_script_name)
@@ -483,7 +482,7 @@ def generate_ctr_bench_script(
 
     # 3. 生成 shell 包装脚本
     shell_content = _build_shell_script(
-        output_file_path_incontainer,
+        output_file_path,
         python_script_name,
         python_exec,
         has_acc_perf=has_acc_perf,
@@ -494,7 +493,6 @@ def generate_ctr_bench_script(
         f.write(shell_content)
     os.chmod(shell_script_path, 0o755)
 
-    shell_path_incontainer = path_mapping_in_container(shell_script_path)
     logging.info("generate ctr bench script: %s", shell_script_path)
 
-    return f"bash {shell_path_incontainer}"
+    return f"bash {shell_script_path}"
