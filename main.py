@@ -1,5 +1,7 @@
+import os
 import sys
 import logging
+import faulthandler
 import traceback
 
 from xtask.utils.logger import init_logger
@@ -135,9 +137,56 @@ def parse_and_validate_arguments():
     return args, args_result, get_xtask_config_data()
 
 
+def _enable_faulthandler():
+    """Register SIGSEGV/SIGABRT handlers so crashes print a Python traceback.
+
+    Segfault at interpreter exit (C-extension teardown) otherwise produces no
+    usable diagnostic. Output goes to stderr by default; set XTASK_FAULT_LOG to
+    also dump to a file (survives terminal close / CI log truncation).
+    """
+    fault_log_path = os.environ.get("XTASK_FAULT_LOG", "").strip()
+    fault_file = None
+    if fault_log_path:
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(fault_log_path)), exist_ok=True)
+            fault_file = open(fault_log_path, "a", encoding="utf-8")
+        except OSError:
+            fault_file = None
+    faulthandler.enable(file=fault_file or sys.stderr)
+
+    import atexit
+    import signal
+
+    def _arm_exit_watchdog():
+        """Arm a 30s alarm when teardown begins; dump stacks if exit hangs."""
+        try:
+            faulthandler.register(signal.SIGALRM, file=fault_file or sys.stderr)
+            signal.alarm(30)
+            logging.info("Interpreter teardown started; exit watchdog armed (30s)")
+        except (ValueError, OSError):
+            pass  # non-main thread or restricted env — best effort
+
+    atexit.register(_arm_exit_watchdog)
+
+    def _dump_c_extensions():
+        """Log loaded C extension modules at exit for segfault diagnosis."""
+        c_exts = []
+        for name, mod in sorted(sys.modules.items()):
+            if mod is None:
+                continue
+            f = getattr(mod, "__file__", None)
+            if f and f.endswith((".so", ".pyd", ".dylib")):
+                c_exts.append(f"  {name} -> {f}")
+        if c_exts:
+            logging.info("C extensions loaded at exit (%d):\n%s", len(c_exts), "\n".join(c_exts))
+
+    atexit.register(_dump_c_extensions)
+
+
 def main():
     """CLI entry point."""
     try:
+        _enable_faulthandler()
         init_logger()
         args, args_result, xtask_config = parse_and_validate_arguments()
         if not args_result.is_valid:
