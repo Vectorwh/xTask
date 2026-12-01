@@ -199,13 +199,18 @@ class ParseAndValidateArgumentsTest(unittest.TestCase):
 
 
 class MainEntryTest(unittest.TestCase):
-    """Tests for the main.main CLI entry point."""
+    """Tests for the main.main CLI entry point.
 
+    main() ends with _hard_exit() (os._exit) to skip interpreter teardown,
+    so every test must mock main._hard_exit to avoid killing the runner.
+    """
+
+    @mock.patch.object(main, "_hard_exit")
     @mock.patch.object(main, "run_validated_workflow")
     @mock.patch.object(main, "parse_and_validate_arguments")
     @mock.patch.object(main, "init_logger")
     def test_runs_workflow_when_arguments_valid(
-        self, mock_init, mock_parse, mock_run
+        self, mock_init, mock_parse, mock_run, mock_exit
     ):
         args = _make_args()
         mock_parse.return_value = (
@@ -218,12 +223,14 @@ class MainEntryTest(unittest.TestCase):
 
         mock_init.assert_called_once_with()
         mock_run.assert_called_once_with(args, {"cfg": 1})
+        mock_exit.assert_called_once_with(0)
 
+    @mock.patch.object(main, "_hard_exit")
     @mock.patch.object(main, "run_validated_workflow")
     @mock.patch.object(main, "parse_and_validate_arguments")
     @mock.patch.object(main, "init_logger")
     def test_exits_when_arguments_invalid(
-        self, mock_init, mock_parse, mock_run
+        self, mock_init, mock_parse, mock_run, mock_exit
     ):
         mock_parse.return_value = (
             _make_args(),
@@ -231,17 +238,17 @@ class MainEntryTest(unittest.TestCase):
             {"cfg": 1},
         )
 
-        with self.assertRaises(SystemExit) as ctx:
-            main.main()
+        main.main()
 
-        self.assertEqual(ctx.exception.code, 1)
+        mock_exit.assert_called_once_with(1)
         mock_run.assert_not_called()
 
+    @mock.patch.object(main, "_hard_exit")
     @mock.patch.object(main, "run_validated_workflow")
     @mock.patch.object(main, "parse_and_validate_arguments")
     @mock.patch.object(main, "init_logger")
     def test_exits_when_workflow_fails(
-        self, mock_init, mock_parse, mock_run
+        self, mock_init, mock_parse, mock_run, mock_exit
     ):
         mock_parse.return_value = (
             _make_args(),
@@ -250,17 +257,17 @@ class MainEntryTest(unittest.TestCase):
         )
         mock_run.return_value = False
 
-        with self.assertRaises(SystemExit) as ctx:
-            main.main()
+        main.main()
 
-        self.assertEqual(ctx.exception.code, 1)
         mock_run.assert_called_once()
+        mock_exit.assert_called_once_with(1)
 
+    @mock.patch.object(main, "_hard_exit")
     @mock.patch.object(main, "run_validated_workflow")
     @mock.patch.object(main, "parse_and_validate_arguments")
     @mock.patch.object(main, "init_logger")
     def test_does_not_exit_when_workflow_succeeds(
-        self, mock_init, mock_parse, mock_run
+        self, mock_init, mock_parse, mock_run, mock_exit
     ):
         mock_parse.return_value = (
             _make_args(),
@@ -269,18 +276,20 @@ class MainEntryTest(unittest.TestCase):
         )
         mock_run.return_value = True
 
-        self.assertIsNone(main.main())
-        mock_run.assert_called_once()
+        main.main()
 
+        mock_run.assert_called_once()
+        mock_exit.assert_called_once_with(0)
+
+    @mock.patch.object(main, "_hard_exit")
     @mock.patch.object(main, "parse_and_validate_arguments")
     @mock.patch.object(main, "init_logger")
-    def test_exits_on_unexpected_exception(self, mock_init, mock_parse):
+    def test_exits_on_unexpected_exception(self, mock_init, mock_parse, mock_exit):
         mock_parse.side_effect = RuntimeError("boom")
 
-        with self.assertRaises(SystemExit) as ctx:
-            main.main()
+        main.main()
 
-        self.assertEqual(ctx.exception.code, 1)
+        mock_exit.assert_called_once_with(1)
 
 
 if __name__ == "__main__":

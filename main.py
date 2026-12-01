@@ -157,6 +157,15 @@ def _enable_faulthandler():
     faulthandler.enable(file=fault_file or sys.stderr)
 
 
+def _hard_exit(exit_code):
+    """Immediately terminate the process, skipping interpreter teardown.
+
+    Wrapped in a function so unit tests can mock it — calling os._exit
+    directly would kill the pytest runner. See main() for the rationale.
+    """
+    os._exit(exit_code)
+
+
 def main():
     """CLI entry point."""
     exit_code = 0
@@ -193,7 +202,7 @@ def main():
         logging.shutdown()
     except Exception:
         pass
-    os._exit(exit_code)
+    _hard_exit(exit_code)
 
 
 if __name__ == "__main__":

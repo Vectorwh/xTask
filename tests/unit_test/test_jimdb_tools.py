@@ -13,6 +13,9 @@
 import unittest
 from unittest import mock
 
+import pytest
+pytest.importorskip("google.protobuf")
+
 from xtask.serv_fmk.ctr_serv.jimdb_tools import (
     JIMDB_CFS_URL,
     JIMDB_PRE_SPACE_ID,
