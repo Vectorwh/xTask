@@ -138,11 +138,13 @@ def parse_and_validate_arguments():
 
 
 def _enable_faulthandler():
-    """Register SIGSEGV/SIGABRT handlers so crashes print a Python traceback.
+    """Register SIGSEGV/SIGABRT handlers so crashes during execution print a
+    Python traceback.  Output goes to stderr by default; set XTASK_FAULT_LOG
+    to also dump to a file (survives terminal close / CI log truncation).
 
-    Segfault at interpreter exit (C-extension teardown) otherwise produces no
-    usable diagnostic. Output goes to stderr by default; set XTASK_FAULT_LOG to
-    also dump to a file (survives terminal close / CI log truncation).
+    Note: interpreter-teardown segfaults are prevented separately by calling
+    os._exit() at the end of main() — see the comment there for the GDB
+    core-dump analysis that motivated it.
     """
     fault_log_path = os.environ.get("XTASK_FAULT_LOG", "").strip()
     fault_file = None
@@ -154,51 +156,44 @@ def _enable_faulthandler():
             fault_file = None
     faulthandler.enable(file=fault_file or sys.stderr)
 
-    import atexit
-    import signal
-
-    def _arm_exit_watchdog():
-        """Arm a 30s alarm when teardown begins; dump stacks if exit hangs."""
-        try:
-            faulthandler.register(signal.SIGALRM, file=fault_file or sys.stderr)
-            signal.alarm(30)
-            logging.info("Interpreter teardown started; exit watchdog armed (30s)")
-        except (ValueError, OSError):
-            pass  # non-main thread or restricted env — best effort
-
-    atexit.register(_arm_exit_watchdog)
-
-    def _dump_c_extensions():
-        """Log loaded C extension modules at exit for segfault diagnosis."""
-        c_exts = []
-        for name, mod in sorted(sys.modules.items()):
-            if mod is None:
-                continue
-            f = getattr(mod, "__file__", None)
-            if f and f.endswith((".so", ".pyd", ".dylib")):
-                c_exts.append(f"  {name} -> {f}")
-        if c_exts:
-            logging.info("C extensions loaded at exit (%d):\n%s", len(c_exts), "\n".join(c_exts))
-
-    atexit.register(_dump_c_extensions)
-
 
 def main():
     """CLI entry point."""
+    exit_code = 0
     try:
         _enable_faulthandler()
         init_logger()
         args, args_result, xtask_config = parse_and_validate_arguments()
         if not args_result.is_valid:
-            sys.exit(1)
-        workflow_success = run_validated_workflow(args, xtask_config)
-        if workflow_success is False:
-            logging.error("One or more tasks failed; exiting with status 1")
-            sys.exit(1)
+            exit_code = 1
+        else:
+            workflow_success = run_validated_workflow(args, xtask_config)
+            if workflow_success is False:
+                logging.error("One or more tasks failed; exiting with status 1")
+                exit_code = 1
+    except SystemExit as exc:
+        # Honor sys.exit() codes raised from within the workflow.
+        exit_code = exc.code if isinstance(exc.code, int) else 1
     except Exception as error:
-        logging.error("Argument validation failed: %s", error)
+        logging.error("Unhandled exception: %s", error)
         traceback.print_exc()
-        sys.exit(1)
+        exit_code = 1
+
+    # Flush everything, then hard-exit to skip interpreter teardown.
+    #
+    # Rationale (GDB core-dump analysis 2026-12): the process segfaulted
+    # during teardown — a C extension .so was dlclose'd (unmapped) while a
+    # dangling function pointer still pointed into it (crash PC was at an
+    # unmapped address; return address was NULL). This is a classic CPython
+    # module-finalization race that does not affect any computed results.
+    # os._exit() bypasses finalization entirely, eliminating the crash.
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        logging.shutdown()
+    except Exception:
+        pass
+    os._exit(exit_code)
 
 
 if __name__ == "__main__":
