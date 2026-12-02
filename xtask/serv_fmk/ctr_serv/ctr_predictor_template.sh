@@ -35,7 +35,9 @@ fi
 # 掉先启动服务的配置）。scheduler startup_cmd 为
 # "cd {output_dir}; bash start_ctr_predictor.sh"，本脚本进入
 # ./9n_predictor/ 后所有相对路径（./conf ./logs 等）均服务内隔离。
-RUNTIME_DIR="./9n_predictor"
+# 对照部署（comparison）时按实例隔离：./9n_predictor-base /
+# ./9n_predictor-stage，避免两个实例互相覆盖。
+RUNTIME_DIR="{RUNTIME_DIR}"
 mkdir -p "${RUNTIME_DIR}"
 cd "${RUNTIME_DIR}"
 
@@ -84,7 +86,8 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 -compass_writer_fix=true
 # 如需修改jsf别名请删除该分组,并在九数重新部署
 # 测试场景别名加 -test 后缀，避免注册到生产别名
--platform=pred-fundscale-unirank-ht-8layer-v6-2-test
+# 对照部署（comparison）时按实例区分：base/stage 各自别名
+-platform={JSF_ALIAS}
 -tf_warmup_data_nums=10
 -async_threads=4
 -max_slice_num=10
@@ -93,9 +96,9 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # jsf service
 -support_jsf_telnet=true
 -jsf_protocol_server_iface=com.jd.NineNService.Predictor
--jsf_protocol_server_alias=pred-fundscale-unirank-ht-8layer-v6-2-test
+-jsf_protocol_server_alias={JSF_ALIAS}
 -jsf_protocol_server_port={PORT}
---jsf_alias=pred-fundscale-unirank-ht-8layer-v6-2-test
+--jsf_alias={JSF_ALIAS}
 --server_cluster=ht
 --use_cluster_limiter=false
 # ducc config（本地 allinone 部署关闭 DUCC，回退本地 conf 文件）

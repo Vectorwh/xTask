@@ -1084,5 +1084,151 @@ class CtrReplayVerifyResultTests(unittest.TestCase):
         self.assertFalse(verify_result(result, self._task_config()))
 
 
+class ComparisonAliasAutoFillTests(unittest.TestCase):
+    """对照部署 comparison.{role}.jsf_alias → replay aalias/balias 自动填充。
+
+    优先级：benchmark.replay 显式配置 > comparison.{role}.jsf_alias >
+    ctr_config.json 平台默认值。
+    """
+
+    def _task_config(self, comparison=None, replay=None):
+        config = {
+            "host_addr": "127.0.0.1",
+            "port": 9010,
+            "model_path": "/mnt/models/ctr",
+            "served_model_name": "ctr-model",
+            "metrics": ["replay"],
+            "benchmark": {"replay": replay if replay is not None else {}},
+        }
+        if comparison is not None:
+            config["comparison"] = comparison
+        return config
+
+    def _comparison_cfg(self, base_alias="pred-base-test",
+                        stage_alias="pred-stage-test"):
+        return {
+            "enabled": True,
+            "base": {"jsf_alias": base_alias,
+                     "model_path": "/mnt/cfs/base_ps"},
+            "stage": {"jsf_alias": stage_alias,
+                      "model_path": "/mnt/cfs/stage_ps"},
+        }
+
+    def test_comparison_enabled_fills_aliases(self):
+        """comparison.enabled 时 base→aalias、stage→balias 自动填充。"""
+        config = self._task_config(
+            comparison=self._comparison_cfg(),
+            replay={"project": "cmp-project"},
+        )
+        params = gen._get_ctr_bench_params(config)
+        self.assertEqual(params["replay_aalias"], "pred-base-test")
+        self.assertEqual(params["replay_balias"], "pred-stage-test")
+
+    def test_explicit_replay_alias_takes_priority(self):
+        """replay 显式 aalias/balias 优先于 comparison 自动填充。"""
+        config = self._task_config(
+            comparison=self._comparison_cfg(),
+            replay={
+                "project": "cmp-project",
+                "aalias": "explicit-aalias",
+                "balias": "explicit-balias",
+            },
+        )
+        params = gen._get_ctr_bench_params(config)
+        self.assertEqual(params["replay_aalias"], "explicit-aalias")
+        self.assertEqual(params["replay_balias"], "explicit-balias")
+
+    def test_partial_explicit_alias_priority(self):
+        """replay 只显式 aalias 时，balias 仍从 comparison.stage 填充。"""
+        config = self._task_config(
+            comparison=self._comparison_cfg(),
+            replay={"project": "cmp-project", "aalias": "explicit-aalias"},
+        )
+        params = gen._get_ctr_bench_params(config)
+        self.assertEqual(params["replay_aalias"], "explicit-aalias")
+        self.assertEqual(params["replay_balias"], "pred-stage-test")
+
+    def test_comparison_disabled_aalias_default_balias_from_stage(self):
+        """enabled=false 匿名模式：aalias 不自动填充回退默认，balias 从 stage 填充。
+
+        base 即生产环境不自行部署 → aalias 需显式配置或用平台默认值；
+        stage 为唯一部署实例（待测环境）→ balias 始终从
+        comparison.stage.jsf_alias 自动填充。
+        """
+        fake_defaults = {
+            "replay": {"aalias": "cfg-default-a", "balias": "cfg-default-b"},
+        }
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.generate_ctr_serv"
+            "._load_ctr_config_defaults",
+            return_value=fake_defaults,
+        ):
+            config = self._task_config(
+                comparison={"enabled": False,
+                            "base": {"jsf_alias": "pred-base-test"},
+                            "stage": {"jsf_alias": "pred-stage-test"}},
+                replay={"project": "cmp-project"},
+            )
+            params = gen._get_ctr_bench_params(config)
+            # aalias：enabled=false 不从 base 填充，回退 ctr_config 默认
+            self.assertEqual(params["replay_aalias"], "cfg-default-a")
+            # balias：始终从 stage.jsf_alias 填充（匿名模式 stage 为待测实例）
+            self.assertEqual(params["replay_balias"], "pred-stage-test")
+
+    def test_comparison_no_role_alias_fallback_to_ctr_config(self):
+        """comparison.enabled 但 role 无 jsf_alias 时回退 ctr_config 默认。"""
+        fake_defaults = {
+            "replay": {"aalias": "cfg-default-a", "balias": "cfg-default-b"},
+        }
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.generate_ctr_serv"
+            "._load_ctr_config_defaults",
+            return_value=fake_defaults,
+        ):
+            config = self._task_config(
+                comparison={
+                    "enabled": True,
+                    "base": {"model_path": "/mnt/cfs/base_ps"},
+                    "stage": {"model_path": "/mnt/cfs/stage_ps"},
+                },
+                replay={"project": "cmp-project"},
+            )
+            params = gen._get_ctr_bench_params(config)
+            self.assertEqual(params["replay_aalias"], "cfg-default-a")
+            self.assertEqual(params["replay_balias"], "cfg-default-b")
+
+    def test_comparison_partial_role_alias_fill(self):
+        """comparison 只有 base.jsf_alias 时，aalias 用 comp、balias 回退默认。"""
+        fake_defaults = {
+            "replay": {"aalias": "cfg-default-a", "balias": "cfg-default-b"},
+        }
+        with mock.patch(
+            "xtask.serv_fmk.ctr_serv.generate_ctr_serv"
+            "._load_ctr_config_defaults",
+            return_value=fake_defaults,
+        ):
+            config = self._task_config(
+                comparison={
+                    "enabled": True,
+                    "base": {"jsf_alias": "pred-base-test"},
+                    "stage": {"model_path": "/mnt/cfs/stage_ps"},
+                },
+                replay={"project": "cmp-project"},
+            )
+            params = gen._get_ctr_bench_params(config)
+            self.assertEqual(params["replay_aalias"], "pred-base-test")
+            self.assertEqual(params["replay_balias"], "cfg-default-b")
+
+    def test_comparison_not_dict_no_fill(self):
+        """comparison 非 dict 时视为未配置，不自动填充。"""
+        config = self._task_config(
+            comparison="not-a-dict",
+            replay={"project": "cmp-project"},
+        )
+        params = gen._get_ctr_bench_params(config)
+        self.assertEqual(params["replay_aalias"], "")
+        self.assertEqual(params["replay_balias"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

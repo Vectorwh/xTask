@@ -99,11 +99,33 @@ def _get_ctr_bench_params(task_config):
     traffic_signs = replay_cfg.get("traffic_signs", []) or []
     # A/B 环境 JSF 别名（Sharingan create API 必填）：
     # aalias = 基线（生产）环境别名，balias = 待测环境别名
+    # 优先级：benchmark.replay 显式配置 > 对照部署 comparison.{role}.jsf_alias
+    # 自动填充（comparison.enabled 时 base→aalias、stage→balias）>
+    # ctr_config.json 平台默认值
+    from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
+        _get_comparison_config,
+    )
+
+    comp_enabled, comp_cfg = _get_comparison_config(task_config)
+    # aalias（A 环境/基线）：enabled=true 时从 comparison.base.jsf_alias
+    # 自动填充（自部署 base 实例）；enabled=false 时不自动填充——
+    # base 即生产环境，aalias 需显式配置或用平台默认值指向生产。
+    comp_base_alias = ""
+    if comp_enabled:
+        comp_base_alias = str(
+            (comp_cfg.get("base") or {}).get("jsf_alias", "") or ""
+        )
+    # balias（B 环境/待测）：始终从 comparison.stage.jsf_alias 自动填充
+    # （enabled=true 时 stage 为自部署待测实例；enabled=false 匿名模式
+    # 时 stage 为唯一部署实例，即待测环境）。
+    comp_stage_alias = str(
+        (comp_cfg.get("stage") or {}).get("jsf_alias", "") or ""
+    )
     replay_aalias = replay_cfg.get(
-        "aalias", replay_defaults.get("aalias", "")
+        "aalias", comp_base_alias or replay_defaults.get("aalias", "")
     )
     replay_balias = replay_cfg.get(
-        "balias", replay_defaults.get("balias", "")
+        "balias", comp_stage_alias or replay_defaults.get("balias", "")
     )
     replay_size = int(
         replay_cfg.get("size", replay_defaults.get("size", 100)) or 100
@@ -448,12 +470,16 @@ def generate_ctr_bench_script(
         if not params["replay_aalias"]:
             raise ValueError(
                 "CTR replay requires aalias (A 环境 JSF 别名，基线/生产)"
-                " - set benchmark.replay.aalias or ctr_config.json replay.aalias"
+                " - set benchmark.replay.aalias,"
+                " comparison.base.jsf_alias (对照部署自动填充),"
+                " or ctr_config.json replay.aalias"
             )
         if not params["replay_balias"]:
             raise ValueError(
                 "CTR replay requires balias (B 环境 JSF 别名，待测)"
-                " - set benchmark.replay.balias or ctr_config.json replay.balias"
+                " - set benchmark.replay.balias,"
+                " comparison.stage.jsf_alias (对照部署自动填充),"
+                " or ctr_config.json replay.balias"
             )
 
     os.makedirs(output_file_path, exist_ok=True)

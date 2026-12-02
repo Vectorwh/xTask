@@ -1,0 +1,146 @@
+# tests/e2e/ctr/unirank_ctr_replay_predictor_comparison_remoteps_shared.yaml
+# 命名格式：{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml（见 docs/ctr_user_guide.md 3.0 节）
+# base/stage 对照部署：同一任务内并行拉起生产 release（base）与开发态版本（stage）
+# 两个 predictor 实例，Sharingan 流量回放同时打两环境，DiffRate 直接对照。
+#
+# comparison 配置范式（comparison 块始终存在）：
+#   enabled=true  → 展开 base + stage 双实例（实例名 9n_predictor-base /
+#                   -stage），每角色完整指定部署结构、模型配置、参数配置
+#   enabled=false → 只部署 stage 单实例（实例名 9n_predictor 不带后缀，
+#                   对外普通单实例），无需 base 配置；回放 aalias 打生产、
+#                   balias 打 stage
+#   每个角色内聚三部分配置：
+#     部署结构：host / port / device_ids
+#     模型配置：model_path / model_version / jsf_alias
+#     参数配置：extensiable_param（gflags / dict_conf，完全独立不回退全局）
+#
+# 主机配置来源（对照场景无需 deployment.instances）：
+#   9n_predictor → comparison.{role}.host（角色内聚指定）
+#   9n_remoteps  → separate 模式 comparison.{role}.host；
+#                  shared/匿名模式 9n_remoteps_host 全局指定
+#   deployment.instances 仅非对照多机部署向后兼容
+#
+# 对照展开规则（enabled=true 时）：
+#   9n_predictor → 9n_predictor-base / 9n_predictor-stage（predictor 不支持分片，始终单实例）
+#   remoteps_mode=shared（默认）：remoteps 保持单实例，base/stage 共享同一参数服务
+#   remoteps_mode=separate：9n_remoteps 也展开为 -base / -stage，
+#     各自 PS_JSF_PREFIX 追加 -{role}、jimdb 版本指针 key 按
+#     comparison.{role}.extensiable_param.gflags.business_domain 显式区分
+#     （回退 comparison.{role}.business_domain 顶层字段；必须配置不回退全局）
+#
+# benchmark.replay.aalias / balias 自动填充（显式配置优先级更高）：
+#   enabled=true 时 base.jsf_alias → aalias、stage.jsf_alias → balias
+#   enabled=false 时仅 stage.jsf_alias → balias（aalias 需显式配置指向生产）
+#
+# jimdb 版本指针：
+#   shared 模式写单指针，从 comparison.base 读取（base 为共享 remoteps 模型基准）
+#   separate 模式写两个指针，从 comparison.{role} 读取
+#   enabled=false 写单指针，从 comparison.stage 读取
+#   （predictor enable_vvm=true 按 instance_role 读取对应指针发现各自 remoteps）
+case_name: unirank_ctr_replay_predictor_comparison_remoteps_shared
+engine_type: ctr                    # 必须为 ctr
+hardware_type: npu                  # 按硬件选所有 CTR 服务镜像
+metrics: [replay]                   # 流量回放：Sharingan 平台回放真实流量，DiffRate/Pass 判定
+serving_wait_time: 10               # 后台启动后初始等待秒数（就绪轮询 10s 间隔兜底）
+serving_ready_timeout: 601          # 就绪探测超时（HTTP /brpc_metrics 200）
+enabled_services: [9n_predictor, 9n_remoteps]  # 白名单：predictor + remoteps 协同
+
+# -----------------------------------------------------------------------
+# base/stage 对照部署配置
+# -----------------------------------------------------------------------
+comparison:
+  enabled: true
+  remoteps_mode: shared             # shared（默认，base/stage 共享 remoteps）/ separate（各自独立 remoteps）
+  base:                             # base = 生产最新 release（回放 A 环境 / aalias）
+    # 部署结构
+    host: 11.87.191.121             # base 实例部署主机（与 stage 可同机不同卡或异机）
+    port: 8010                      # base predictor 端口
+    device_ids: [0]                 # base 实例可见 NPU 设备
+    # 模型配置
+    model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online
+    model_version: "20261025123225299"   # CFS 版本子目录（不配置时自动探测 model_path 下纯数字子目录取最大值）
+    jsf_alias: pred-fundscale-unirank-ht-8layer-v6-2-base-test      # predictor JSF 注册别名（自动填充 benchmark.replay.aalias）
+    # 参数配置（predictor gflags/dict_conf，完全独立不回退全局）
+    extensiable_param:
+      gflags:
+        enable_vvm: true            # 启用版本管理器：从 jimdb 读取模型版本指针，通过 JSF 发现 remoteps
+        business_domain: simple     # 业务域：与 jimdb 版本 key 前缀一致（simple:unirank-v2-8layer-combo-v6-online）
+      dict_conf: {}
+  stage:                            # stage = 开发态版本（回放 B 环境 / balias）
+    host: 11.87.191.121             # stage 实例部署主机（支持 base/stage 异机对照）
+    port: 8011                      # stage predictor 端口
+    device_ids: [1]                 # stage 实例可见 NPU 设备（同机不同卡：base=卡0 stage=卡1）
+    model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online
+    model_version: "20261025123225299"
+    jsf_alias: pred-fundscale-unirank-ht-8layer-v6-2-stage-test  # stage 别名（自动填充 benchmark.replay.balias）
+    extensiable_param:
+      gflags:
+        enable_vvm: true
+        business_domain: simple
+      dict_conf: {}
+
+# enabled=false 示例（只部署 stage，不需要 base；实例名 9n_predictor 不带后缀）：
+#   comparison:
+#     enabled: false
+#     stage:
+#       host: 11.87.191.122
+#       port: 8010
+#       device_ids: [0]
+#       model_path: /mnt/cfs/.../v6-dev
+#       model_version: "20261101104530999"
+#       jsf_alias: pred-...-stage-test
+#       extensiable_param:
+#         gflags: {enable_vvm: true, business_domain: simple}
+#   benchmark.replay.aalias 需显式配置指向生产别名（base 即生产环境，不自行部署）
+#
+# separate 模式注意事项：comparison.{role} 的 port/device_ids/host 会同时透传到
+# 展开的 remoteps 实例。若 predictor 与 remoteps 需不同的 per-role 端口/设备/主机，
+# 请勿在 comparison.{role} 中设置这些字段，改由全局端口基准（9n_remoteps_port）
+# 自动递增和 9n_remoteps_host 指定 remoteps 主机。
+# 多分片端口自动隔离：不设 comparison.{role}.port 时，remoteps 角色端口从
+# 9n_remoteps_port 起按 shard_count 步长递增（base +0..N-1 / stage +N..2N-1），
+# 无需手动配置不重叠区间。
+# separate 模式 business_domain：须通过
+# comparison.{role}.extensiable_param.gflags.business_domain 显式配置
+# （回退 comparison.{role}.business_domain；必须配置不回退全局，
+# predictor gflags 与 jimdb 指针 key 同源，未配置时 jimdb 写指针报错）。
+
+# -----------------------------------------------------------------------
+# 共享配置（角色外全局）
+# -----------------------------------------------------------------------
+served_model_name: unirank-v2-8layer-combo-v6-online  # 模型标识（jimdb key 的 model_id 部分，base/stage 共用；角色下 model_id 可覆盖）
+enable_remoteps: true              # optional 服务须显式开启
+# 注：separate 模式支持多分片部署——9n_remoteps_shard_count: N 展开每角色 N 个分片
+# （命名 9n_remoteps-{role}-{idx}；端口自动按角色步长隔离：不设 comparison.{role}.port
+# 时从 9n_remoteps_port 起 base +0..N-1 / stage +N..2N-1，区间不重叠；
+# 显式设 comparison.{role}.port 则为角色区间起点 +idx 递增）。
+# shared 模式 9n_remoteps_shard_count 走普通分片展开（9n_remoteps-0/1，无 role 后缀）。
+# predictor 不支持分片部署（始终单实例）；remoteps 多分片构成一个参数服务，
+# base/stage predictor 共享该服务。
+9n_remoteps_port: 8110               # remoteps 端口基准（shared 单实例 8110；separate base 8110 / stage 8111）
+9n_remoteps_host: 11.127.53.4        # remoteps 部署主机（shared/匿名模式单实例；separate 模式角色 host 覆盖）
+9n_remoteps_extensiable_param:       # remoteps 参数（shared 单实例共享 / separate 两实例基础参数）
+  gflags:
+    business_domain: simple         # 业务域：与 predictor 保持一致
+  dict_conf:
+    ps_jsf_prefix: pred-gp-g36281m115486-ht   # 参数服务 JSF 别名前缀：注册别名 ...-ht-test-{i}-{n}；
+                                              # separate 模式按 role 派生 ...-ht-base-test-{i}-{n} / ...-ht-stage-test-{i}-{n}
+
+benchmark:
+  benchmark_type: ctr_bench         # 必须为 ctr_bench
+  replay:                           # 流量回放：aalias/balias 自动取 comparison.base/stage.jsf_alias
+    project: pred-fundscale-unified  # Sharingan moduleinfo project
+    # aalias: enabled=true 时自动填充 comparison.base.jsf_alias
+    #         enabled=false 时需显式配置（指向生产别名）
+    # balias: 自动填充 comparison.stage.jsf_alias
+    traffic_signs:                   # 已录制的流量标志
+      - unirank-v2-8layer-combo-v6-online
+    size: 100                        # 每个 traffic_sign 的回放请求数
+
+# jimdb 凭据说明：默认预发 space（28531），与生产物理隔离；
+# 需连生产时通过角色级 extensiable_param 或 9n_remoteps_extensiable_param
+# 覆盖 jimdb_space_id/jimdb_token/jimdb_cfs_url。
+# JSF 注册：ps_jsf_prefix 强制 test 标识（不含 -test/_test 自动追加 -test），
+# 与生产 PS 物理隔离，配生产前缀也不会冲突。
+# 端口分配（shared 模式）：predictor base 8010（11.87.191.121）/ stage 8011（11.87.191.121），
+# remoteps 单实例 8110（11.127.53.4）。

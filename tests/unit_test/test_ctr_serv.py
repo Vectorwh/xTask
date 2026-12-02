@@ -3876,6 +3876,77 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
             host, port = ctr.get_ctr_benchmark_endpoint(config)
         self.assertEqual(host, "192.168.1.100")
 
+    # ---- get_ctr_benchmark_endpoint 对照场景 ----
+
+    def test_benchmark_endpoint_comparison_falls_back_to_base(self):
+        """对照展开时默认 target 9n_predictor 回退到 base 实例。
+
+        comparison.enabled=true 时 9n_predictor 展开为 -base/-stage，
+        无 deployment.instances、无顶层 port：endpoint 取 base 主机 +
+        base 端口（与 resolve 取逗号列表首个一致），不误用兜底 9010。
+        """
+        config = {
+            "hardware_type": "npu",
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1", "port": 8010,
+                         "device_ids": [0], "model_path": "/mnt/cfs/base"},
+                "stage": {"host": "10.0.0.2", "port": 8011,
+                          "device_ids": [1], "model_path": "/mnt/cfs/stage"},
+            },
+        }
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "10.0.0.1")
+        self.assertEqual(port, 8010)
+
+    def test_benchmark_endpoint_comparison_explicit_stage_target(self):
+        """显式 target 9n_predictor-stage 精确匹配 stage 实例。"""
+        config = {
+            "hardware_type": "npu",
+            "benchmark_target_service": "9n_predictor-stage",
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1", "port": 8010,
+                         "device_ids": [0], "model_path": "/mnt/cfs/base"},
+                "stage": {"host": "10.0.0.2", "port": 8011,
+                          "device_ids": [1], "model_path": "/mnt/cfs/stage"},
+            },
+        }
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "10.0.0.2")
+        self.assertEqual(port, 8011)
+
+    def test_benchmark_endpoint_anonymous_mode_exact_match(self):
+        """匿名模式（enabled=false）实例名 9n_predictor 无后缀，精确匹配。
+
+        stage 单实例 host/port 从 comparison.stage 透传，不走对照回退。
+        """
+        config = {
+            "hardware_type": "npu",
+            "comparison": {
+                "enabled": False,
+                "stage": {"host": "10.0.0.5", "port": 8010,
+                          "device_ids": [0], "model_path": "/mnt/cfs/stage"},
+            },
+        }
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ):
+            host, port = ctr.get_ctr_benchmark_endpoint(config)
+        self.assertEqual(host, "10.0.0.5")
+        self.assertEqual(port, 8010)
+
     # ---- wait_ctr_serv_start 多机 ----
 
     def test_wait_start_probes_each_service_on_its_host(self):
@@ -3956,6 +4027,50 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
             result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
 
         self.assertFalse(result)
+
+    def test_wait_start_comparison_probes_role_hosts(self):
+        """对照展开时 base/stage 实例各自探测 comparison.{role}.host。
+
+        无 deployment.instances：predictor 展开为 base/stage 两实例，
+        svc.host 从 comparison.{role}.host 透传，各自探测正确主机与端口；
+        未配置 host 的服务（proxy/featureserver）回退 default_host。
+        """
+        config = {
+            "hardware_type": "npu",
+            "serving_ready_timeout": 1,
+            "ready_check_interval": 1,
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1", "port": 8010,
+                         "device_ids": [0], "model_path": "/mnt/cfs/base"},
+                "stage": {"host": "10.0.0.2", "port": 8011,
+                          "device_ids": [1], "model_path": "/mnt/cfs/stage"},
+            },
+        }
+
+        probed = []
+
+        def fake_check(host, port, endpoint="brpc_metrics", timeout=5):
+            probed.append((host, port))
+            return True  # 立即就绪
+
+        with mock.patch.object(
+            ctr, "_load_ctr_config_defaults",
+            return_value=self.MOCK_DEFAULTS,
+        ), mock.patch.object(
+            ctr, "check_ctr_serv_ready", side_effect=fake_check,
+        ):
+            result = ctr.wait_ctr_serv_start(config, 0, "/tmp")
+
+        self.assertTrue(result)
+        # 9n_predictor 展开为 base/stage 两实例 + proxy + featureserver = 4
+        self.assertEqual(len(probed), 4)
+        self.assertEqual(probed[0], ("10.0.0.1", 8010))   # predictor-base
+        self.assertEqual(probed[1], ("10.0.0.2", 8011))   # predictor-stage
+        # proxy/featureserver 未配置 host → default_host 127.0.0.1
+        self.assertEqual(probed[2], ("127.0.0.1", 9110))  # proxy
+        self.assertEqual(probed[3], ("127.0.0.1", 22690))  # featureserver
 
     # ---- generate_ctr_serv_commands host 字段 ----
 
@@ -4186,9 +4301,9 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
     def test_remoteps_shards_on_dedicated_host(self):
         """remoteps 分片展开 + 多机部署：2 副本部署在独立主机。
 
-        场景对齐 e2e yaml unirank_ctr_replay_predictor_remoteps：
-        predictor 与 remoteps 分机，remoteps 通过 9n_remoteps_shard_count
-        展开为 2 个分片容器（端口递增），全部映射到 role: remoteps 主机。
+        场景：predictor 与 remoteps 分机，remoteps 通过
+        9n_remoteps_shard_count 展开为 2 个分片容器（端口递增），
+        全部映射到 role: remoteps 主机。
         """
         config = {
             "hardware_type": "npu",
@@ -4238,6 +4353,100 @@ class CtrMultiHostDeploymentTests(unittest.TestCase):
         self.assertEqual(rps0["hw_type"], "cpu")
         self.assertEqual(rps1["image_name"], "pred-cpu-img")
         self.assertEqual(rps1["hw_type"], "cpu")
+
+    # ---- 无 deployment.instances 的对照部署主机解析 ----
+
+    def test_resolve_hosts_comparison_role_host_no_deployment(self):
+        """comparison.{role}.host 映射 9n_predictor，无需 deployment.instances。
+
+        base/stage 异机时累积为逗号分隔列表（与 svc.host 透传一致）。
+        """
+        config = {
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1", "device_ids": 0},
+                "stage": {"host": "10.0.0.2", "device_ids": 1},
+            },
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.1,10.0.0.2")
+
+    def test_resolve_hosts_remoteps_host_global_key(self):
+        """shared 模式 9n_remoteps 主机从 9n_remoteps_host 全局键读取。"""
+        config = {
+            "9n_remoteps_host": "10.0.0.3",
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1"},
+                "stage": {"host": "10.0.0.2"},
+            },
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.1,10.0.0.2")
+        # shared 模式 remoteps 不从角色读取，由全局键补充
+        self.assertEqual(result["9n_remoteps"], "10.0.0.3")
+
+    def test_resolve_hosts_separate_mode_remoteps_from_roles(self):
+        """separate 模式 9n_remoteps 也从 comparison.{role}.host 读取。"""
+        config = {
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"host": "10.0.0.1"},
+                "stage": {"host": "10.0.0.2"},
+            },
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.1,10.0.0.2")
+        self.assertEqual(result["9n_remoteps"], "10.0.0.1,10.0.0.2")
+
+    def test_resolve_hosts_anonymous_mode_stage_host(self):
+        """匿名模式（enabled=false）stage.host 映射 9n_predictor，
+        remoteps 主机从 9n_remoteps_host 全局键读取。"""
+        config = {
+            "9n_remoteps_host": "10.0.0.6",
+            "comparison": {
+                "enabled": False,
+                "stage": {"host": "10.0.0.5"},
+            },
+        }
+        result = ctr.resolve_ctr_service_hosts(config)
+        self.assertEqual(result["9n_predictor"], "10.0.0.5")
+        self.assertEqual(result["9n_remoteps"], "10.0.0.6")
+
+    def test_comparison_multi_host_predictor_image_not_degraded(self):
+        """对照多机无 deployment.instances：predictor device_ids 从
+        comparison.{role}.device_ids 透传，不误降级 CPU 镜像。
+
+        场景：base/stage 异机（NPU 机器），无 deployment.instances；
+        svc_with_devices 为空，但 svc 条目 device_ids 有值 → 有设备，
+        predictor 使用 NPU 镜像而非误降级 cpu_image_name。
+        """
+        config = {
+            "hardware_type": "npu",
+            "port": 8010,
+            "comparison": {
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"host": "10.0.0.1", "device_ids": 0,
+                         "model_path": "/mnt/cfs/base_ps"},
+                "stage": {"host": "10.0.0.2", "device_ids": 1,
+                          "model_path": "/mnt/cfs/stage_ps"},
+            },
+        }
+        services = ctr.get_allinone_services(config, defaults=self.MOCK_DEFAULTS)
+        by_name = {s["name"]: s for s in services}
+        # device_ids 透传 → 不降级 CPU，使用 NPU 镜像
+        self.assertEqual(
+            by_name["9n_predictor-base"]["image_name"], "pred-npu-img",
+        )
+        self.assertEqual(
+            by_name["9n_predictor-stage"]["image_name"], "pred-npu-img",
+        )
+        self.assertEqual(by_name["9n_predictor-base"]["hw_type"], "npu")
+        self.assertEqual(by_name["9n_predictor-stage"]["hw_type"], "npu")
 
 
 class ResolveJimdbParamsTests(unittest.TestCase):
@@ -4606,6 +4815,1373 @@ class PrepareJimdbVersionPointerTests(unittest.TestCase):
         self.assertTrue(result)
         call_args = instance.set_model_version.call_args
         self.assertTrue(call_args[0][0].startswith("flat-domain:"))
+
+
+class ComparisonConfigTests(unittest.TestCase):
+    """_get_comparison_config / _resolve_comparison_remoteps_mode 单元测试。"""
+
+    def test_enabled_true_returns_config(self):
+        cfg = {"enabled": True, "base": {"port": 9010}, "stage": {"port": 9011}}
+        enabled, comparison = ctr._get_comparison_config({"comparison": cfg})
+        self.assertTrue(enabled)
+        self.assertEqual(comparison, cfg)
+
+    def test_enabled_false_when_missing(self):
+        enabled, comparison = ctr._get_comparison_config({})
+        self.assertFalse(enabled)
+        self.assertEqual(comparison, {})
+
+    def test_enabled_false_when_explicit_false(self):
+        enabled, comparison = ctr._get_comparison_config(
+            {"comparison": {"enabled": False, "base": {}}}
+        )
+        self.assertFalse(enabled)
+        self.assertEqual(comparison["base"], {})
+
+    def test_non_dict_comparison_returns_disabled(self):
+        enabled, comparison = ctr._get_comparison_config(
+            {"comparison": "yes"}
+        )
+        self.assertFalse(enabled)
+        self.assertEqual(comparison, {})
+
+    def test_comparison_none_returns_disabled(self):
+        enabled, comparison = ctr._get_comparison_config(
+            {"comparison": None}
+        )
+        self.assertFalse(enabled)
+        self.assertEqual(comparison, {})
+
+    def test_remoteps_mode_defaults_shared(self):
+        self.assertEqual(ctr._resolve_comparison_remoteps_mode({}), "shared")
+        self.assertEqual(
+            ctr._resolve_comparison_remoteps_mode({"remoteps_mode": ""}),
+            "shared",
+        )
+
+    def test_remoteps_mode_separate(self):
+        self.assertEqual(
+            ctr._resolve_comparison_remoteps_mode(
+                {"remoteps_mode": "separate"}
+            ),
+            "separate",
+        )
+
+    def test_remoteps_mode_case_insensitive(self):
+        self.assertEqual(
+            ctr._resolve_comparison_remoteps_mode(
+                {"remoteps_mode": "SEPARATE"}
+            ),
+            "separate",
+        )
+        self.assertEqual(
+            ctr._resolve_comparison_remoteps_mode(
+                {"remoteps_mode": " Shared "}
+            ),
+            "shared",
+        )
+
+    def test_remoteps_mode_invalid_falls_back_shared(self):
+        self.assertEqual(
+            ctr._resolve_comparison_remoteps_mode({"remoteps_mode": "hybrid"}),
+            "shared",
+        )
+
+
+class ExpandComparisonInstancesTests(unittest.TestCase):
+    """_expand_comparison_instances 单元测试。"""
+
+    def _svc(self, **overrides):
+        svc = {"name": "9n_predictor", "port": 9010, "shard_count": 4,
+               "image_name": "pred-img", "optional": False}
+        svc.update(overrides)
+        return svc
+
+    def _comparison_cfg(self, **overrides):
+        cfg = {
+            "enabled": True,
+            "base": {"model_path": "/mnt/cfs/base_ps",
+                     "jsf_alias": "pred-base-test",
+                     "device_ids": 0, "port": 9010},
+            "stage": {"model_path": "/mnt/cfs/stage_ps",
+                      "jsf_alias": "pred-stage-test",
+                      "device_ids": 1, "port": 9011},
+        }
+        cfg.update(overrides)
+        return cfg
+
+    def test_names_get_role_suffix(self):
+        result = ctr._expand_comparison_instances(
+            self._svc(), self._comparison_cfg()
+        )
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["name"], "9n_predictor-base")
+        self.assertEqual(result[1]["name"], "9n_predictor-stage")
+
+    def test_instance_role_and_base_name_fields(self):
+        result = ctr._expand_comparison_instances(
+            self._svc(), self._comparison_cfg()
+        )
+        self.assertEqual(result[0]["instance_role"], "base")
+        self.assertEqual(result[1]["instance_role"], "stage")
+        self.assertEqual(result[0]["base_name"], "9n_predictor")
+        self.assertEqual(result[1]["base_name"], "9n_predictor")
+
+    def test_port_increments_from_base(self):
+        """comparison.{role}.port 未配置时按 base_port + idx 递增。"""
+        cfg = self._comparison_cfg()
+        del cfg["base"]["port"]
+        del cfg["stage"]["port"]
+        result = ctr._expand_comparison_instances(self._svc(port=9010), cfg)
+        self.assertEqual(result[0]["port"], 9010)  # base_port + 0
+        self.assertEqual(result[1]["port"], 9011)  # base_port + 1
+
+    def test_explicit_port_override(self):
+        """comparison.{role}.port 显式配置优先于递增。"""
+        cfg = self._comparison_cfg()
+        cfg["base"]["port"] = 9100
+        cfg["stage"]["port"] = 9200
+        result = ctr._expand_comparison_instances(self._svc(port=9010), cfg)
+        self.assertEqual(result[0]["port"], 9100)
+        self.assertEqual(result[1]["port"], 9200)
+
+    def test_role_fields_passthrough(self):
+        result = ctr._expand_comparison_instances(
+            self._svc(), self._comparison_cfg()
+        )
+        base, stage = result
+        self.assertEqual(base["model_path"], "/mnt/cfs/base_ps")
+        self.assertEqual(base["jsf_alias"], "pred-base-test")
+        self.assertEqual(base["device_ids"], 0)
+        self.assertEqual(stage["model_path"], "/mnt/cfs/stage_ps")
+        self.assertEqual(stage["jsf_alias"], "pred-stage-test")
+        self.assertEqual(stage["device_ids"], 1)
+
+    def test_forced_single_instance(self):
+        """force_single=True（默认，predictor 不支持分片）强制单实例。"""
+        result = ctr._expand_comparison_instances(
+            self._svc(shard_count=8), self._comparison_cfg()
+        )
+        for inst in result:
+            self.assertEqual(inst["shard_count"], 1)
+            self.assertEqual(inst["shard_index"], 0)
+
+    def test_force_single_false_preserves_shard_count(self):
+        """force_single=False（remoteps separate 模式）保留原 svc shard_count。"""
+        result = ctr._expand_comparison_instances(
+            self._svc(shard_count=8), self._comparison_cfg(),
+            force_single=False,
+        )
+        for inst in result:
+            self.assertEqual(inst["shard_count"], 8)
+            # shard_index 不在此设置，由分片展开循环填充
+            self.assertNotIn("shard_index", inst)
+
+    def test_missing_role_config_uses_svc_defaults(self):
+        """comparison.{role} 缺失时条目保留原 svc 字段值。"""
+        cfg = {"enabled": True, "base": {}, "stage": {}}
+        result = ctr._expand_comparison_instances(
+            self._svc(model_path="/global/model"), cfg
+        )
+        for inst in result:
+            self.assertEqual(inst["model_path"], "/global/model")
+            self.assertEqual(inst["shard_count"], 1)
+
+    def test_none_role_field_not_transferred(self):
+        """comparison.{role} 中值为 None 的字段不透传（保留 svc 原值）。"""
+        cfg = self._comparison_cfg()
+        cfg["base"]["model_path"] = None
+        result = ctr._expand_comparison_instances(
+            self._svc(model_path="/global/model"), cfg
+        )
+        self.assertEqual(result[0]["model_path"], "/global/model")
+
+
+class GetAllinoneServicesComparisonTests(unittest.TestCase):
+    """get_allinone_services 对照展开单元测试。"""
+
+    DEFAULT_SERVICES = [
+        {"name": "9n_predictor", "port": 9010, "startup_command": "",
+         "image_name": "pred-img", "optional": False},
+        {"name": "9n_proxy", "port": 9020, "startup_command": "proxy_cmd",
+         "image_name": "proxy-img", "optional": False},
+        {"name": "9n_remoteps", "port": 9030, "startup_command": "rps_cmd",
+         "image_name": "rps-img", "optional": True,
+         "enable_key": "enable_remoteps"},
+    ]
+
+    def _comparison_cfg(self, remoteps_mode="shared"):
+        return {
+            "enabled": True,
+            "remoteps_mode": remoteps_mode,
+            "base": {"model_path": "/mnt/cfs/base_ps",
+                     "jsf_alias": "pred-base-test", "device_ids": 0},
+            "stage": {"model_path": "/mnt/cfs/stage_ps",
+                      "jsf_alias": "pred-stage-test", "device_ids": 1},
+        }
+
+    def test_predictor_expands_to_base_stage(self):
+        config = {"comparison": self._comparison_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_predictor-base", names)
+        self.assertIn("9n_predictor-stage", names)
+        self.assertNotIn("9n_predictor", names)
+        # proxy 不受影响
+        self.assertIn("9n_proxy", names)
+
+    def test_predictor_instances_carry_role_fields(self):
+        config = {"comparison": self._comparison_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        base = by_name["9n_predictor-base"]
+        stage = by_name["9n_predictor-stage"]
+        self.assertEqual(base["instance_role"], "base")
+        self.assertEqual(stage["instance_role"], "stage")
+        self.assertEqual(base["base_name"], "9n_predictor")
+        self.assertEqual(base["model_path"], "/mnt/cfs/base_ps")
+        self.assertEqual(stage["model_path"], "/mnt/cfs/stage_ps")
+
+    def test_predictor_ports_increment(self):
+        config = {"comparison": self._comparison_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        self.assertEqual(by_name["9n_predictor-base"]["port"], 9010)
+        self.assertEqual(by_name["9n_predictor-stage"]["port"], 9011)
+
+    def test_separate_mode_expands_remoteps(self):
+        config = {
+            "enable_remoteps": True,
+            "comparison": self._comparison_cfg(remoteps_mode="separate"),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_remoteps-base", names)
+        self.assertIn("9n_remoteps-stage", names)
+        self.assertNotIn("9n_remoteps", names)
+
+    def test_shared_mode_keeps_remoteps_single(self):
+        config = {
+            "enable_remoteps": True,
+            "comparison": self._comparison_cfg(remoteps_mode="shared"),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_remoteps", names)
+        self.assertNotIn("9n_remoteps-base", names)
+        self.assertNotIn("9n_remoteps-stage", names)
+
+    def test_comparison_instances_skip_shard_expansion(self):
+        """predictor 不支持分片，对照实例跳过分片展开。"""
+        services_def = copy.deepcopy(self.DEFAULT_SERVICES)
+        services_def[0]["shard_count"] = 4
+        config = {"comparison": self._comparison_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": services_def}
+        )
+        by_name = {s["name"]: s for s in services}
+        self.assertEqual(by_name["9n_predictor-base"]["shard_count"], 1)
+        self.assertEqual(by_name["9n_predictor-stage"]["shard_count"], 1)
+        names = [s["name"] for s in services]
+        self.assertNotIn("9n_predictor-base-0", names)
+
+    def test_comparison_remoteps_separate_shard_expansion(self):
+        """separate 模式 remoteps 对照实例允许分片展开（每角色 N 个分片）。"""
+        config = {
+            "enable_remoteps": True,
+            "9n_remoteps_shard_count": 2,
+            "comparison": self._comparison_cfg(remoteps_mode="separate"),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        # base/stage 各 2 分片：9n_remoteps-base-0/1, 9n_remoteps-stage-0/1
+        for role in ("base", "stage"):
+            for idx in range(2):
+                name = f"9n_remoteps-{role}-{idx}"
+                self.assertIn(name, by_name)
+                self.assertEqual(by_name[name]["shard_count"], 2)
+                self.assertEqual(by_name[name]["shard_index"], idx)
+                self.assertEqual(by_name[name]["instance_role"], role)
+                self.assertEqual(by_name[name]["base_name"], "9n_remoteps")
+        # predictor 对照实例仍单实例
+        self.assertEqual(by_name["9n_predictor-base"]["shard_count"], 1)
+        names = [s["name"] for s in services]
+        self.assertNotIn("9n_remoteps-base", names)
+        self.assertNotIn("9n_remoteps-stage", names)
+
+    def test_comparison_remoteps_separate_port_increment(self):
+        """separate 模式 remoteps 多分片端口区间按 shard_count 步长隔离。
+
+        不设 comparison.{role}.port 时，remoteps 端口从 9n_remoteps_port
+        起按角色步长（=shard_count）递增：shard_count=2 时
+        base 8110-8111 / stage 8112-8113，区间不重叠。
+        """
+        config = {
+            "enable_remoteps": True,
+            "9n_remoteps_port": 8110,
+            "9n_remoteps_shard_count": 2,
+            "comparison": self._comparison_cfg(remoteps_mode="separate"),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        # base 区间 8110-8111
+        self.assertEqual(by_name["9n_remoteps-base-0"]["port"], 8110)
+        self.assertEqual(by_name["9n_remoteps-base-1"]["port"], 8111)
+        # stage 区间 8112-8113（步长=shard_count=2，不与 base 重叠）
+        self.assertEqual(by_name["9n_remoteps-stage-0"]["port"], 8112)
+        self.assertEqual(by_name["9n_remoteps-stage-1"]["port"], 8113)
+
+    def test_comparison_remoteps_separate_explicit_role_port(self):
+        """comparison.{role}.port 显式配置为角色端口区间起点（优先级最高）。"""
+        config = {
+            "enable_remoteps": True,
+            "9n_remoteps_shard_count": 2,
+            "comparison": self._comparison_cfg(remoteps_mode="separate"),
+        }
+        # 显式配置角色端口区间起点（同时透传到 predictor，
+        # 测试中 predictor 与 remoteps 需在不同主机避免端口冲突）
+        config["comparison"]["base"]["port"] = 8110
+        config["comparison"]["stage"]["port"] = 8120
+        config["9n_remoteps_host"] = "11.0.0.2"
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        self.assertEqual(by_name["9n_remoteps-base-0"]["port"], 8110)
+        self.assertEqual(by_name["9n_remoteps-base-1"]["port"], 8111)
+        self.assertEqual(by_name["9n_remoteps-stage-0"]["port"], 8120)
+        self.assertEqual(by_name["9n_remoteps-stage-1"]["port"], 8121)
+
+    def test_comparison_remoteps_shared_shard_expansion(self):
+        """shared 模式 remoteps 走普通分片展开（无 role 后缀）。"""
+        config = {
+            "enable_remoteps": True,
+            "9n_remoteps_shard_count": 2,
+            "comparison": self._comparison_cfg(remoteps_mode="shared"),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        # shared 模式 remoteps 不展开对照实例，走普通分片展开
+        self.assertIn("9n_remoteps-0", by_name)
+        self.assertIn("9n_remoteps-1", by_name)
+        self.assertEqual(by_name["9n_remoteps-0"]["shard_count"], 2)
+        self.assertEqual(by_name["9n_remoteps-0"]["shard_index"], 0)
+        self.assertEqual(by_name["9n_remoteps-1"]["shard_index"], 1)
+        self.assertNotIn("instance_role", by_name["9n_remoteps-0"])
+        names = [s["name"] for s in services]
+        self.assertNotIn("9n_remoteps", names)
+        self.assertNotIn("9n_remoteps-base-0", names)
+
+    def test_comparison_disabled_no_expansion(self):
+        config = {"comparison": {"enabled": False}}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_predictor", names)
+        self.assertNotIn("9n_predictor-base", names)
+
+    def _anonymous_cfg(self, **stage_overrides):
+        stage = {
+            "model_path": "/mnt/cfs/stage_ps",
+            "jsf_alias": "pred-stage-test",
+            "device_ids": 1,
+            "port": 9011,
+        }
+        stage.update(stage_overrides)
+        return {"enabled": False, "stage": stage}
+
+    def test_anonymous_mode_stage_only_instance(self):
+        """enabled=false + stage 配置 → 只展开 stage 匿名实例（不带后缀）。"""
+        config = {"comparison": self._anonymous_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        by_name = {s["name"]: s for s in services}
+        # 实例名不带 -stage 后缀（对外普通单实例）
+        self.assertIn("9n_predictor", by_name)
+        self.assertNotIn("9n_predictor-stage", by_name)
+        self.assertNotIn("9n_predictor-base", by_name)
+        pred = by_name["9n_predictor"]
+        self.assertEqual(pred["instance_role"], "stage")
+        self.assertTrue(pred["role_anonymous"])
+        self.assertEqual(pred["base_name"], "9n_predictor")
+
+    def test_anonymous_mode_stage_fields_transparent(self):
+        """匿名模式 comparison.stage 字段透传到 svc 条目。"""
+        config = {
+            "comparison": self._anonymous_cfg(
+                model_version="20261101", business_domain="stage-domain",
+            ),
+        }
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        pred = {s["name"]: s for s in services}["9n_predictor"]
+        self.assertEqual(pred["model_path"], "/mnt/cfs/stage_ps")
+        self.assertEqual(pred["jsf_alias"], "pred-stage-test")
+        self.assertEqual(pred["device_ids"], 1)
+        self.assertEqual(pred["port"], 9011)
+        self.assertEqual(pred["model_version"], "20261101")
+        self.assertEqual(pred["business_domain"], "stage-domain")
+
+    def test_anonymous_mode_remoteps_not_expanded(self):
+        """匿名模式 remoteps 保持单实例（即使 remoteps_mode=separate）。"""
+        config = {
+            "enable_remoteps": True,
+            "comparison": self._anonymous_cfg(),
+        }
+        config["comparison"]["remoteps_mode"] = "separate"
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": self.DEFAULT_SERVICES}
+        )
+        names = [s["name"] for s in services]
+        self.assertIn("9n_remoteps", names)
+        self.assertNotIn("9n_remoteps-base", names)
+        self.assertNotIn("9n_remoteps-stage", names)
+
+    def test_anonymous_mode_forced_single_instance(self):
+        """匿名实例强制单实例（shard_count 强制 1，跳过分片展开）。"""
+        services_def = copy.deepcopy(self.DEFAULT_SERVICES)
+        services_def[0]["shard_count"] = 4
+        config = {"comparison": self._anonymous_cfg()}
+        services = ctr.get_allinone_services(
+            config, defaults={"allinone_services": services_def}
+        )
+        pred = {s["name"]: s for s in services}["9n_predictor"]
+        self.assertEqual(pred["shard_count"], 1)
+        self.assertEqual(pred["shard_index"], 0)
+        names = [s["name"] for s in services]
+        self.assertNotIn("9n_predictor-0", names)
+
+
+class BuildScriptParamsComparisonTests(unittest.TestCase):
+    """_build_script_params 对照实例（svc.instance_role）覆盖单元测试。"""
+
+    def _config(self, **overrides):
+        config = {
+            "hardware_type": "gpu",
+            "port": 9010,
+            "model_path": "/mnt/models/global",
+            "served_model_name": "global-model",
+            "device_ids": [0],
+        }
+        config.update(overrides)
+        return config
+
+    def _svc(self, role="base", **overrides):
+        svc = {
+            "name": f"9n_predictor-{role}",
+            "base_name": "9n_predictor",
+            "instance_role": role,
+            "port": 9010,
+            "model_path": f"/mnt/cfs/{role}_ps",
+            "model_id": f"{role}-model-id",
+            "device_ids": 1 if role == "stage" else 0,
+            "jsf_alias": f"pred-{role}-test",
+        }
+        svc.update(overrides)
+        return svc
+
+    def test_instance_role_overrides_model_path(self):
+        params = ctr._build_script_params(self._config(), svc=self._svc("base"))
+        self.assertEqual(params["MODEL_PATH"], "/mnt/cfs/base_ps")
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("stage")
+        )
+        self.assertEqual(params["MODEL_PATH"], "/mnt/cfs/stage_ps")
+
+    def test_instance_role_overrides_model_id(self):
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("stage")
+        )
+        self.assertEqual(params["MODEL_ID"], "stage-model-id")
+
+    def test_instance_role_overrides_device_ids(self):
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("stage")
+        )
+        self.assertEqual(params["VISIBLE_DEVICES"], "1")
+
+    def test_instance_role_overrides_port(self):
+        svc = self._svc("stage", port=9099)
+        params = ctr._build_script_params(self._config(), svc=svc)
+        self.assertEqual(params["PORT"], 9099)
+
+    def test_runtime_dir_isolated_by_role(self):
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("base")
+        )
+        self.assertEqual(params["RUNTIME_DIR"], "./9n_predictor-base")
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("stage")
+        )
+        self.assertEqual(params["RUNTIME_DIR"], "./9n_predictor-stage")
+
+    def test_jsf_alias_from_svc(self):
+        params = ctr._build_script_params(
+            self._config(), svc=self._svc("base")
+        )
+        self.assertEqual(params["JSF_ALIAS"], "pred-base-test")
+
+    def test_jsf_alias_fallback_to_config(self):
+        """svc 未配 jsf_alias 时回退 task YAML 顶层。"""
+        svc = self._svc("base")
+        svc.pop("jsf_alias")
+        config = self._config(jsf_alias="config-level-alias-test")
+        params = ctr._build_script_params(config, svc=svc)
+        self.assertEqual(params["JSF_ALIAS"], "config-level-alias-test")
+
+    def test_jsf_alias_fallback_to_default(self):
+        """svc 与 config 均未配 jsf_alias 时用硬编码默认值。"""
+        svc = self._svc("base")
+        svc.pop("jsf_alias")
+        params = ctr._build_script_params(self._config(), svc=svc)
+        self.assertEqual(
+            params["JSF_ALIAS"],
+            "pred-fundscale-unirank-ht-8layer-v6-2-test",
+        )
+
+    def test_svc_none_backward_compat(self):
+        """svc=None 时从 config 顶层读取（向后兼容）。"""
+        params = ctr._build_script_params(self._config())
+        self.assertEqual(params["MODEL_PATH"], "/mnt/models/global")
+        self.assertEqual(params["MODEL_ID"], "global-model")
+        self.assertEqual(params["PORT"], 9010)
+        self.assertEqual(params["RUNTIME_DIR"], "./9n_predictor")
+
+    def test_svc_without_role_backward_compat(self):
+        """svc 无 instance_role 时按非对照路径处理。"""
+        svc = {"name": "9n_predictor", "port": 9010}
+        params = ctr._build_script_params(self._config(), svc=svc)
+        self.assertEqual(params["MODEL_PATH"], "/mnt/models/global")
+        self.assertEqual(params["RUNTIME_DIR"], "./9n_predictor")
+
+
+class BuildServiceScriptParamsComparisonTests(unittest.TestCase):
+    """_build_service_script_params remoteps 对照实例单元测试。"""
+
+    def _svc(self, role="base", **overrides):
+        svc = {
+            "name": f"9n_remoteps-{role}",
+            "base_name": "9n_remoteps",
+            "instance_role": role,
+            "port": 8010,
+            "shard_index": 0,
+            "shard_count": 1,
+        }
+        svc.update(overrides)
+        return svc
+
+    def _config(self, **overrides):
+        config = {
+            "served_model_name": "global-model",
+            "model_path": "/mnt/models/global",
+            "9n_remoteps_extensiable_param": {
+                "ps_jsf_prefix": "comp-ps-test",
+            },
+        }
+        config.update(overrides)
+        return config
+
+    def test_remoteps_comparison_model_id_from_svc(self):
+        svc = self._svc("base", model_id="base-model-id")
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["MODEL_ID"], "base-model-id")
+
+    def test_remoteps_comparison_model_path_from_svc(self):
+        svc = self._svc("stage", model_path="/mnt/cfs/stage_ps")
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["MODEL_PATH"], "/mnt/cfs/stage_ps")
+
+    def test_remoteps_comparison_model_path_fallback(self):
+        """svc 未配 model_path 时回退 config 顶层。"""
+        svc = self._svc("base")
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["MODEL_PATH"], "/mnt/models/global")
+
+    def test_remoteps_ps_jsf_prefix_role_suffix(self):
+        """对照实例 PS_JSF_PREFIX 追加 -{role} 后缀。"""
+        params = ctr._build_service_script_params(
+            self._config(), self._svc("base"), defaults={}
+        )
+        self.assertEqual(params["PS_JSF_PREFIX"], "comp-ps-test-base")
+        params = ctr._build_service_script_params(
+            self._config(), self._svc("stage"), defaults={}
+        )
+        self.assertEqual(params["PS_JSF_PREFIX"], "comp-ps-test-stage")
+
+    def test_remoteps_non_comparison_no_role_suffix(self):
+        """非对照 remoteps 实例 PS_JSF_PREFIX 不追加 role 后缀。"""
+        svc = {"name": "9n_remoteps", "base_name": "9n_remoteps",
+               "port": 8010, "shard_index": 0, "shard_count": 1}
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["PS_JSF_PREFIX"], "comp-ps-test")
+
+    def test_runtime_dir_name_comparison_single_shard(self):
+        """对照实例单分片 RUNTIME_DIR_NAME 用实例名（9n_remoteps-{role}）。"""
+        params = ctr._build_service_script_params(
+            self._config(), self._svc("base"), defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-base")
+        params = ctr._build_service_script_params(
+            self._config(), self._svc("stage"), defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-stage")
+
+    def test_runtime_dir_name_comparison_multi_shard(self):
+        """对照实例多分片 RUNTIME_DIR_NAME 用展开后实例名（含 -{idx}）。"""
+        svc = self._svc("base", name="9n_remoteps-base-0",
+                        shard_index=0, shard_count=2)
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-base-0")
+        svc = self._svc("stage", name="9n_remoteps-stage-1",
+                        shard_index=1, shard_count=2)
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-stage-1")
+
+    def test_runtime_dir_name_non_comparison(self):
+        """非对照 remoteps RUNTIME_DIR_NAME 为 9n_remoteps-{SHARD_INDEX}。"""
+        svc = {"name": "9n_remoteps", "base_name": "9n_remoteps",
+               "port": 8010, "shard_index": 0, "shard_count": 1}
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-0")
+        svc = {"name": "9n_remoteps", "base_name": "9n_remoteps",
+               "port": 8010, "shard_index": 3, "shard_count": 4}
+        params = ctr._build_service_script_params(
+            self._config(), svc, defaults={}
+        )
+        self.assertEqual(params["RUNTIME_DIR_NAME"], "9n_remoteps-3")
+
+
+class GenerateCtrScriptComparisonTests(unittest.TestCase):
+    """generate_ctr_script 对照实例 separate/shared 模式单元测试。"""
+
+    def _config(self, comparison=None):
+        config = {
+            "hardware_type": "gpu",
+            "port": 9010,
+            "model_path": "/mnt/models/ctr",
+            "served_model_name": "ctr-model",
+            "device_ids": [0],
+            "9n_remoteps_extensiable_param": {
+                "ps_jsf_prefix": "comp-ps-test",
+            },
+        }
+        if comparison is not None:
+            config["comparison"] = comparison
+        return config
+
+    def _svc(self, role):
+        return {
+            "name": f"9n_predictor-{role}",
+            "base_name": "9n_predictor",
+            "instance_role": role,
+            "port": 9010 if role == "base" else 9011,
+            "model_path": f"/mnt/cfs/{role}_ps",
+            "jsf_alias": f"pred-{role}-test",
+            "device_ids": 0 if role == "base" else 1,
+        }
+
+    def _generate(self, config, svc, tmp):
+        with mock.patch.object(
+            container_manager, "path_mapping_in_container",
+            side_effect=lambda p: p,
+        ), mock.patch.object(
+            ctr, "_is_remoteps_deployed", return_value=True,
+        ):
+            return ctr.generate_ctr_script(
+                config, tmp,
+                output_file=f"start_ctr_{svc['name']}.sh",
+                svc=svc,
+            )
+
+    def test_separate_mode_ps_jsf_prefix_role_derived(self):
+        """separate 模式 dict.conf ps_jsf_prefix 按 -{role} 派生。"""
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "separate",
+            "base": {}, "stage": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(self._config(comparison), self._svc("base"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('"ps_jsf_prefix": "comp-ps-test-base"', content)
+
+            self._generate(self._config(comparison), self._svc("stage"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-stage.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('"ps_jsf_prefix": "comp-ps-test-stage"', content)
+
+    def test_shared_mode_ps_jsf_prefix_not_derived(self):
+        """shared 模式 dict.conf ps_jsf_prefix 不按 role 派生。"""
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "shared",
+            "base": {}, "stage": {},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(self._config(comparison), self._svc("base"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('"ps_jsf_prefix": "comp-ps-test"', content)
+            self.assertNotIn("comp-ps-test-base", content)
+
+    def test_separate_mode_business_domain_no_derivation(self):
+        """separate 模式角色级 extensiable_param 的 business_domain 不派生 -{role}。
+
+        角色级 extensiable_param 完全独立（不回退全局
+        9n_predictor_extensiable_param），business_domain 须通过
+        comparison.{role}.extensiable_param.gflags.business_domain
+        显式配置；不自动派生后缀，保留配置原值（与非对照行为一致）。
+        """
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "separate",
+            "base": {
+                "extensiable_param": {
+                    "gflags": {"business_domain": "simple"},
+                },
+            },
+            "stage": {
+                "extensiable_param": {
+                    "gflags": {"business_domain": "simple"},
+                },
+            },
+        }
+        config = self._config(comparison)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(config, self._svc("base"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn("--business_domain=simple", content)
+            self.assertNotIn("--business_domain=simple-base", content)
+
+            self._generate(config, self._svc("stage"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-stage.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn("--business_domain=simple", content)
+            self.assertNotIn("--business_domain=simple-stage", content)
+
+    def test_separate_mode_business_domain_explicit_override(self):
+        """separate 模式 comparison.{role}.business_domain 顶层字段优先。
+
+        comparison.{role}.business_domain 透传到 svc 条目后，
+        generate_ctr_script 优先取透传值，覆盖角色级
+        extensiable_param.gflags.business_domain，不做 -{role} 派生。
+        """
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "separate",
+            "base": {
+                "business_domain": "explicit-base-domain",
+                "extensiable_param": {
+                    "gflags": {"business_domain": "simple"},
+                },
+            },
+            "stage": {},
+        }
+        config = self._config(comparison)
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = self._svc("base")
+            svc["business_domain"] = "explicit-base-domain"
+            self._generate(config, svc, tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn(
+                "--business_domain=explicit-base-domain", content
+            )
+            self.assertNotIn("--business_domain=simple-base", content)
+
+    def test_shared_mode_business_domain_not_derived(self):
+        """shared 模式角色级 business_domain 不按 role 派生。"""
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "shared",
+            "base": {
+                "extensiable_param": {
+                    "gflags": {"business_domain": "simple"},
+                },
+            },
+            "stage": {},
+        }
+        config = self._config(comparison)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(config, self._svc("base"), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn("--business_domain=simple", content)
+            self.assertNotIn("--business_domain=simple-base", content)
+
+    def test_output_file_per_instance(self):
+        """对照实例生成独立脚本文件（start_ctr_9n_predictor-base.sh）。"""
+        comparison = {"enabled": True, "remoteps_mode": "shared",
+                      "base": {}, "stage": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            name, _ = self._generate(
+                self._config(comparison), self._svc("base"), tmp
+            )
+            self.assertEqual(name, "start_ctr_9n_predictor-base.sh")
+            self.assertTrue(
+                (Path(tmp) / "start_ctr_9n_predictor-base.sh").exists()
+            )
+
+    def _anonymous_svc(self):
+        """匿名模式 svc 条目：实例名不带 -stage 后缀。"""
+        return {
+            "name": "9n_predictor",
+            "base_name": "9n_predictor",
+            "instance_role": "stage",
+            "role_anonymous": True,
+            "port": 9011,
+            "model_path": "/mnt/cfs/stage_ps",
+            "jsf_alias": "pred-stage-test",
+            "device_ids": 1,
+        }
+
+    def test_anonymous_mode_script_name_no_suffix(self):
+        """匿名模式脚本名不带 -stage 后缀（start_ctr_9n_predictor.sh）。"""
+        comparison = {
+            "enabled": False,
+            "stage": {"model_path": "/mnt/cfs/stage_ps"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            name, _ = self._generate(
+                self._config(comparison), self._anonymous_svc(), tmp
+            )
+            self.assertEqual(name, "start_ctr_9n_predictor.sh")
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor.sh"
+            ).read_text(encoding="utf-8")
+            # 运行时目录 ./9n_predictor（不带 -stage 后缀）
+            self.assertIn('RUNTIME_DIR="./9n_predictor"', content)
+            self.assertNotIn('RUNTIME_DIR="./9n_predictor-stage"', content)
+
+    def test_anonymous_mode_extensiable_param_from_stage(self):
+        """匿名模式 extensiable_param 从 comparison.stage 读取。"""
+        comparison = {
+            "enabled": False,
+            "stage": {
+                "extensiable_param": {
+                    "gflags": {"business_domain": "anon-domain"},
+                },
+            },
+        }
+        config = self._config(comparison)
+        # 全局 extensiable_param 不应被匿名实例读取
+        config["9n_predictor_extensiable_param"] = {
+            "gflags": {"business_domain": "global-domain"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate(config, self._anonymous_svc(), tmp)
+            content = (
+                Path(tmp) / "start_ctr_9n_predictor.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn("--business_domain=anon-domain", content)
+            self.assertNotIn("--business_domain=global-domain", content)
+
+    def test_role_extensiable_param_no_global_fallback(self):
+        """角色级 extensiable_param 完全独立，不回退全局。
+
+        全局配置了 9n_predictor_extensiable_param 但角色未配置
+        extensiable_param 时，角色实例不继承全局值（空参数）。
+        """
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "shared",
+            "base": {}, "stage": {},
+        }
+        config = self._config(comparison)
+        config["9n_predictor_extensiable_param"] = {
+            "gflags": {"business_domain": "global-domain"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            _, content = self._generate(
+                config, self._svc("base"), tmp
+            )
+            # 角色未配置 extensiable_param → 不继承全局 business_domain
+            self.assertNotIn("--business_domain=global-domain", content)
+
+    def _generate_remoteps(self, config, svc, tmp):
+        """生成 remoteps 模板脚本（对照实例）。"""
+        params = ctr._build_service_script_params(
+            config, svc, defaults={}, output_file_path=tmp
+        )
+        with mock.patch.object(
+            container_manager, "path_mapping_in_container",
+            side_effect=lambda p: p,
+        ):
+            return ctr.generate_ctr_script(
+                config, tmp,
+                output_file=f"start_ctr_{svc['name']}.sh",
+                template_name="ctr_remoteps_template.sh",
+                params=params,
+                extensiable_param={},
+            )
+
+    def _remoteps_svc(self, role, name=None, shard_index=0, shard_count=1):
+        return {
+            "name": name or f"9n_remoteps-{role}",
+            "base_name": "9n_remoteps",
+            "instance_role": role,
+            "port": 8110,
+            "shard_index": shard_index,
+            "shard_count": shard_count,
+        }
+
+    def test_remoteps_comparison_runtime_dir_role_isolated(self):
+        """对照实例 RUNTIME_DIR 按 role 隔离（9n_remoteps-base / -stage）。"""
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "separate",
+            "base": {}, "stage": {},
+        }
+        config = self._config(comparison)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate_remoteps(
+                config, self._remoteps_svc("base"), tmp
+            )
+            content = (
+                Path(tmp) / "start_ctr_9n_remoteps-base.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('RUNTIME_DIR="./9n_remoteps-base"', content)
+            self.assertNotIn('RUNTIME_DIR="./9n_remoteps-0"', content)
+
+            self._generate_remoteps(
+                config, self._remoteps_svc("stage"), tmp
+            )
+            content = (
+                Path(tmp) / "start_ctr_9n_remoteps-stage.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('RUNTIME_DIR="./9n_remoteps-stage"', content)
+
+    def test_remoteps_comparison_multi_shard_runtime_dir(self):
+        """对照实例多分片 RUNTIME_DIR 含 role+idx（9n_remoteps-base-0）。"""
+        comparison = {
+            "enabled": True,
+            "remoteps_mode": "separate",
+            "base": {}, "stage": {},
+        }
+        config = self._config(comparison)
+        with tempfile.TemporaryDirectory() as tmp:
+            self._generate_remoteps(
+                config,
+                self._remoteps_svc(
+                    "base", name="9n_remoteps-base-0",
+                    shard_index=0, shard_count=2,
+                ),
+                tmp,
+            )
+            content = (
+                Path(tmp) / "start_ctr_9n_remoteps-base-0.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('RUNTIME_DIR="./9n_remoteps-base-0"', content)
+            # 不与 stage-0 冲突
+            self.assertNotIn('RUNTIME_DIR="./9n_remoteps-0"', content)
+
+            self._generate_remoteps(
+                config,
+                self._remoteps_svc(
+                    "stage", name="9n_remoteps-stage-0",
+                    shard_index=0, shard_count=2,
+                ),
+                tmp,
+            )
+            content = (
+                Path(tmp) / "start_ctr_9n_remoteps-stage-0.sh"
+            ).read_text(encoding="utf-8")
+            self.assertIn('RUNTIME_DIR="./9n_remoteps-stage-0"', content)
+
+
+class PrepareJimdbVersionPointerComparisonTests(unittest.TestCase):
+    """prepare_jimdb_version_pointer 对照部署（separate/shared）单元测试。"""
+
+    DEFAULTS = {
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010, "optional": False},
+            {"name": "9n_remoteps", "port": 9013, "optional": True,
+             "enable_key": "enable_remoteps", "shard_count": 1},
+        ],
+    }
+
+    MODEL_ID = "unirank-v2-8layer-combo-v6-online"
+
+    def _remoteps_vvm_config(self, **overrides):
+        config = {
+            "enable_remoteps": True,
+            "enabled_services": ["9n_predictor", "9n_remoteps"],
+            "served_model_name": self.MODEL_ID,
+            "9n_predictor_extensiable_param": {
+                "gflags": {"enable_vvm": True, "business_domain": "simple"},
+            },
+            "9n_remoteps_extensiable_param": {
+                "gflags": {"business_domain": "simple"},
+            },
+        }
+        config.update(overrides)
+        return config
+
+    def _patch_client(self, set_result=True, get_result="__default__"):
+        patcher = mock.patch(
+            "xtask.serv_fmk.ctr_serv.jimdb_tools.JimdbModelVersionClient"
+        )
+        client_cls = patcher.start()
+        instance = client_cls.return_value
+        instance.set_model_version.return_value = set_result
+        if get_result == "__default__":
+            get_result = {
+                "servingVersion": {"majorVersion": {"version": "1"}}
+            }
+        instance.get_model_version.return_value = get_result
+        self.addCleanup(patcher.stop)
+        return instance
+
+    def test_separate_writes_two_pointers(self):
+        """separate 模式写两个指针，key 按 comparison.{role}.business_domain 显式区分。"""
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"model_version": "100",
+                         "business_domain": "base-domain"},
+                "stage": {"model_version": "200",
+                          "business_domain": "stage-domain"},
+            },
+        )
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        calls = instance.set_model_version.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(
+            calls[0],
+            mock.call(f"base-domain:{self.MODEL_ID}", "100", shard_num=1),
+        )
+        self.assertEqual(
+            calls[1],
+            mock.call(f"stage-domain:{self.MODEL_ID}", "200", shard_num=1),
+        )
+
+    def test_separate_business_domain_required(self):
+        """separate 模式 comparison.{role}.business_domain 未配置时报错。
+
+        business_domain 不回退全局值，必须显式配置；
+        base 未配置时立即返回 False，不写任何指针。
+        """
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"model_version": "100"},
+                "stage": {"model_version": "200",
+                          "business_domain": "stage-domain"},
+            },
+        )
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertFalse(result)
+        # base 未配置 → 报错中止，不写任何指针
+        self.assertEqual(instance.set_model_version.call_count, 0)
+
+    def test_separate_uses_role_model_path(self):
+        """separate 模式 version_dir 从 comparison.{role}.model_path 探测。"""
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"model_path": "/mnt/cfs/base_ps",
+                         "business_domain": "base-domain"},
+                "stage": {"model_path": "/mnt/cfs/stage_ps",
+                          "business_domain": "stage-domain"},
+            },
+        )
+        version_map = {"base_ps": "v100", "stage_ps": "v200"}
+
+        def fake_detect(path):
+            return version_map.get(path.rstrip("/").split("/")[-1])
+
+        with mock.patch.object(ctr, "_detect_version_dir", side_effect=fake_detect):
+            instance = self._patch_client()
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        calls = instance.set_model_version.call_args_list
+        self.assertEqual(calls[0][0][1], "v100")
+        self.assertEqual(calls[1][0][1], "v200")
+
+    def test_separate_role_model_path_fallback(self):
+        """comparison.{role}.model_path 缺失时回退 config 顶层。"""
+        config = self._remoteps_vvm_config(
+            model_path="/mnt/cfs/global_ps",
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"business_domain": "base-domain"},
+                "stage": {"model_path": "/mnt/cfs/stage_ps",
+                          "model_version": "200",
+                          "business_domain": "stage-domain"},
+            },
+        )
+        with mock.patch.object(
+            ctr, "_detect_version_dir", return_value="v999"
+        ) as detect:
+            instance = self._patch_client()
+            result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        # base 回退全局 model_path → 探测 v999；stage 显式 model_version=200
+        calls = instance.set_model_version.call_args_list
+        self.assertEqual(calls[0][0][1], "v999")
+        self.assertEqual(calls[1][0][1], "200")
+        detect.assert_called_once_with("/mnt/cfs/global_ps")
+
+    def test_separate_first_write_fails(self):
+        """separate 模式 base 写入失败时中止，不写 stage。"""
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"model_version": "100",
+                         "business_domain": "base-domain"},
+                "stage": {"model_version": "200",
+                          "business_domain": "stage-domain"},
+            },
+        )
+        instance = self._patch_client(set_result=False)
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertFalse(result)
+        self.assertEqual(instance.set_model_version.call_count, 1)
+
+    def test_shared_writes_single_pointer(self):
+        """shared 模式写单指针，从 comparison.base 读取（base 为共享
+        remoteps 的模型基准），未配置字段回退全局。"""
+        config = self._remoteps_vvm_config(
+            model_version="42",
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "shared",
+                "base": {"model_version": "100"},
+                "stage": {"model_version": "200"},
+            },
+        )
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        # comparison.base.model_version 优先；business_domain 未配置回退全局 simple
+        instance.set_model_version.assert_called_once_with(
+            f"simple:{self.MODEL_ID}", "100", shard_num=1,
+        )
+
+    def test_comparison_disabled_writes_single_pointer(self):
+        """comparison.enabled=false 时写单指针。"""
+        config = self._remoteps_vvm_config(
+            model_version="42",
+            comparison={"enabled": False},
+        )
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        instance.set_model_version.assert_called_once_with(
+            f"simple:{self.MODEL_ID}", "42", shard_num=1,
+        )
+
+    def test_anonymous_mode_writes_single_pointer_from_stage(self):
+        """匿名模式（enabled=false + stage）写单指针，从 comparison.stage 读取。
+
+        business_domain 从 comparison.stage.extensiable_param.gflags
+        解析；model_path/model_version 从 comparison.stage 读取。
+        """
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": False,
+                "stage": {
+                    "model_path": "/mnt/cfs/stage_ps",
+                    "model_version": "200",
+                    "extensiable_param": {
+                        "gflags": {"business_domain": "stage-domain"},
+                    },
+                },
+            },
+        )
+        instance = self._patch_client()
+        result = ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        self.assertTrue(result)
+        instance.set_model_version.assert_called_once_with(
+            f"stage-domain:{self.MODEL_ID}", "200", shard_num=1,
+        )
+
+    def test_separate_client_closed(self):
+        """separate 模式写入后连接关闭。"""
+        config = self._remoteps_vvm_config(
+            comparison={
+                "enabled": True,
+                "remoteps_mode": "separate",
+                "base": {"model_version": "100"},
+                "stage": {"model_version": "200"},
+            },
+        )
+        instance = self._patch_client()
+        ctr.prepare_jimdb_version_pointer(config, self.DEFAULTS)
+        instance.close.assert_called_once()
+
+
+class GenerateCtrServCommandsComparisonTests(unittest.TestCase):
+    """generate_ctr_serv_commands 对照部署 host 解析单元测试。
+
+    对照实例 host 优先取 svc.host（comparison.{role}.host 透传），
+    未配置时回退 deployment.instances 的 base_name → host 映射。
+    """
+
+    MOCK_DEFAULTS = {
+        "gpu_image_name": "pred-gpu-img",
+        "cpu_image_name": "pred-cpu-img",
+        "npu_image_name": "pred-npu-img",
+        "allinone_services": [
+            {"name": "9n_predictor", "port": 9010,
+             "home": "/workspace/9n-predictor",
+             "startup_command": "run_predictor", "image_name": "",
+             "gpus": "all", "shm_size": "8g", "optional": False},
+            {"name": "9n_remoteps", "port": 9013,
+             "home": "/workspace/9n_remoteps",
+             "startup_command": "run_remoteps", "image_name": "",
+             "gpus": "", "shm_size": "4g", "optional": True,
+             "enable_key": "enable_remoteps"},
+        ],
+    }
+
+    def _comparison_cfg(self, base_host=None, stage_host=None):
+        base = {"model_path": "/mnt/cfs/base_ps", "device_ids": 0}
+        stage = {"model_path": "/mnt/cfs/stage_ps", "device_ids": 1}
+        if base_host:
+            base["host"] = base_host
+        if stage_host:
+            stage["host"] = stage_host
+        return {
+            "enabled": True,
+            "remoteps_mode": "shared",
+            "base": base,
+            "stage": stage,
+        }
+
+    def _generate(self, task_config):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                ctr, "_load_ctr_config_defaults",
+                return_value=self.MOCK_DEFAULTS,
+            ):
+                return ctr.generate_ctr_serv_commands(
+                    task_config, {}, output_file_path=tmp
+                )
+
+    def test_comparison_host_from_svc_entry(self):
+        """comparison.{role}.host 透传到命令 host，base/stage 可不同主机。"""
+        task_config = {
+            "comparison": self._comparison_cfg(
+                base_host="10.0.0.1", stage_host="10.0.0.2"
+            ),
+        }
+        commands = self._generate(task_config)
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor-base"]["host"], "10.0.0.1")
+        self.assertEqual(by_name["9n_predictor-stage"]["host"], "10.0.0.2")
+
+    def test_comparison_host_fallback_to_deployment_instances(self):
+        """comparison.{role}.host 未配置时回退 deployment.instances 映射。"""
+        task_config = {
+            "comparison": self._comparison_cfg(),
+            "deployment": {
+                "instances": [
+                    {"host": "10.0.0.5", "role": "predictor"},
+                ],
+            },
+        }
+        commands = self._generate(task_config)
+        by_name = {c["name"]: c for c in commands}
+        # base/stage 未配置 host → 回退 base_name 映射，两实例同主机
+        self.assertEqual(by_name["9n_predictor-base"]["host"], "10.0.0.5")
+        self.assertEqual(by_name["9n_predictor-stage"]["host"], "10.0.0.5")
+
+    def test_comparison_svc_host_beats_deployment_instances(self):
+        """svc.host（comparison.{role}.host）优先于 deployment.instances。"""
+        task_config = {
+            "comparison": self._comparison_cfg(
+                base_host="10.0.0.1", stage_host="10.0.0.2"
+            ),
+            "deployment": {
+                "instances": [
+                    {"host": "10.0.0.99", "role": "predictor"},
+                ],
+            },
+        }
+        commands = self._generate(task_config)
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor-base"]["host"], "10.0.0.1")
+        self.assertEqual(by_name["9n_predictor-stage"]["host"], "10.0.0.2")
+
+    def test_comparison_no_host_local(self):
+        """未配置任何 host 时命令 host 为空（本地部署）。"""
+        task_config = {"comparison": self._comparison_cfg()}
+        commands = self._generate(task_config)
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor-base"]["host"], "")
+        self.assertEqual(by_name["9n_predictor-stage"]["host"], "")
+
+    def test_comparison_remoteps_host_from_global_key(self):
+        """shared 模式无 deployment.instances：remoteps 命令 host 从
+        9n_remoteps_host 全局键解析。
+
+        predictor host 从 comparison.{role}.host 透传；remoteps 在
+        shared 模式不展开、无 svc.host，由 9n_remoteps_host 指定主机。
+        """
+        task_config = {
+            "enable_remoteps": True,
+            "9n_remoteps_host": "10.0.0.3",
+            "comparison": self._comparison_cfg(
+                base_host="10.0.0.1", stage_host="10.0.0.2"
+            ),
+        }
+        commands = self._generate(task_config)
+        by_name = {c["name"]: c for c in commands}
+        self.assertEqual(by_name["9n_predictor-base"]["host"], "10.0.0.1")
+        self.assertEqual(by_name["9n_predictor-stage"]["host"], "10.0.0.2")
+        # shared 模式 remoteps 单实例，host 从全局键
+        self.assertEqual(by_name["9n_remoteps"]["host"], "10.0.0.3")
 
 
 if __name__ == "__main__":

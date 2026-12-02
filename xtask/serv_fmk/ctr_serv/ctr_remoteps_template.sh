@@ -34,9 +34,13 @@ if [ ! -x "${REMOTEPS_BIN}" ]; then
 fi
 
 # 运行时目录：服务专属子目录，避免 allinone 多服务共享任务输出目录时
-# conf/logs 互相覆盖；带 {SHARD_INDEX} 确保多分片部署时各分片 gflags 隔离
-# （各分片 ps_id 不同，不能共用同一 gflags 文件）。
-RUNTIME_DIR="./9n_remoteps-{SHARD_INDEX}"
+# conf/logs 互相覆盖；RUNTIME_DIR_NAME 由生成侧计算——
+# 非对照实例 9n_remoteps-{SHARD_INDEX}（分片隔离）；
+# 对照实例 9n_remoteps-{role}[-{idx}]（role 隔离 + 多分片隔离，
+# 如 9n_remoteps-base-0），确保 comparison separate 模式多分片时
+# base/stage 各分片运行时目录互不冲突（gflags 各分片 ps_id 不同，
+# 不能共用同一 gflags 文件）。
+RUNTIME_DIR="./{RUNTIME_DIR_NAME}"
 mkdir -p "${RUNTIME_DIR}"
 cd "${RUNTIME_DIR}"
 GFLAG_FILE="./conf/9n_remoteps.gflags"

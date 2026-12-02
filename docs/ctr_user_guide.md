@@ -189,8 +189,8 @@ task YAML 文件名建议遵循以下格式，便于按模型、评测方式、�
 | --- | --- | --- |
 | `sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址（ctr_config.json replay 块默认值） |
 | `project` | 无（必填） | Sharingan moduleinfo 中的 project 名，需与平台预配一致 |
-| `aalias` | 无（必填） | A 环境 JSF 别名（基线/生产），如 `pred-fundscale-unirank-ht-6` |
-| `balias` | 无（必填） | B 环境 JSF 别名（待测），如 `pred-fundscale-unirank-ht-8layer-v6-2-test` |
+| `aalias` | 无（必填） | A 环境 JSF 别名（基线/生产），如 `pred-fundscale-unirank-ht-6`；`comparison.enabled` 时自动取 `comparison.base.jsf_alias`，无需配置 |
+| `balias` | 无（必填） | B 环境 JSF 别名（待测），如 `pred-fundscale-unirank-ht-8layer-v6-2-test`；`comparison.enabled` 时自动取 `comparison.stage.jsf_alias`，无需配置 |
 | `traffic_signs` | 无（必填） | 流量标志列表，需已在 Sharingan 平台录制就绪 |
 | `size` | 100 | 每个 traffic_sign 的回放请求数 |
 | `diff_threshold` | 0.01 | DiffRate 阈值，`diff_rate < threshold` 判定 PASS |
@@ -474,8 +474,8 @@ deployment:
 | `benchmark_target_service` | `9n_predictor` | benchmark 请求目标服务 |
 | `allinone_services` | （4 个服务定义） | allinone 服务列表（见 3.4），各条目含 name/port/home/predictor_bins_path（仅 predictor）/download_url/gpus/shm_size/optional 等 |
 | `replay.sharingan_url` | `https://algo-devops.jd.com` | Sharingan 平台地址 |
-| `replay.aalias` | 空 | A 环境 JSF 别名（基线/生产），task YAML 必填覆盖 |
-| `replay.balias` | 空 | B 环境 JSF 别名（待测），task YAML 必填覆盖 |
+| `replay.aalias` | 空 | A 环境 JSF 别名（基线/生产），task YAML 必填覆盖；`comparison.enabled` 时自动取 `comparison.base.jsf_alias` |
+| `replay.balias` | 空 | B 环境 JSF 别名（待测），task YAML 必填覆盖；`comparison.enabled` 时自动取 `comparison.stage.jsf_alias` |
 | `replay.size` | 100 | 每个 traffic_sign 的回放请求数，task YAML 可覆盖 |
 | `replay.diff_threshold` | 0.01 | DiffRate 阈值 |
 | `replay.timeout` | 3600 | 回放轮询总超时秒数 |

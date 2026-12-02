@@ -1703,7 +1703,9 @@ deployment:
             side_effect=[None, "break"],
         ), mock.patch.object(
             main_module, "close_scheduler_session"
-        ) as close_session_mock:
+        ) as close_session_mock, mock.patch.object(
+            main_module, "_hard_exit"
+        ):
             main_module.main()
 
         start_session_mock.assert_called_once_with(
@@ -1750,6 +1752,8 @@ deployment:
             main_module, "run_scheduler", return_value=result
         ) as scheduler_mock, mock.patch.object(
             main_module, "close_scheduler_session"
+        ), mock.patch.object(
+            main_module, "_hard_exit"
         ):
             main_module.main()
 
@@ -1789,6 +1793,8 @@ deployment:
             main_module, "create_assessment_reporter"
         ) as reporter_factory, mock.patch.object(
             main_module, "close_scheduler_session"
+        ), mock.patch.object(
+            main_module, "_hard_exit"
         ):
             main_module.main()
 
@@ -1826,7 +1832,9 @@ deployment:
             main_module, "get_tasks"
         ) as get_tasks_mock, mock.patch.object(
             main_module, "create_assessment_reporter"
-        ) as reporter_factory:
+        ) as reporter_factory, mock.patch.object(
+            main_module, "_hard_exit"
+        ):
             main_module.main()
 
         strategy_mock.assert_called_once_with(args)
@@ -2688,6 +2696,82 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         # 容器内不执行 benchmark 命令，也不做 chmod/download
         manager.exec_in_container.assert_not_called()
 
+    def test_prepare_ctr_allinone_svc_host_takes_priority(self):
+        """对照实例 svc.host 优先于 deployment.instances 映射决定容器主机。
+
+        comparison.{role}.host 透传到 svc 条目后，容器创建主机取
+        svc.host（支持 base/stage 部署到不同主机），未配置时回退
+        deployment.instances 的 base_name → host 映射。
+        """
+        from xtask.core import scheduler
+        from xtask.serv_fmk.ctr_serv import generate_ctr_serv
+        from xtask.utils import host_executor
+
+        context = self._make_context()
+        task_config = context.state["task_config"]
+        task_config["deployment"] = {
+            "instances": [{"role": "9n_predictor", "host": "host-a"}],
+        }
+
+        # base 无 host 字段 → 回退 service_hosts（host-a）
+        # stage 有 host 字段 → 优先取 svc.host（host-b）
+        services = [
+            {"name": "9n_predictor-base", "base_name": "9n_predictor",
+             "port": 9010, "instance_role": "base", "image_name": "img",
+             "gpus": "", "shm_size": "4g", "hw_type": "gpu"},
+            {"name": "9n_predictor-stage", "base_name": "9n_predictor",
+             "port": 9011, "instance_role": "stage", "host": "host-b",
+             "image_name": "img", "gpus": "", "shm_size": "4g",
+             "hw_type": "gpu"},
+        ]
+
+        fake_container_config = SimpleNamespace(
+            container_name="fake-ctr", runtime="docker",
+            image_home="", image_name="img",
+        )
+        fake_manager = mock.Mock()
+        fake_manager.check_runtime_available.return_value = True
+        fake_manager.image_exists.return_value = True
+        fake_manager.container_exists.return_value = False
+        fake_manager.create_container.return_value = (True, "cid")
+        fake_manager.wait_for_container.return_value = True
+
+        with mock.patch.object(
+            generate_ctr_serv, "get_allinone_services",
+            return_value=services,
+        ), mock.patch.object(
+            generate_ctr_serv, "resolve_ctr_service_hosts",
+            return_value={"9n_predictor": "host-a"},
+        ), mock.patch.object(
+            host_executor, "is_local_host",
+            side_effect=lambda h: h in ("", "localhost", "127.0.0.1"),
+        ), mock.patch.object(
+            host_executor, "create_host_executor",
+        ) as create_exec_mock, mock.patch.object(
+            scheduler, "ContainerConfigBuilder",
+        ), mock.patch.object(
+            scheduler, "ContainerManager", return_value=fake_manager,
+        ), mock.patch.object(
+            scheduler, "build_image_url", return_value="img-url",
+        ), mock.patch(
+            "xtask.utils.workspace_sync.sync_workspace_to_hosts",
+        ), mock.patch(
+            "os.listdir", return_value=[],
+        ):
+            scheduler.ContainerConfigBuilder.create_container_config\
+                .return_value = fake_container_config
+            scheduler._prepare_ctr_allinone_containers(context)
+
+        # base 回退 service_hosts → host-a；stage 优先 svc.host → host-b
+        create_exec_mock.assert_any_call("host-a")
+        create_exec_mock.assert_any_call("host-b")
+        containers = context.state["ctr_allinone_containers"]
+        self.assertEqual(
+            containers["9n_predictor-base"]["host"], "host-a"
+        )
+        self.assertEqual(
+            containers["9n_predictor-stage"]["host"], "host-b"
+        )
 
     def test_start_ctr_allinone_starts_in_order_with_ready_gates(self):
         """启动顺序门控：按列表顺序启动，每个服务启动后就绪探测通过才继续。"""

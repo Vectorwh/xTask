@@ -1984,6 +1984,10 @@ def _prepare_ctr_allinone_containers(context):
             for h in host_value.split(","):
                 if h and not is_local_host(h):
                     remote_hosts.add(h)
+        # 对照实例 host（comparison.{role}.host 透传到 svc 条目）也可能是远端
+        svc_host = str(svc.get("host", "")).strip()
+        if svc_host and not is_local_host(svc_host):
+            remote_hosts.add(svc_host)
 
     # 远端主机先同步 workspace（启动脚本/工具/配置在远端容器挂载路径下）
     if remote_hosts:
@@ -2014,11 +2018,18 @@ def _prepare_ctr_allinone_containers(context):
         svc_port = int(svc.get("port", 9010))
         svc_base = svc.get("base_name", name)
 
-        # 多机部署：解析本服务的主机（空/本地 → LocalHostExecutor）
+        # 多机部署：解析本服务的主机（空/本地 → LocalHostExecutor）。
+        # 对照实例（comparison.{role}.host 透传到 svc 条目）优先取
+        # svc.host，支持 base/stage 部署到不同主机；未配置时回退
+        # deployment.instances 的 base_name → host 映射（与
+        # generate_ctr_serv_commands 的 host 解析逻辑一致）。
         svc_host = ""
-        host_value = service_hosts.get(svc_base, "")
-        if host_value:
-            svc_host = host_value.split(",")[0]
+        if svc.get("host"):
+            svc_host = str(svc["host"])
+        else:
+            host_value = service_hosts.get(svc_base, "")
+            if host_value:
+                svc_host = host_value.split(",")[0]
 
         # 构建本服务专属 engine_config：覆盖镜像/GPU/shm/端口
         svc_engine_config = dict(engine_config)
@@ -3924,6 +3935,10 @@ def _start_ctr_allinone_services(context):
     if target_entry is None:
         # 分片服务回退到首个分片
         target_entry = allinone_containers.get(f"{target_service}-0")
+    if target_entry is None:
+        # 对照展开回退到 base 实例（9n_predictor → 9n_predictor-base），
+        # 与 get_ctr_benchmark_endpoint 对照回退取 base 端口一致
+        target_entry = allinone_containers.get(f"{target_service}-base")
     if target_entry is not None:
         health_manager = target_entry["container_manager"]
         health_container = target_entry["container_config"].container_name

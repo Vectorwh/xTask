@@ -173,6 +173,178 @@ def _load_ctr_config_defaults():
     return defaults
 
 
+# ---------------------------------------------------------------------------
+# base/stage 对照部署（comparison）
+# ---------------------------------------------------------------------------
+# 对照部署角色：base=生产最新 release，stage=开发态版本
+COMPARISON_ROLES = ("base", "stage")
+
+# comparison.{role} 中支持按实例覆盖的字段（展开时透传到 svc 条目，
+# 下游函数按 instance_role 从条目读取）
+COMPARISON_ROLE_FIELDS = (
+    "model_path", "device_ids", "jsf_alias", "download_url",
+    "business_domain", "model_id", "model_version", "host",
+)
+
+
+def _get_comparison_config(config):
+    """解析 comparison 配置块。
+
+    task YAML 新增 comparison 块启用 base/stage 对照部署：
+    ::
+        comparison:
+          enabled: true
+          base:
+            model_path: /mnt/cfs/.../v6-online_ps
+            jsf_alias: pred-...-v6-2-test
+            device_ids: 0
+            port: 9010
+          stage:
+            model_path: /mnt/cfs/.../v6-dev_ps
+            jsf_alias: pred-...-v6-2-stage-test
+            device_ids: 1
+            port: 9011
+          remoteps_mode: shared   # shared（默认）/ separate
+
+    Args:
+        config: 任务配置（task_config）
+
+    Returns:
+        tuple: (enabled, comparison_dict)
+        - enabled: bool，comparison.enabled 是否为 true
+        - comparison_dict: comparison 块字典（未配置时为空 dict）
+    """
+    comparison = config.get("comparison") or {}
+    if not isinstance(comparison, dict):
+        return False, {}
+    enabled = bool(comparison.get("enabled", False))
+    return enabled, comparison
+
+
+def _resolve_comparison_remoteps_mode(comparison_cfg):
+    """解析 comparison.remoteps_mode。
+
+    - shared（默认）：base/stage predictor 共享同一 remoteps 集群
+    - separate：remoteps 也展开为 base/stage 两个实例，各自
+      PS_JSF_PREFIX / business_domain 独立，jimdb 版本指针分别写入
+    """
+    mode = str(comparison_cfg.get("remoteps_mode", "shared") or "shared")
+    mode = mode.strip().lower()
+    if mode not in ("shared", "separate"):
+        logging.warning(
+            "comparison.remoteps_mode %r invalid, falling back to 'shared'",
+            comparison_cfg.get("remoteps_mode"),
+        )
+        return "shared"
+    return mode
+
+
+def _expand_comparison_instances(
+    svc, comparison_cfg, force_single=True, port_increment=1
+):
+    """将服务条目按 comparison 配置展开为 base/stage 两个实例。
+
+    comparison 启用时，9n_predictor 展开为 9n_predictor-base /
+    9n_predictor-stage（remoteps_mode=separate 时 9n_remoteps 同理）。
+
+    展开后的每个条目：
+    - name 加 -{role} 后缀，附带 instance_role 字段
+    - comparison.{role} 中的 port/model_path/device_ids/jsf_alias/
+      download_url/business_domain/model_id/model_version/host 透传到
+      条目（下游函数按 instance_role 从条目读取，无需重复解析）
+    - port 未配置时按 base_port + idx * port_increment 递增
+      （force_single=True 时 port_increment=1：base=+0, stage=+1；
+      force_single=False 时 port_increment=shard_count：多分片角色
+      端口区间不重叠，如 shard_count=2 时 base=+0, stage=+2，
+      分片展开后 base 8110-8111 / stage 8112-8113）
+    - force_single=True 时强制单实例（predictor 不支持分片，始终
+      单实例）；force_single=False 时保留原 svc 的 shard_count，由
+      get_allinone_services 分片展开循环按 9n_remoteps_shard_count /
+      服务条目 shard_count 解析实际分片数（remoteps separate 模式
+      支持多分片）
+
+    Args:
+        svc: 原始服务条目 dict
+        comparison_cfg: comparison 配置块
+        force_single: True=强制单实例（predictor 不支持分片），
+            False=允许分片（remoteps separate 模式）
+        port_increment: 角色端口递增步长。force_single=False 时传
+            解析后的 shard_count，确保多分片角色端口区间不重叠；
+            默认 1（单实例角色递增）
+
+    Returns:
+        list[dict]: 展开后的 base/stage 两个条目
+    """
+    base_name = svc.get("name", "")
+    base_port = int(svc.get("port", 9010))
+
+    expanded = []
+    for idx, role in enumerate(COMPARISON_ROLES):
+        cfg = comparison_cfg.get(role) or {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        instance = dict(svc)  # shallow copy
+        instance["name"] = f"{base_name}-{role}"
+        instance["instance_role"] = role
+        # port: comparison.{role}.port > base_port + idx * port_increment
+        role_port = cfg.get("port")
+        instance["port"] = (
+            int(role_port) if role_port
+            else base_port + idx * port_increment
+        )
+        # comparison.{role} 字段透传到条目
+        for key in COMPARISON_ROLE_FIELDS:
+            if key in cfg and cfg[key] is not None:
+                instance[key] = cfg[key]
+        if force_single:
+            # predictor 不支持分片，对照实例强制单实例
+            instance["shard_count"] = 1
+            instance["shard_index"] = 0
+        # else: remoteps separate 模式保留原 svc shard_count，由分片
+        # 展开循环解析（9n_remoteps_shard_count override / 服务条目值），
+        # 未配置时默认单实例（shard_count<=1 分支 setdefault）
+        instance["base_name"] = base_name
+        expanded.append(instance)
+    return expanded
+
+
+def _expand_anonymous_stage_instance(svc, comparison_cfg):
+    """enabled=false 时只展开 stage 单实例（匿名角色，不带后缀）。
+
+    comparison.enabled=false 但配置了 comparison.stage 时，只部署
+    stage 实例：实例名保持原样（9n_predictor，不带 -stage 后缀），
+    对外为普通单实例；instance_role="stage" 标记下游从 svc 条目
+    读取 stage 配置（model_path/port/device_ids/jsf_alias 等），
+    role_anonymous=True 标记运行时目录/脚本名不带 -stage 后缀。
+
+    Args:
+        svc: 原始服务条目 dict
+        comparison_cfg: comparison 配置块
+
+    Returns:
+        dict: 展开后的 stage 匿名实例条目
+    """
+    stage_cfg = comparison_cfg.get("stage") or {}
+    if not isinstance(stage_cfg, dict):
+        stage_cfg = {}
+    instance = dict(svc)  # shallow copy
+    instance["instance_role"] = "stage"
+    instance["role_anonymous"] = True
+    # port: comparison.stage.port > 原始 svc.port
+    role_port = stage_cfg.get("port")
+    if role_port:
+        instance["port"] = int(role_port)
+    # comparison.stage 字段透传到条目
+    for key in COMPARISON_ROLE_FIELDS:
+        if key in stage_cfg and stage_cfg[key] is not None:
+            instance[key] = stage_cfg[key]
+    # 匿名实例强制单实例
+    instance["shard_count"] = 1
+    instance["shard_index"] = 0
+    instance["base_name"] = svc.get("name", "")
+    return instance
+
+
 def get_allinone_services(config, defaults=None):
     """解析 allinone 服务列表，过滤可选服务，展开分片。
 
@@ -197,15 +369,26 @@ def get_allinone_services(config, defaults=None):
       替换为实际值
     - 展开后各条目附带 shard_index / shard_count / base_name 字段
 
+    对照展开（comparison.enabled=true）：
+    - 9n_predictor 展开为 9n_predictor-base / 9n_predictor-stage 两个
+      实例（base=生产最新 release，stage=开发态版本；predictor 不
+      支持分片，始终单实例）
+    - remoteps_mode=separate 时 9n_remoteps 同理展开，允许分片：
+      分片命名 9n_remoteps-{role}-{idx}，端口按角色基准 + idx 递增
+    - remoteps_mode=shared 时 9n_remoteps 不展开，走普通分片展开
+      （remoteps 多分片构成一个参数服务，base/stage predictor 共享）
+    - comparison.{role} 的 port/model_path/device_ids/jsf_alias/
+      download_url 等字段透传到条目，下游按 instance_role 读取
+
     Args:
         config: 任务配置（task_config）
         defaults: ctr_config.json 默认值字典
 
     Returns:
-        list[dict]: 启用的服务列表（分片已展开，按 startup_order 排序），
-        每项含 name/image_name/port/startup_command/ready_endpoint/
-        gpus/shm_size/optional/shard_index/shard_count/base_name/hw_type/
-        startup_order
+        list[dict]: 启用的服务列表（分片/对照已展开，按 startup_order
+        排序），每项含 name/image_name/port/startup_command/
+        ready_endpoint/gpus/shm_size/optional/shard_index/shard_count/
+        base_name/hw_type/startup_order；对照实例额外含 instance_role
 
     启动顺序（startup_order）：
     - 展开后的服务列表按 startup_order 稳定升序排序，缺省值 100
@@ -273,40 +456,149 @@ def get_allinone_services(config, defaults=None):
         if svc_port_override:
             svc["port"] = int(svc_port_override)
 
+    # 服务级主机覆盖：{base_name}_host（如 9n_remoteps_host），与
+    # {base_name}_port 同模式，在对照展开前生效——separate 模式
+    # comparison.{role}.host 覆盖角色实例 host；shared/匿名模式
+    # remoteps 不展开，svc.host 保留为 9n_remoteps_host。下游 host
+    # 解析优先读 svc.host，对照场景无需 deployment.instances 兜底。
+    for svc in enabled:
+        base_name = svc.get("name", "")
+        svc_host_override = config.get(f"{base_name}_host")
+        if svc_host_override:
+            svc["host"] = str(svc_host_override).strip()
+
+    # 对照展开：comparison.enabled=true 时，9n_predictor 展开为
+    # 9n_predictor-base / 9n_predictor-stage 两个实例（base=生产最新
+    # release，stage=开发态版本；predictor 不支持分片，始终单实例）；
+    # remoteps_mode=separate 时 9n_remoteps 同理展开（允许分片，
+    # force_single=False）。
+    # comparison.{role} 的 port/model_path/device_ids/jsf_alias/
+    # download_url 等字段透传到条目，下游函数按 instance_role 从条目读取。
+    comparison_enabled, comparison_cfg = _get_comparison_config(config)
+    comparison_remoteps_mode = (
+        _resolve_comparison_remoteps_mode(comparison_cfg)
+        if comparison_enabled else ""
+    )
+    if comparison_enabled:
+        pre_expanded = []
+        for svc in enabled:
+            svc_base = svc.get("name", "")
+            if svc_base == "9n_predictor":
+                logging.info(
+                    "CTR allinone: comparison enabled, expanding "
+                    "9n_predictor into base/stage instances",
+                )
+                pre_expanded.extend(
+                    _expand_comparison_instances(svc, comparison_cfg)
+                )
+            elif (svc_base == "9n_remoteps"
+                  and comparison_remoteps_mode == "separate"):
+                logging.info(
+                    "CTR allinone: comparison separate mode, expanding "
+                    "9n_remoteps into base/stage instances",
+                )
+                # 解析 remoteps 分片数（与分片展开循环同逻辑），
+                # 作为角色端口递增步长——多分片时 base/stage 端口
+                # 区间不重叠（base +0..N-1, stage +N..2N-1）
+                rps_shard_base = (
+                    svc.get("base_name", "") or svc.get("name", "")
+                )
+                rps_override = config.get(
+                    f"{rps_shard_base}_shard_count"
+                )
+                if rps_override is not None:
+                    rps_shard_count = int(rps_override)
+                else:
+                    rps_shard_count = int(
+                        svc.get("shard_count", 1) or 1
+                    )
+                pre_expanded.extend(
+                    _expand_comparison_instances(
+                        svc, comparison_cfg, force_single=False,
+                        port_increment=max(rps_shard_count, 1),
+                    )
+                )
+            else:
+                pre_expanded.append(svc)
+        enabled = pre_expanded
+    elif comparison_cfg.get("stage"):
+        # 匿名模式：comparison.enabled=false 但配置了 comparison.stage，
+        # 只展开 stage 单实例（实例名不带 -stage 后缀，对外普通单实例）。
+        # remoteps 不展开（非 separate 模式），保持单实例。
+        pre_expanded = []
+        for svc in enabled:
+            svc_base = svc.get("name", "")
+            if svc_base == "9n_predictor":
+                logging.info(
+                    "CTR allinone: comparison disabled, deploying "
+                    "stage-only anonymous instance (9n_predictor "
+                    "without -stage suffix)",
+                )
+                pre_expanded.append(
+                    _expand_anonymous_stage_instance(svc, comparison_cfg)
+                )
+            else:
+                pre_expanded.append(svc)
+        enabled = pre_expanded
+
     # 分片展开：shard_count > 1 的服务按分片数生成多个条目。
     # 支持 task YAML 便捷覆盖：{base_name}_shard_count > 服务条目 shard_count，
     # 与 {base_name}_download_url 同模式，无需重写整个 allinone_services 列表。
+    #
+    # 对照实例（instance_role 有值）：
+    # - predictor 不支持分片（跳过分片展开，始终单实例）
+    # - remoteps separate 模式允许分片展开（多分片构成一个参数服务，
+    #   每角色各自 N 个分片），
+    #   命名 {base_name}-{role}-{idx}（如 9n_remoteps-base-0），
+    #   端口由 _expand_comparison_instances 按角色自动隔离：
+    #   角色起点 = base_port + role_idx * shard_count，分片展开后
+    #   在角色区间内 +idx 递增（如 shard_count=2 时 base 8110-8111 /
+    #   stage 8112-8113，区间不重叠）；显式配置 comparison.{role}.port
+    #   则作为该角色区间起点
     expanded = []
     for svc in enabled:
-        base_name = svc.get("name", "")
-        override_key = f"{base_name}_shard_count"
+        instance_role = svc.get("instance_role", "")
+        # 对照实例：仅 remoteps 支持分片展开（多分片构成一个参数服务），
+        # predictor 不支持分片
+        if instance_role and svc.get("base_name") != "9n_remoteps":
+            svc.setdefault("shard_index", 0)
+            svc.setdefault("shard_count", 1)
+            expanded.append(svc)
+            continue
+        # 分片数 override key 基准：对照实例为原始 base_name
+        # （9n_remoteps），非对照实例为服务名（base_name 未设置时回退 name）
+        shard_base = svc.get("base_name", "") or svc.get("name", "")
+        override_key = f"{shard_base}_shard_count"
         override_val = config.get(override_key)
         if override_val is not None:
             shard_count = int(override_val)
         else:
             shard_count = int(svc.get("shard_count", 1) or 1)
+        # 分片命名基准：对照实例为 role 后缀名（9n_remoteps-base），
+        # 非对照实例为服务名
+        name_base = svc.get("name", "")
         base_port = int(svc.get("port", 9010))
         startup_tpl = svc.get("startup_command", "")
 
         if shard_count <= 1:
             svc.setdefault("shard_index", 0)
             svc.setdefault("shard_count", 1)
-            svc.setdefault("base_name", base_name)
+            svc.setdefault("base_name", shard_base)
             expanded.append(svc)
             continue
 
         logging.info(
             "CTR allinone: expanding service %s into %d shards "
             "(ports %d-%d)",
-            base_name, shard_count, base_port, base_port + shard_count - 1,
+            name_base, shard_count, base_port, base_port + shard_count - 1,
         )
         for idx in range(shard_count):
             shard = dict(svc)
-            shard["name"] = f"{base_name}-{idx}"
+            shard["name"] = f"{name_base}-{idx}"
             shard["port"] = base_port + idx
             shard["shard_index"] = idx
             shard["shard_count"] = shard_count
-            shard["base_name"] = base_name
+            shard["base_name"] = shard_base
             if startup_tpl:
                 # 同 generate_ctr_script：负向断言避免误替换 ${shard_index}
                 expanded_cmd = re.sub(
@@ -332,14 +624,22 @@ def get_allinone_services(config, defaults=None):
         )
 
     # 端口唯一性：多机部署按主机分组校验（不同主机端口可重叠），
-    # 单机部署统一校验。
+    # 单机部署统一校验。主机取值优先 svc.host（comparison.{role}.host
+    # / {base_name}_host 透传），回退 service_hosts 映射，均无则 local。
     service_hosts = resolve_ctr_service_hosts(config)
-    if service_hosts:
+    multi_host = bool(service_hosts) or any(
+        str(s.get("host", "") or "").strip() for s in expanded
+    )
+    if multi_host:
         host_ports = {}
         for s in expanded:
-            base = s.get("base_name", s.get("name", ""))
-            host_value = service_hosts.get(base, "")
-            host = host_value.split(",")[0] if host_value else "local"
+            svc_host = str(s.get("host", "") or "").strip()
+            if svc_host:
+                host = svc_host
+            else:
+                base = s.get("base_name", s.get("name", ""))
+                host_value = service_hosts.get(base, "")
+                host = host_value.split(",")[0] if host_value else "local"
             port = s.get("port")
             if port in host_ports.setdefault(host, []):
                 raise ValueError(
@@ -361,8 +661,9 @@ def get_allinone_services(config, defaults=None):
     # - 其余服务（9n_proxy / 9n_featureserver / 9n_remoteps）始终使用
     #   cpu_image_name，避免在 CPU 机器上拉取大型 NPU/GPU 镜像。
     # - 多机部署：predictor 所在主机无 device_ids 时降级为 CPU 镜像。
+    #   device_ids 来源：svc 条目（comparison.{role}.device_ids 透传）
+    #   或 deployment.instances role 映射，任一有值即视为有设备。
     # 服务级 image_name 非空时优先使用（向后兼容显式覆盖）。
-    multi_host = bool(service_hosts)
     svc_with_devices = set()
     if multi_host:
         _deployment = config.get("deployment") or {}
@@ -381,8 +682,18 @@ def get_allinone_services(config, defaults=None):
         _base = svc.get("base_name", svc.get("name", ""))
         _is_predictor = (_base == "9n_predictor")
         if _is_predictor:
-            # predictor：多机部署时所在主机无 device_ids 则降级 CPU
-            _on_cpu_host = multi_host and _base not in svc_with_devices
+            # predictor：多机部署时所在主机无 device_ids 则降级 CPU。
+            # svc 条目 device_ids 来自 comparison.{role}.device_ids 透传，
+            # int 0 / str "0" / [0] 均表示分配了设备；仅 None/[]/"" 为无设备。
+            _dev = svc.get("device_ids")
+            if _dev is None:
+                _svc_has_devices = False
+            elif isinstance(_dev, (list, tuple)):
+                _svc_has_devices = len(_dev) > 0
+            else:
+                _svc_has_devices = str(_dev).strip() != ""
+            _has_devices = (_base in svc_with_devices) or _svc_has_devices
+            _on_cpu_host = multi_host and not _has_devices
             svc["hw_type"] = "cpu" if _on_cpu_host else _task_hw_type
         else:
             # 非 predictor 服务不依赖 NPU/GPU 运行时，始终 CPU
@@ -410,11 +721,19 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
     CTR allinone 部署支持将 benchmark 请求发到 9n_proxy（经代理转发）
     或直连 9n_predictor，由 benchmark_target_service 配置控制。
 
-    多机部署时，目标服务可能在远端主机上——通过 deployment.instances
-    的服务-主机映射解析目标主机地址；单机部署回退 host_addr/127.0.0.1。
+    多机部署时，目标服务可能在远端主机上——通过 resolve_ctr_service_hosts
+    的服务-主机映射（comparison.{role}.host / {base_name}_host /
+    deployment.instances）解析目标主机地址；匹配到具体服务条目时优先
+    svc.host（对照 base/stage 异机时各自正确）；单机部署回退
+    host_addr/127.0.0.1。
 
     若目标服务被分片展开（name 变为 ``{base}-{idx}``），回退到首个
     分片 ``{target}-0`` 的端口。
+
+    若目标服务被对照展开（comparison.enabled=true 时 9n_predictor 变为
+    ``{base}-base`` / ``{base}-stage``），回退到首个对照实例（base，
+    与 resolve_ctr_service_hosts 取逗号列表首个一致）；显式指定
+    ``9n_predictor-stage`` 等带角色后缀的名字时精确匹配各自实例。
 
     Args:
         config: 任务配置（task_config）
@@ -449,10 +768,11 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
 
     services = get_allinone_services(config, defaults)
 
-    # 1. 精确匹配服务名
+    # 1. 精确匹配服务名（svc.host 优先：对照 base/stage 异机时各自正确）
     for svc in services:
         if svc.get("name") == target:
-            return host, int(svc.get("port", 9010))
+            svc_host = str(svc.get("host", "") or "").strip()
+            return (svc_host or host), int(svc.get("port", 9010))
 
     # 2. 分片服务回退：目标被展开为 {target}-{idx}，取首个分片
     first_shard_name = f"{target}-0"
@@ -463,16 +783,36 @@ def get_ctr_benchmark_endpoint(config, defaults=None):
                 "using first shard %s (port %s)",
                 target, first_shard_name, svc.get("port"),
             )
-            return host, int(svc.get("port", 9010))
+            svc_host = str(svc.get("host", "") or "").strip()
+            return (svc_host or host), int(svc.get("port", 9010))
 
-    # 3. 回退到 9n_predictor
+    # 2.5 对照实例回退：目标被对照展开为 {target}-base / {target}-stage
+    # （comparison.enabled=true 时 9n_predictor 展开为 -base/-stage），
+    # 取首个实例（base——COMPARISON_ROLES 展开顺序保证 base 在前，与
+    # resolve_ctr_service_hosts 取逗号列表首个一致）。instance_role
+    # 标记区分对照实例与分片（分片无 instance_role，已在 step 2 命中）。
+    for svc in services:
+        if svc.get("base_name") == target and svc.get("instance_role"):
+            logging.warning(
+                "benchmark_target_service %r is comparison-expanded, "
+                "using first instance %s (port %s)",
+                target, svc.get("name"), svc.get("port"),
+            )
+            svc_host = str(svc.get("host", "") or "").strip()
+            return (svc_host or host), int(svc.get("port", 9010))
+
+    # 3. 回退到 9n_predictor（对照展开时回退到 9n_predictor-base）
     logging.warning(
         "benchmark_target_service %r not in enabled services, "
         "falling back to 9n_predictor", target,
     )
     for svc in services:
-        if svc.get("name") == "9n_predictor":
-            return host, int(svc.get("port", 9010))
+        if svc.get("name") == "9n_predictor" or (
+            svc.get("base_name") == "9n_predictor"
+            and svc.get("instance_role")
+        ):
+            svc_host = str(svc.get("host", "") or "").strip()
+            return (svc_host or host), int(svc.get("port", 9010))
 
     # 兜底：9n_predictor_port > task YAML port > 9010，与 _build_script_params 一致
     return host, int(
@@ -510,7 +850,9 @@ CTR_SERVICE_HOME_KEYS = {
 # predictor:     home=runtime=./9n_predictor
 # proxy:         home=runtime=./9n_proxy
 # featureserver: home=runtime=./9n_featureserver
-# remoteps:      home=./9n_remoteps, runtime=./9n_remoteps-{SHARD_INDEX}（分片隔离）
+# remoteps:      home=./9n_remoteps, runtime=./9n_remoteps-{SHARD_INDEX}
+#                （非对照分片隔离），对照实例 runtime=./9n_remoteps-{role}[-{idx}]
+#                （role+分片隔离，见 _build_service_script_params RUNTIME_DIR_NAME）
 CTR_SERVICE_DEFAULT_DIRS = {
     "9n_predictor": "9n_predictor",
     "9n_proxy": "9n_proxy",
@@ -530,9 +872,17 @@ CTR_INSTANCE_ROLE_MAP = {
 
 
 def resolve_ctr_service_hosts(task_config):
-    """从 deployment.instances 解析 CTR 服务到主机的映射。
+    """从部署配置解析 CTR 服务到主机的映射。
 
-    CTR 多机部署通过 deployment.instances 指定每个服务运行的主机：
+    CTR 多机部署通过以下来源指定服务运行的主机（优先级从高到低，
+    高优先级来源覆盖低优先级对同一服务的映射）：
+
+    1. ``comparison.{role}.host``：对照部署角色主机——9n_predictor
+       必然从角色读取（base/stage 可异机，累积为逗号分隔列表）；
+       remoteps_mode=separate 时 9n_remoteps 同理从角色读取
+    2. ``{base_name}_host`` 顶层便捷覆盖（如 ``9n_remoteps_host``）：
+       补充角色映射未覆盖的服务（shared/匿名模式 remoteps 主机）
+    3. ``deployment.instances`` 角色映射（向后兼容非对照多机部署）：
     ::
 
         deployment:
@@ -541,22 +891,20 @@ def resolve_ctr_service_hosts(task_config):
               role: predictor
               device_ids: [0, 1]
             - host: 10.0.0.2
-              role: proxy
-            - host: 10.0.0.3
-              role: featureserver
+              role: remoteps
 
     role 值（predictor/proxy/featureserver/remoteps）通过
     CTR_INSTANCE_ROLE_MAP 映射到 allinone_services 中的服务 base_name。
 
     同一主机可承载多个服务（多条 instance 同 host 不同 role）；
-    同一服务也可多实例（多条 instance 同 role 不同 host，如分布式
-    predictor 分片），此时映射值为逗号分隔的多主机列表。
+    同一服务也可多实例（多条 instance 同 role 不同 host，或对照
+    base/stage 异机），此时映射值为逗号分隔的多主机列表。
 
     Args:
         task_config: 任务配置（task_config）
 
     Returns:
-        dict: {service_base_name: host}；无 deployment.instances 时返回空 dict。
+        dict: {service_base_name: host}；无任何主机配置时返回空 dict。
         多实例服务值为 "host1,host2" 逗号分隔。
     """
     deployment = task_config.get("deployment") or {}
@@ -582,6 +930,41 @@ def resolve_ctr_service_hosts(task_config):
                 result[base_name] = f"{existing},{host}"
         else:
             result[base_name] = host
+
+    # {base_name}_host 顶层便捷覆盖（如 9n_remoteps_host）：
+    # 补充 deployment.instances 未覆盖的服务主机。对照 shared/匿名
+    # 模式下 remoteps 不展开、无 svc.host，从此处读取部署主机。
+    for base_name in CTR_SERVICE_HOME_KEYS:
+        host = str(task_config.get(f"{base_name}_host", "") or "").strip()
+        if not host:
+            continue
+        if base_name in result:
+            if host not in result[base_name].split(","):
+                result[base_name] = f"{result[base_name]},{host}"
+        else:
+            result[base_name] = host
+
+    # comparison.{role}.host：对照部署角色主机，优先级最高（覆盖
+    # deployment.instances / {base_name}_host 对同一服务的映射）。
+    # 9n_predictor 必然从角色读取；remoteps_mode=separate 时
+    # 9n_remoteps 也从角色读取（与 svc 条目透传逻辑一致）。
+    # enabled=false 匿名模式同样生效（comparison.stage.host）。
+    _comp_enabled, comp_cfg = _get_comparison_config(task_config)
+    if comp_cfg:
+        comp_remoteps_mode = _resolve_comparison_remoteps_mode(comp_cfg)
+        role_hosts = []
+        for role in COMPARISON_ROLES:
+            role_cfg = comp_cfg.get(role) or {}
+            if not isinstance(role_cfg, dict):
+                continue
+            host = str(role_cfg.get("host", "") or "").strip()
+            if host and host not in role_hosts:
+                role_hosts.append(host)
+        if role_hosts:
+            result["9n_predictor"] = ",".join(role_hosts)
+            if comp_remoteps_mode == "separate":
+                result["9n_remoteps"] = ",".join(role_hosts)
+
     return result
 
 
@@ -607,8 +990,11 @@ def get_ctr_service_host(task_config, svc, defaults=None):
 def is_ctr_multi_host(task_config):
     """判断 CTR 是否为多机部署（服务分布在不同主机上）。
 
+    主机来源经 resolve_ctr_service_hosts 解析：comparison.{role}.host /
+    {base_name}_host / deployment.instances。
+
     Returns:
-        bool: deployment.instances 中存在至少 2 个不同主机时为 True。
+        bool: 解析出的不同主机数 >= 2 时为 True。
     """
     hosts = resolve_ctr_service_hosts(task_config)
     unique_hosts = set()
@@ -1152,16 +1538,39 @@ def _resolve_ps_jsf_prefix(config, defaults=None, force_test=None):
     return prefix
 
 
-def _build_script_params(config, output_file_path=None):
-    """构建模板替换参数。"""
+def _build_script_params(config, output_file_path=None, svc=None):
+    """构建模板替换参数。
+
+    Args:
+        config: 任务配置（task_config）
+        output_file_path: 任务输出目录（宿主机路径）
+        svc: 服务条目 dict（对照展开后的实例）；None 时向后兼容，
+            从 config 顶层读取。对照实例（instance_role 非空）时，
+            model_path/port/device_ids/jsf_alias/model_id 从 svc 条目
+            读取（get_allinone_services 对照展开时从 comparison.{role}
+            透传），实现 base/stage 各自独立配置。
+    """
     defaults = _load_ctr_config_defaults()
 
     hardware_type = resolve_hardware_type(config, defaults)
+
+    # 对照部署：按 instance_role 从 svc 条目读取覆盖值
+    instance_role = (svc or {}).get("instance_role", "")
+
     model_path = config.get("model_path", "")
+    if instance_role and svc.get("model_path"):
+        model_path = svc["model_path"]
+
     served_model_name = config.get("served_model_name", "")
+    if instance_role and svc.get("model_id"):
+        served_model_name = svc["model_id"]
 
     device_ids = config.get("device_ids") or [0]
-    if isinstance(device_ids, str):
+    if instance_role and svc.get("device_ids") is not None:
+        device_ids = svc["device_ids"]
+    if isinstance(device_ids, int):
+        device_ids = [device_ids]
+    elif isinstance(device_ids, str):
         device_ids = [int(d) for d in device_ids.split(",") if d.strip()]
     visible_devices = ",".join(str(d) for d in device_ids)
 
@@ -1180,12 +1589,17 @@ def _build_script_params(config, output_file_path=None):
     # port: 9n_predictor_port > task YAML port > predictor 服务条目 port > 9010
     # 9n_predictor_port 优先级最高，与 get_allinone_services 保持一致，
     # 避免容器端口映射与脚本渲染 -port= 不一致。
-    port = int(
-        config.get("9n_predictor_port")
-        or config.get("port")
-        or predictor_svc.get("port", 9010)
-        or 9010
-    )
+    # 对照实例：port 从 svc 条目读取（对照展开时已写入
+    # comparison.{role}.port 或 base_port+idx 递增）。
+    if instance_role:
+        port = int(svc.get("port", 9010))
+    else:
+        port = int(
+            config.get("9n_predictor_port")
+            or config.get("port")
+            or predictor_svc.get("port", 9010)
+            or 9010
+        )
 
     # ctr_home: 9n-predictor 发布包根目录（容器内路径），解压后
     # bin/9n_predictor_server 在其下。home 字段配置在 allinone_services
@@ -1210,6 +1624,28 @@ def _build_script_params(config, output_file_path=None):
     else:
         bin_path = ctr_home
 
+    # RUNTIME_DIR: 对照实例按实例名隔离运行时目录，避免 base/stage
+    # 互相覆盖 conf/logs。基于 svc.name：对照展开实例名带 -{role}
+    # 后缀（./9n_predictor-base / ./9n_predictor-stage）；匿名角色
+    # （enabled=false 只部署 stage）实例名不带后缀，运行时目录保持
+    # ./9n_predictor；非对照模式同（向后兼容）。
+    if instance_role and svc:
+        runtime_dir = f"./{svc.get('name', '9n_predictor')}"
+    else:
+        runtime_dir = "./9n_predictor"
+
+    # JSF_ALIAS: predictor 向 JSF 注册中心注册的别名（-platform /
+    # -jsf_protocol_server_alias / --jsf_alias 三处同值）。
+    # 优先级：对照实例 svc 条目 jsf_alias > task YAML 顶层 jsf_alias >
+    # 硬编码默认值（向后兼容）。
+    jsf_alias = ""
+    if instance_role:
+        jsf_alias = str(svc.get("jsf_alias", "") or "").strip()
+    if not jsf_alias:
+        jsf_alias = str(config.get("jsf_alias", "") or "").strip()
+    if not jsf_alias:
+        jsf_alias = "pred-fundscale-unirank-ht-8layer-v6-2-test"
+
     return {
         "PORT": port,
         "MODEL_PATH": model_path,
@@ -1226,6 +1662,10 @@ def _build_script_params(config, output_file_path=None):
         # 发布包解压目录：二进制在 {bin_path}/bin/9n_predictor_server
         "PREDICTOR_BINS_PATH": predictor_bins_path,
         "BIN_PATH": bin_path,
+        # 运行时目录（对照实例按 role 隔离）
+        "RUNTIME_DIR": runtime_dir,
+        # JSF 注册别名（对照实例按 role 区分，回放 aalias/balias 对应）
+        "JSF_ALIAS": jsf_alias,
     }
 
 
@@ -1291,9 +1731,32 @@ def _build_service_script_params(
         params["MODEL_ID"] = config.get(
             "served_model_name", config.get("model_id", "")
         )
-        # MODEL_PATH: 模型数据目录，version_manager.conf 的 path/cfsPath
-        # 指向此目录（模板内自动探测 tf_models 子目录结构）
-        params["MODEL_PATH"] = config.get("model_path", "")
+        # 对照实例：MODEL_ID/MODEL_PATH 从 svc 条目读取
+        # （对照展开时从 comparison.{role} 透传）
+        instance_role = svc.get("instance_role", "")
+        if instance_role:
+            if svc.get("model_id"):
+                params["MODEL_ID"] = svc["model_id"]
+            if svc.get("model_path"):
+                params["MODEL_PATH"] = svc["model_path"]
+            else:
+                params["MODEL_PATH"] = config.get("model_path", "")
+        else:
+            # 非对照展开的 remoteps（shared 模式单实例 / 匿名模式单实例 /
+            # 普通部署）：MODEL_PATH 优先从 comparison 角色读取
+            # （shared 模式从 base——共享 remoteps 的模型基准；
+            # 匿名模式 enabled=false 从 stage），回退全局 model_path
+            # （向后兼容），与 jimdb 指针 model_path 同源。
+            params["MODEL_PATH"] = config.get("model_path", "")
+            comp_enabled, comp_cfg = _get_comparison_config(config)
+            if comp_enabled:
+                base_cfg = comp_cfg.get("base") or {}
+                if base_cfg.get("model_path"):
+                    params["MODEL_PATH"] = str(base_cfg["model_path"])
+            elif comp_cfg.get("stage"):
+                stage_cfg = comp_cfg.get("stage") or {}
+                if stage_cfg.get("model_path"):
+                    params["MODEL_PATH"] = str(stage_cfg["model_path"])
         # PS_JSF_PREFIX: remoteps 向 JSF 注册中心注册的别名前缀，
         # 必须与 predictor dict.conf 中 ps_jsf_prefix 一致
         # （predictor 按 {ps_jsf_prefix}-{i}-{n} 发现 remoteps）。
@@ -1301,9 +1764,26 @@ def _build_service_script_params(
         # 回退 9n_predictor_extensiable_param（向后兼容），见 _resolve_ps_jsf_prefix。
         # force_test=True：remoteps 注册别名强制 test 标识（_ensure_test_suffix），
         # 防止与生产 PS 别名冲突（生产流量打到测试机器）。
-        params["PS_JSF_PREFIX"] = _resolve_ps_jsf_prefix(
+        # 对照 separate 模式：前缀按 role 派生（{prefix}-base /
+        # {prefix}-stage），base/stage predictor 各自发现对应 remoteps。
+        ps_prefix = _resolve_ps_jsf_prefix(
             config, defaults=defaults, force_test=True
         )
+        if instance_role:
+            ps_prefix = f"{ps_prefix}-{instance_role}"
+        params["PS_JSF_PREFIX"] = ps_prefix
+
+        # RUNTIME_DIR_NAME: 运行时目录名（模板 RUNTIME_DIR="./{RUNTIME_DIR_NAME}"）。
+        # 对照实例（instance_role 有值）：用实例名（9n_remoteps-base /
+        # 9n_remoteps-base-0），role 后缀保证 base/stage 隔离，分片展开后
+        # 实例名带 -{idx} 后缀保证多分片隔离；
+        # 非对照实例：9n_remoteps-{SHARD_INDEX}（向后兼容，分片隔离）。
+        if instance_role:
+            params["RUNTIME_DIR_NAME"] = svc.get("name", "9n_remoteps")
+        else:
+            params["RUNTIME_DIR_NAME"] = (
+                f"9n_remoteps-{params['SHARD_INDEX']}"
+            )
 
     return params
 
@@ -1311,7 +1791,7 @@ def _build_service_script_params(
 def generate_ctr_script(
     config, output_file_path, output_file="start_ctr_serv.sh",
     template_name="ctr_predictor_template.sh", params=None,
-    extensiable_param=None,
+    extensiable_param=None, svc=None,
 ):
     """生成 CTR 服务启动脚本。
 
@@ -1325,6 +1805,9 @@ def generate_ctr_script(
             9n_predictor_extensiable_param 读取。支持按配置文件分组
             （gflags/dict_conf 子字典，见 _split_extensiable_param），
             gflags 组透传到 gflags 文件，dict_conf 组渲染到 dict.conf
+        svc: 服务条目 dict（对照展开后的实例）；None 时向后兼容。
+            对照实例时传给 _build_script_params 按 instance_role 覆盖，
+            且 separate 模式下 dict.conf ps_jsf_prefix 按实例派生
 
     Returns:
         (output_file_name, container_mapped_output_path)
@@ -1332,9 +1815,21 @@ def generate_ctr_script(
     from xtask.utils.container_manager import path_mapping_in_container
 
     if params is None:
-        params = _build_script_params(config, output_file_path)
+        params = _build_script_params(config, output_file_path, svc=svc)
     if extensiable_param is None:
-        extensiable_param = config.get("9n_predictor_extensiable_param", {}) or {}
+        # 角色级参数配置：instance_role 有值时从
+        # comparison.{role}.extensiable_param 读取（完全独立，
+        # 不回退全局 9n_predictor_extensiable_param）；非角色实例
+        # 从全局读取（向后兼容）。
+        instance_role = (svc or {}).get("instance_role", "")
+        if instance_role:
+            _comp_enabled, comp_cfg = _get_comparison_config(config)
+            role_cfg = comp_cfg.get(instance_role) or {}
+            extensiable_param = role_cfg.get("extensiable_param") or {}
+        else:
+            extensiable_param = config.get(
+                "9n_predictor_extensiable_param", {}
+            ) or {}
 
     # 扩展参数按目标配置文件分组：gflags 组透传到 gflags 文件
     # （sed/echo），dict_conf 组渲染到 dict.conf（JSON 片段，
@@ -1343,14 +1838,41 @@ def generate_ctr_script(
     gflags_ext = grouped_ext.get("gflags", {})
     dict_conf_ext = dict(grouped_ext.get("dict_conf", {}))
 
+    # 对照 separate 模式：base/stage 各自独立 remoteps，jimdb 版本指针
+    # key 需区分（business_domain:model_id）。business_domain 不自动派生
+    # -{role} 后缀，须通过 comparison.{role}.business_domain 显式配置
+    # （透传到 svc 条目，与 jimdb 指针 key 同源；未配置时 jimdb 写指针
+    # 阶段会报错，此处不覆盖保留 gflags 原值）。
+    instance_role = (svc or {}).get("instance_role", "")
+    if instance_role:
+        comp_enabled, comp_cfg = _get_comparison_config(config)
+        if (
+            comp_enabled
+            and _resolve_comparison_remoteps_mode(comp_cfg) == "separate"
+        ):
+            explicit_domain = str(
+                svc.get("business_domain", "") or ""
+            ).strip()
+            if explicit_domain:
+                gflags_ext["business_domain"] = explicit_domain
+
     # ps_jsf_prefix 反向读取：remoteps 部署时 predictor dict.conf 必须与
     # remoteps 注册别名同源（predictor 按 {ps_jsf_prefix}-{i}-{n} 发现
     # remoteps）。统一走 _resolve_ps_jsf_prefix（含 test 标识强制：remoteps
     # 注册别名不与生产冲突，predictor 同值发现），确保两服务别名始终一致。
     # localps 模式（连生产 PS，仅消费不注册）不覆盖，保留 predictor
     # 侧生产别名原值。
+    # 对照 separate 模式：base/stage 各自独立 remoteps，别名前缀按
+    # {prefix}-{role} 派生（与 _build_service_script_params remoteps 分支
+    # 一致），predictor dict.conf 必须同值才能发现对应实例的 remoteps。
     if _is_remoteps_deployed(config):
-        dict_conf_ext["ps_jsf_prefix"] = _resolve_ps_jsf_prefix(config)
+        ps_prefix = _resolve_ps_jsf_prefix(config)
+        instance_role = (svc or {}).get("instance_role", "")
+        if instance_role:
+            comp_enabled, comp_cfg = _get_comparison_config(config)
+            if comp_enabled and _resolve_comparison_remoteps_mode(comp_cfg) == "separate":
+                ps_prefix = f"{ps_prefix}-{instance_role}"
+        dict_conf_ext["ps_jsf_prefix"] = ps_prefix
 
     params["DICT_CONF_EXTENSIBLE"] = _render_dict_conf_ext(dict_conf_ext)
 
@@ -1463,10 +1985,14 @@ def generate_ctr_serv_commands(
         script_template = svc.get("script_template", "")
 
         if svc.get("base_name", name) == "9n_predictor" and not startup_command:
-            # predictor 服务：使用 predictor 模板生成启动脚本
+            # predictor 服务：使用 predictor 模板生成启动脚本。
+            # 传 svc 使对照实例（9n_predictor-base/stage）按 instance_role
+            # 覆盖 model_path/device_ids/port/jsf_alias，且 separate 模式下
+            # dict.conf ps_jsf_prefix 按实例派生。
             start_serv_script, script_path = generate_ctr_script(
                 task_config, output_file_path,
                 output_file=f"start_ctr_{name}.sh",
+                svc=svc,
             )
             if not start_serv_script:
                 logging.error(
@@ -1517,9 +2043,14 @@ def generate_ctr_serv_commands(
             task_config, svc, defaults, output_file_path=output_file_path
         )
 
-        # 多机部署：服务所在主机（空字符串表示本地）
+        # 多机部署：服务所在主机（空字符串表示本地）。
+        # 对照实例（comparison.{role}.host 透传到 svc 条目）优先取
+        # svc.host，支持 base/stage 部署到不同主机；未配置时回退
+        # deployment.instances 的 base_name → host 映射。
         svc_host = ""
-        if service_hosts:
+        if svc.get("host"):
+            svc_host = str(svc["host"])
+        elif service_hosts:
             host_value = service_hosts.get(base_name, "")
             svc_host = host_value.split(",")[0] if host_value else ""
 
@@ -1561,19 +2092,45 @@ def _resolve_jimdb_gflags(config):
         if space_id and token:
             cfs_url = gflags.get("jimdb_cfs_url")
             return str(space_id), str(token), str(cfs_url) if cfs_url else None
+    # comparison 角色级 extensiable_param（新范式，predictor 参数内聚
+    # 在 comparison.{role}.extensiable_param 时全局可能未配）
+    _comp_enabled, comp_cfg = _get_comparison_config(config)
+    for role in COMPARISON_ROLES:
+        role_cfg = comp_cfg.get(role) or {}
+        ext = role_cfg.get("extensiable_param") or {}
+        grouped = _split_extensiable_param(ext)
+        gflags = grouped.get("gflags", {})
+        space_id = gflags.get("jimdb_space_id")
+        token = gflags.get("jimdb_token")
+        if space_id and token:
+            cfs_url = gflags.get("jimdb_cfs_url")
+            return str(space_id), str(token), str(cfs_url) if cfs_url else None
     return None, None, None
 
 
 def _resolve_enable_vvm(config):
     """解析 predictor 是否启用 VVM（enable_vvm gflag）。
 
-    从 9n_predictor_extensiable_param 解析（gflags 组或扁平形式），
-    默认 false（enable_vvm=false 时 predictor 不读 jimdb）。
+    从 9n_predictor_extensiable_param 解析（gflags 组或扁平形式）；
+    新范式下 predictor 参数内聚在 comparison.{role}.extensiable_param
+    时，从角色配置解析（任一角色启用即视为启用）。默认 false
+    （enable_vvm=false 时 predictor 不读 jimdb）。
     """
     ext = config.get("9n_predictor_extensiable_param") or {}
     grouped = _split_extensiable_param(ext)
     gflags = grouped.get("gflags", {})
-    return bool(gflags.get("enable_vvm", False))
+    if gflags.get("enable_vvm"):
+        return True
+    # comparison 角色级 extensiable_param（新范式）
+    _comp_enabled, comp_cfg = _get_comparison_config(config)
+    for role in COMPARISON_ROLES:
+        role_cfg = comp_cfg.get(role) or {}
+        role_ext = role_cfg.get("extensiable_param") or {}
+        role_grouped = _split_extensiable_param(role_ext)
+        role_gflags = role_grouped.get("gflags", {})
+        if role_gflags.get("enable_vvm"):
+            return True
+    return False
 
 
 def _resolve_business_domain(config):
@@ -1592,6 +2149,30 @@ def _resolve_business_domain(config):
         if domain:
             return str(domain)
     return "simple"
+
+
+def _resolve_role_business_domain(role_cfg):
+    """解析角色级 business_domain（jimdb key 前缀）。
+
+    新范式下参数配置内聚在 comparison.{role}.extensiable_param 中，
+    business_domain 优先从 extensiable_param.gflags.business_domain
+    读取；向后兼容 comparison.{role}.business_domain 顶层字段。
+
+    Args:
+        role_cfg: comparison.{role} 配置字典
+
+    Returns:
+        str: business_domain，未配置返回空字符串
+    """
+    if not isinstance(role_cfg, dict):
+        return ""
+    ext = role_cfg.get("extensiable_param") or {}
+    grouped = _split_extensiable_param(ext)
+    gflags = grouped.get("gflags", {})
+    domain = str(gflags.get("business_domain", "") or "").strip()
+    if domain:
+        return domain
+    return str(role_cfg.get("business_domain", "") or "").strip()
 
 
 def _resolve_remoteps_shard_count(config, defaults=None):
@@ -1647,6 +2228,68 @@ def _detect_version_dir(model_path):
         return None
 
 
+def _write_jimdb_pointer(
+    client, business_domain, model_id, model_path, model_version, shard_num
+):
+    """写入并验证单个 jimdb 模型版本指针。
+
+    version_dir 解析：model_version 显式配置 → 自动探测 model_path 下
+    数字目录（取最大值）→ "1" 兜底。
+
+    Args:
+        client: JimdbModelVersionClient 实例（调用方负责创建/关闭）
+        business_domain: jimdb key 前缀（对照 separate 模式为
+          comparison.{role}.business_domain 显式值，必须配置）
+        model_id: 模型 ID
+        model_path: CFS 模型根目录（自动探测 version_dir 用）
+        model_version: 显式版本目录名（空时自动探测）
+        shard_num: remoteps 分片数
+
+    Returns:
+        bool: True=写入并验证成功
+    """
+    from xtask.serv_fmk.ctr_serv.jimdb_tools import build_jimdb_key
+
+    version_dir = str(model_version or "")
+    if not version_dir:
+        detected = _detect_version_dir(model_path)
+        if detected:
+            version_dir = detected
+            logging.info(
+                "jimdb version pointer: auto-detected version_dir=%s from %s",
+                version_dir, model_path,
+            )
+        else:
+            version_dir = "1"
+            logging.warning(
+                "jimdb version pointer: model_version not configured and "
+                "auto-detect failed (model_path=%s not accessible or no "
+                "digit subdirs), defaulting to '1'", model_path,
+            )
+
+    key = build_jimdb_key(business_domain, model_id)
+    ok = client.set_model_version(key, version_dir, shard_num=shard_num)
+    if not ok:
+        logging.error(
+            "jimdb version pointer write failed: key=%s version=%s "
+            "shard_num=%s", key, version_dir, shard_num,
+        )
+        return False
+    # 写入后读回验证（确保 predictor 启动时可读到）
+    verify = client.get_model_version(key)
+    if verify is None:
+        logging.error(
+            "jimdb version pointer verify failed (get returned None): "
+            "key=%s", key,
+        )
+        return False
+    logging.info(
+        "jimdb version pointer ready: key=%s version=%s shard_num=%s",
+        key, version_dir, shard_num,
+    )
+    return True
+
+
 def prepare_jimdb_version_pointer(config, defaults=None):
     """remoteps 部署前向 jimdb 写入模型版本指针（predictor VVM 发现用）。
 
@@ -1662,6 +2305,21 @@ def prepare_jimdb_version_pointer(config, defaults=None):
       - shard_num: 9n_remoteps_shard_count → 服务条目 shard_count → 1
       - jimdb 连接: extensiable_param.gflags.jimdb_space_id/jimdb_token/
         jimdb_cfs_url 覆盖默认预发参数（space 28531，与模板 gflag 一致）
+
+    对照部署（comparison 块）：
+      - enabled=true + shared 模式（默认）：base/stage 共享同一
+        remoteps，写单指针——从 comparison.base 读取 model_path/
+        model_version/business_domain（base 为共享 remoteps 的模型
+        基准），未配置字段回退全局（向后兼容）
+      - enabled=true + separate 模式：base/stage 各自独立 remoteps，
+        写两个指针——key 通过 comparison.{role}.extensiable_param.
+        gflags.business_domain 显式区分（回退 comparison.{role}.
+        business_domain 顶层字段；必须配置不回退全局，predictor
+        gflags 需配置同值才能各自发现），version_dir 从
+        comparison.{role}.model_path/model_version 探测
+      - enabled=false（匿名模式，只部署 stage）：写单指针——从
+        comparison.stage 读取 model_path/model_version/
+        business_domain，business_domain 未配置回退全局
 
     Args:
         config: 任务 YAML 配置
@@ -1689,57 +2347,91 @@ def prepare_jimdb_version_pointer(config, defaults=None):
         return False
 
     business_domain = _resolve_business_domain(config)
-    version_dir = str(config.get("model_version") or "")
-    if not version_dir:
-        model_path = config.get("model_path", "")
-        detected = _detect_version_dir(model_path)
-        if detected:
-            version_dir = detected
-            logging.info(
-                "jimdb version pointer: auto-detected version_dir=%s from %s",
-                version_dir, model_path,
-            )
-        else:
-            version_dir = "1"
-            logging.warning(
-                "jimdb version pointer: model_version not configured and "
-                "auto-detect failed (model_path=%s not accessible or no digit "
-                "subdirs), defaulting to '1'", model_path,
-            )
     shard_num = _resolve_remoteps_shard_count(config, defaults)
 
     # jimdb 连接参数：extensiable_param 覆盖默认预发
     space_id, token, cfs_url = _resolve_jimdb_gflags(config)
 
-    from xtask.serv_fmk.ctr_serv.jimdb_tools import (
-        JimdbModelVersionClient, build_jimdb_key,
+    from xtask.serv_fmk.ctr_serv.jimdb_tools import JimdbModelVersionClient
+
+    # 对照 separate 模式：base/stage 各自独立 remoteps，写两个 jimdb
+    # 指针（key 用 comparison.{role}.business_domain 显式区分，必须
+    # 显式配置不回退全局；version_dir 从
+    # comparison.{role}.model_path/model_version 探测）。
+    comp_enabled, comp_cfg = _get_comparison_config(config)
+    separate = (
+        comp_enabled
+        and _resolve_comparison_remoteps_mode(comp_cfg) == "separate"
     )
 
-    key = build_jimdb_key(business_domain, model_id)
     client = JimdbModelVersionClient(
         space_id=space_id, token=token, cfs_url=cfs_url
     )
     try:
-        ok = client.set_model_version(key, version_dir, shard_num=shard_num)
-        if not ok:
-            logging.error(
-                "jimdb version pointer write failed: key=%s version=%s "
-                "shard_num=%s", key, version_dir, shard_num,
+        if separate:
+            for role in COMPARISON_ROLES:
+                role_cfg = comp_cfg.get(role) or {}
+                role_domain = _resolve_role_business_domain(role_cfg)
+                if not role_domain:
+                    logging.error(
+                        "jimdb version pointer: comparison.%s."
+                        "extensiable_param.gflags.business_domain "
+                        "(or business_domain) is not configured "
+                        "(required in separate mode, no global "
+                        "fallback).",
+                        role,
+                    )
+                    return False
+                role_model_path = str(
+                    role_cfg.get("model_path")
+                    or config.get("model_path", "")
+                )
+                role_model_version = str(role_cfg.get("model_version") or "")
+                if not _write_jimdb_pointer(
+                    client, role_domain, model_id,
+                    role_model_path, role_model_version, shard_num,
+                ):
+                    return False
+            return True
+        if comp_enabled:
+            # shared 模式：单指针，从 comparison.base 读取（base 为
+            # 共享 remoteps 的模型基准），未配置字段回退全局（向后兼容）
+            base_cfg = comp_cfg.get("base") or {}
+            shared_domain = (
+                _resolve_role_business_domain(base_cfg) or business_domain
             )
-            return False
-        # 写入后读回验证（确保 predictor 启动时可读到）
-        verify = client.get_model_version(key)
-        if verify is None:
-            logging.error(
-                "jimdb version pointer verify failed (get returned None): "
-                "key=%s", key,
+            shared_model_path = str(
+                base_cfg.get("model_path")
+                or config.get("model_path", "")
             )
-            return False
-        logging.info(
-            "jimdb version pointer ready: key=%s version=%s shard_num=%s",
-            key, version_dir, shard_num,
+            shared_model_version = str(base_cfg.get("model_version") or "")
+            return _write_jimdb_pointer(
+                client, shared_domain, model_id,
+                shared_model_path, shared_model_version, shard_num,
+            )
+        if comp_cfg.get("stage"):
+            # 匿名模式（enabled=false 只部署 stage）：单指针从
+            # comparison.stage 读取，business_domain 未配置回退全局
+            stage_cfg = comp_cfg.get("stage") or {}
+            stage_domain = (
+                _resolve_role_business_domain(stage_cfg) or business_domain
+            )
+            stage_model_path = str(
+                stage_cfg.get("model_path")
+                or config.get("model_path", "")
+            )
+            stage_model_version = str(stage_cfg.get("model_version") or "")
+            return _write_jimdb_pointer(
+                client, stage_domain, model_id,
+                stage_model_path, stage_model_version, shard_num,
+            )
+        # 非对照：单指针（全局 model_path/model_version）
+        return _write_jimdb_pointer(
+            client, business_domain, model_id,
+            config.get("model_path", ""),
+            str(config.get("model_version") or ""),
+            shard_num,
         )
-        return True
     finally:
         client.close()
 
@@ -1816,9 +2508,16 @@ def wait_ctr_serv_start(
         port = int(svc.get("port", 9010))
         endpoint = svc.get("ready_endpoint", "brpc_metrics")
 
-        # 多机：从服务-主机映射解析探测地址
-        host_value = service_hosts.get(svc_base, "")
-        host = host_value.split(",")[0] if host_value else default_host
+        # 多机：优先 svc.host（comparison.{role}.host / {base_name}_host
+        # 透传，对照 base/stage 异机时各自探测正确主机），回退
+        # service_hosts 映射（deployment.instances / 角色主机聚合），
+        # 均无则本地 default_host。
+        svc_host = str(svc.get("host", "") or "").strip()
+        if svc_host:
+            host = svc_host
+        else:
+            host_value = service_hosts.get(svc_base, "")
+            host = host_value.split(",")[0] if host_value else default_host
 
         logging.info(
             "Waiting for CTR service %s on %s:%s...", name, host, port,
