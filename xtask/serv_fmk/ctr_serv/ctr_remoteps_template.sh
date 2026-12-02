@@ -159,6 +159,15 @@ $CTR_EXTENSIABLE_GFLAGS
 # cd 到 RUNTIME_DIR 后需显式导出，否则报 cannot open shared object file
 export LD_LIBRARY_PATH="${REMOTEPS_HOME}/lib:${LD_LIBRARY_PATH}"
 
+# 3.2 复制发布包 bin/ 到 RUNTIME_DIR（jimdb SDK socket 前置条件）
+# jimdb C SDK 在 jimdb_unix_socket_root_path 为空时按 CWD 相对路径
+# ./bin/ 查找并生成 jimdb_unix_socket 文件。remoteps 是 jimdb 存储后端
+# 的参数服务器，强依赖 jimdb 连接。分片实例 RUNTIME_DIR 与发布包解压
+# 目录分离，且绝对路径可能超出 sun_path 108 字节限制，故每个分片实例
+# 复制一份 bin/，SDK 默认相对路径即可命中（对齐 predictor 模板 6.1 节）。
+rm -rf ./bin
+cp -a "${REMOTEPS_HOME}/bin" ./bin
+
 # 4. 后台启动 9n_remoteps（对齐 predictor/proxy/featureserver 模板）
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
 # 后台启动后脚本立即退出，scheduler 轮询 /brpc_metrics 检测就绪。

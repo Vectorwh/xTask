@@ -2337,6 +2337,9 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 self.assertNotIn("{PORT}", content)
                 self.assertIn(f"-port={8010 + idx}", content)
                 self.assertIn("/workspace/9n_remoteps", content)
+                # 3.2 节 bin 复制（jimdb SDK socket 前置条件）：
+                # REMOTEPS_HOME 为脚本顶部赋值的 shell 变量（字面保留）
+                self.assertIn('cp -a "${REMOTEPS_HOME}/bin" ./bin', content)
 
     def test_remoteps_template_version_manager_conf_array(self):
         """remoteps 模板生成 version_manager.conf 数组格式（防零模型无限重试）。
