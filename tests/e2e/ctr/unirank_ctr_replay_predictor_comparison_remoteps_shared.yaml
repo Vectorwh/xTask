@@ -109,6 +109,7 @@ comparison:
 # 共享配置（角色外全局）
 # -----------------------------------------------------------------------
 served_model_name: unirank-v2-8layer-combo-v6-online  # 模型标识（jimdb key 的 model_id 部分，base/stage 共用；角色下 model_id 可覆盖）
+served_model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online  # remoteps 容器挂载的模型路径（参数服务加载）；predictor 容器则挂 comparison.{role}.model_path。未配置时 remoteps 回退全局 model_path / comparison.{role}.model_path
 enable_remoteps: true              # optional 服务须显式开启
 9n_remoteps_shard_count: 2
 # 注：separate 模式支持多分片部署——9n_remoteps_shard_count: N 展开每角色 N 个分片

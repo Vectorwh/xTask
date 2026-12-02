@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 from xtask.utils.container_manager import ContainerManager, ContainerConfig, build_image_url
 from xtask.utils.config_parser import get_xtask_config_data
@@ -270,7 +270,9 @@ class ContainerConfigBuilder:
     def create_container_config(
         engine_config: Dict[str, Any],
         task_config: Dict[str, Any],
-        task_yaml_path: str
+        task_yaml_path: str,
+        extra_model_host_paths: Optional[List[str]] = None,
+        disable_model_mount: bool = False,
     ) -> ContainerConfig:
         """
         创建容器配置
@@ -279,6 +281,10 @@ class ContainerConfigBuilder:
             framework_config: 框架配置
             task_config: 任务配置
             task_yaml_path: 任务YAML文件路径
+            extra_model_host_paths: 追加挂载的宿主机模型路径
+                （如 CTR 按服务区分挂载源：remoteps 用 served_model_path）
+            disable_model_mount: 跳过默认模型挂载收集（调用方
+                已自行指定挂载源时使用，如 CTR 服务级容器）
             
         Returns:
             容器配置
@@ -331,7 +337,23 @@ class ContainerConfigBuilder:
         # CTR benchmark 已改为控制机本地执行，git clone 9n_model_proto
         # 直接使用控制机 ~/.ssh，无需向容器挂载 SSH 凭据。
 
-        host_paths = [task_config.get("model_path", "")]
+        host_paths = []
+        if disable_model_mount:
+            # 调用方（如 CTR allinone）自行按服务区分挂载源，跳过
+            # 默认收集（全局 model_path + comparison 双角色路径）
+            pass
+        else:
+            host_paths.append(task_config.get("model_path", ""))
+            # CTR comparison 对照部署：base/stage 各自 model_path 也需挂载
+            # （对照模式下全局 model_path 为空，模型路径在
+            # comparison.{role}.model_path，不收集则容器缺失 CFS 模型挂载）
+            comp_cfg = task_config.get("comparison")
+            if isinstance(comp_cfg, dict):
+                for _role in ("base", "stage"):
+                    _role_cfg = comp_cfg.get(_role) or {}
+                    if isinstance(_role_cfg, dict):
+                        host_paths.append(_role_cfg.get("model_path", ""))
+        host_paths.extend(extra_model_host_paths or [])
         ext_params = task_config.get("serving_extensiable_param") or {}
         if isinstance(ext_params, dict):
             for key in ("draft_model", "draft_model_path"):
@@ -1936,6 +1958,50 @@ def _try_archive_text_video_execution(context):
         logging.error(result["archive_error"], exc_info=True)
 
 
+def _ctr_service_model_mount_paths(svc, task_config):
+    """按 CTR 服务类型解析模型挂载源（宿主机路径列表）。
+
+    语义分工：
+    - served_model_path：remoteps 参数服务容器挂载的模型路径
+      （线上服务模型，base/stage 共用；对照展开的 remoteps 实例同源）；
+    - comparison.{role}.model_path：predictor 对照实例
+      （9n_predictor-base/-stage）各自挂载的模型路径。
+
+    返回 None 表示无法确定服务级挂载源，回退
+    create_container_config 的默认收集逻辑（全局 model_path +
+    comparison 双角色路径），保持向后兼容（单实例/匿名模式）。
+    """
+    base_name = svc.get("base_name", "") or svc.get("name", "")
+    instance_role = svc.get("instance_role", "")
+    comp_cfg = task_config.get("comparison")
+    if not isinstance(comp_cfg, dict):
+        comp_cfg = {}
+    served_path = str(task_config.get("served_model_path", "") or "").strip()
+
+    if base_name == "9n_remoteps":
+        # remoteps（shared/匿名单实例、普通分片、separate 对照展开）：
+        # 优先 served_model_path；未配置回退 None（默认收集逻辑）
+        if served_path:
+            return [served_path]
+        return None
+
+    if base_name == "9n_predictor" and instance_role:
+        # predictor 对照实例：挂各自角色的模型路径
+        role_cfg = comp_cfg.get(instance_role) or {}
+        role_path = str(
+            (role_cfg or {}).get("model_path", "") or ""
+        ).strip()
+        if role_path:
+            return [role_path]
+        return None
+
+    # 其他服务（proxy/featureserver）不加载模型；保持模型目录可见
+    # 挂 served_model_path（若有），否则回退默认收集逻辑
+    if served_path:
+        return [served_path]
+    return None
+
+
 def _prepare_ctr_allinone_containers(context):
     """为 CTR allinone 的每个服务创建独立容器。
 
@@ -2053,8 +2119,20 @@ def _prepare_ctr_allinone_containers(context):
         svc_task_config.pop("gpus", None)
         svc_task_config.pop("shm_size", None)
 
+        # 按服务区分模型挂载源：
+        # - remoteps（含分片/对照实例）：挂 served_model_path（参数服务
+        #   加载的线上模型），未配置回退现状逻辑（全局 model_path /
+        #   comparison.{role}.model_path）；
+        # - predictor 对照实例（9n_predictor-base/-stage）：挂各自
+        #   comparison.{role}.model_path；
+        # - 其他服务（proxy/featureserver）：不依赖模型路径，仅挂
+        #   served_model_path（若有）以保持模型目录可见。
+        svc_mount_paths = _ctr_service_model_mount_paths(svc, task_config)
+
         container_config = ContainerConfigBuilder.create_container_config(
-            svc_engine_config, svc_task_config, context.task_yaml_path
+            svc_engine_config, svc_task_config, context.task_yaml_path,
+            extra_model_host_paths=svc_mount_paths or None,
+            disable_model_mount=bool(svc_mount_paths),
         )
         # 容器名加服务后缀，确保各服务容器唯一
         container_config.container_name = f"{base_name}-{name}-{timestamp}"
