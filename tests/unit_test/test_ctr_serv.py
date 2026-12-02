@@ -823,6 +823,11 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--jimdb_space_id=28531", content)
             self.assertIn("--jimdb_token=3451446873081173308", content)
             self.assertIn("--jimdb_cfs_url=cfs.jim.jd.local", content)
+            # socket root path 显式指向发布包 bin/（{BIN_PATH} 占位符已替换）：
+            # 对照实例 RUNTIME_DIR 与解压目录分离，SDK 默认 CWD 相对路径
+            # ./bin/jimdb_unix_socket 失效，必须显式指定
+            self.assertIn("--jimdb_unix_socket_root_path=", content)
+            self.assertNotIn("{BIN_PATH}", content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
             # 可通过 9n_predictor_extensiable_param 覆盖为 true）

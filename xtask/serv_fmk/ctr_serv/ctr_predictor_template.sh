@@ -144,9 +144,15 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 但 SDK 后台拓扑同步线程仍会连接 cfs.jim.jd.local，属正常行为。
 # 启用 remoteps(enable_vvm=true) 时，predictor 从 jimdb 读取模型版本指针，
 # 需连生产 space 时通过 9n_predictor_extensiable_param 覆盖。
+# jimdb_unix_socket_root_path 必须显式指向发布包 bin/ 目录：
+# SDK 在该 gflags 为空时按 CWD 相对路径 ./bin/jimdb_unix_socket 查找 socket，
+# 对照实例（base/stage）RUNTIME_DIR=./9n_predictor-{role} 与发布包解压目录
+# 分离，CWD 相对路径失效；显式指定后所有运行模式统一从 {BIN_PATH}/bin 查找
+# （发布包解压目录 bin/，socket 运行时生成于此）。
 --jimdb_space_id=28531
 --jimdb_token=3451446873081173308
 --jimdb_cfs_url=cfs.jim.jd.local
+--jimdb_unix_socket_root_path={BIN_PATH}/bin
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
 # allinone 部署 remoteps 时可通过 9n_predictor_extensiable_param 覆盖为 true
