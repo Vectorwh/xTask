@@ -823,13 +823,15 @@ class GenerateCtrScriptTests(unittest.TestCase):
             self.assertIn("--jimdb_space_id=28531", content)
             self.assertIn("--jimdb_token=3451446873081173308", content)
             self.assertIn("--jimdb_cfs_url=cfs.jim.jd.local", content)
-            # jimdb SDK socket 前置条件（6.1 节）：jimdb_unix_socket_root_path
-            # 不显式指定（SDK 空值时按 CWD 相对路径 ./bin/ 查找），启动前将
-            # 发布包 bin/ 复制到 RUNTIME_DIR，规避绝对路径超 sun_path 108 字节
-            self.assertNotIn("--jimdb_unix_socket_root_path=", content)
+            # jimdb SDK socket 前置条件（6.1 节）：显式指定短路径
+            # /tmp/jimdb，规避 SDK 空值时按 CWD 拼出的绝对路径超
+            # sun_path 108 字节（"manager unix sock path is too length"）；
+            # 启动前将发布包 bin/ 复制到 /tmp/jimdb/bin
+            self.assertIn("--jimdb_unix_socket_root_path=/tmp/jimdb", content)
+            self.assertIn("mkdir -p /tmp/jimdb", content)
             # 断言 6.1 节复制命令（BIN_PATH 渲染为 tmp 目录，断言固定后缀）
-            self.assertIn("cp -a \"", content)
-            self.assertIn("/9n_predictor/bin\" ./bin", content)
+            self.assertIn('cp -a "', content)
+            self.assertIn('/9n_predictor/bin" /tmp/jimdb/bin', content)
             self.assertIn("--ps_multi_model=true", content)
             # 单机测试场景 enable_vvm=false（allinone 部署 remoteps 时
             # 可通过 9n_predictor_extensiable_param 覆盖为 true）
@@ -2338,8 +2340,11 @@ class GenerateCtrServCommandsTests(unittest.TestCase):
                 self.assertIn(f"-port={8010 + idx}", content)
                 self.assertIn("/workspace/9n_remoteps", content)
                 # 3.2 节 bin 复制（jimdb SDK socket 前置条件）：
+                # 显式短路径 /tmp/jimdb 规避 sun_path 108 字节限制，
                 # REMOTEPS_HOME 为脚本顶部赋值的 shell 变量（字面保留）
-                self.assertIn('cp -a "${REMOTEPS_HOME}/bin" ./bin', content)
+                self.assertIn("-jimdb_unix_socket_root_path=/tmp/jimdb", content)
+                self.assertIn("mkdir -p /tmp/jimdb", content)
+                self.assertIn('cp -a "${REMOTEPS_HOME}/bin" /tmp/jimdb/bin', content)
 
     def test_remoteps_template_version_manager_conf_array(self):
         """remoteps 模板生成 version_manager.conf 数组格式（防零模型无限重试）。

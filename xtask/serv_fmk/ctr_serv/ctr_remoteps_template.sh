@@ -95,9 +95,14 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # jimdb 添加 storage space，连接失败会导致 "Init Version Manager Singleton fail!" 进程退出。
 # 默认使用预发 jimdb space（space_id=28531），与生产 space（15181）物理隔离；
 # 需连生产 space 时通过 9n_remoteps_extensiable_param 覆盖。
+# jimdb SDK 在 jimdb_unix_socket_root_path 为空时按 CWD 相对路径 ./bin/
+# 拼接 socket 绝对路径，容器内部署目录过深会超出 unix socket sun_path
+# 108 字节上限，SDK 直接拒绝创建 client（"manager unix sock path is too
+# length"）→ Init Version Manager Singleton fail。故显式指定短路径。
 -jimdb_space_id=28531
 -jimdb_token=3451446873081173308
 -jimdb_cfs_url=cfs.jim.jd.local
+-jimdb_unix_socket_root_path=/tmp/jimdb
 -parallel_control=16
 -signal_api_user=9n_model
 -signal_api_token=288f4eb1
@@ -159,14 +164,14 @@ $CTR_EXTENSIABLE_GFLAGS
 # cd 到 RUNTIME_DIR 后需显式导出，否则报 cannot open shared object file
 export LD_LIBRARY_PATH="${REMOTEPS_HOME}/lib:${LD_LIBRARY_PATH}"
 
-# 3.2 复制发布包 bin/ 到 RUNTIME_DIR（jimdb SDK socket 前置条件）
-# jimdb C SDK 在 jimdb_unix_socket_root_path 为空时按 CWD 相对路径
-# ./bin/ 查找并生成 jimdb_unix_socket 文件。remoteps 是 jimdb 存储后端
-# 的参数服务器，强依赖 jimdb 连接。分片实例 RUNTIME_DIR 与发布包解压
-# 目录分离，且绝对路径可能超出 sun_path 108 字节限制，故每个分片实例
-# 复制一份 bin/，SDK 默认相对路径即可命中（对齐 predictor 模板 6.1 节）。
-rm -rf ./bin
-cp -a "${REMOTEPS_HOME}/bin" ./bin
+# 3.2 jimdb SDK socket 前置条件：复制发布包 bin/ 到短路径 /tmp/jimdb
+# jimdb C SDK 依赖 bin/ 内二进制生成 jimdb_unix_socket；remoteps 是
+# jimdb 存储后端的参数服务器，强依赖 jimdb 连接。分片实例 RUNTIME_DIR
+# 与发布包解压目录分离，且绝对路径可能超出 sun_path 108 字节限制，
+# 故统一复制到 /tmp/jimdb（gflags 已显式指定该路径，对齐 predictor 6.1 节）。
+rm -rf /tmp/jimdb
+mkdir -p /tmp/jimdb
+cp -a "${REMOTEPS_HOME}/bin" /tmp/jimdb/bin
 
 # 4. 后台启动 9n_remoteps（对齐 predictor/proxy/featureserver 模板）
 # scheduler 同步执行本脚本，二进制前台运行会阻塞 exec；
