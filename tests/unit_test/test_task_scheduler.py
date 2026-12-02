@@ -2417,8 +2417,6 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         )
 
         with mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=False
-        ), mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"):
@@ -2465,7 +2463,7 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         self.assertTrue(any("/health" in c for c in health_cmds))
 
     def test_start_and_wait_service_ctr_ready_no_startup_error(self):
-        """ctr allinone wait_ctr_serv_start 返回 True（就绪）时不应报 startup failed。"""
+        """ctr allinone 容器内探测就绪（curl 200）时不应报 startup failed。"""
         from xtask.core import scheduler
         from xtask.serv_fmk.ctr_serv import generate_ctr_serv
 
@@ -2476,8 +2474,6 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         )
 
         with mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True
-        ), mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"), \
@@ -2487,7 +2483,7 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         error_mock.assert_not_called()
 
     def test_start_and_wait_service_ctr_not_ready_logs_error(self):
-        """ctr allinone wait_ctr_serv_start 返回 False（未就绪）时应报 startup failed。"""
+        """ctr allinone 门控探测失败（gate_failed）时应报 startup failed。"""
         from xtask.core import scheduler
         from xtask.serv_fmk.ctr_serv import generate_ctr_serv
 
@@ -2498,7 +2494,7 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         )
 
         with mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=False
+            scheduler, "_wait_ctr_service_ready_in_container", return_value=False
         ), mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
@@ -2506,8 +2502,12 @@ class CtrEngineSchedulerTests(unittest.TestCase):
              mock.patch.object(scheduler.logging, "error") as error_mock:
             scheduler._start_and_wait_service(context)
 
-        error_mock.assert_called_once()
-        self.assertIn("startup failed", error_mock.call_args[0][0])
+        self.assertTrue(error_mock.called)
+        logged = " ".join(
+            str(c.args[0]) if c.args else str(c)
+            for c in error_mock.call_args_list
+        )
+        self.assertIn("startup failed", logged)
 
     def test_post_process_skips_xllm_commands_for_ctr(self):
         """ctr 引擎后处理不应包含 start_xllm_serv.sh / xllm_log 命令。"""
@@ -2814,12 +2814,9 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         with mock.patch.object(
             generate_ctr_serv, "prepare_jimdb_version_pointer",
             return_value=True,
-        ), mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
-        ) as mock_wait, mock.patch.object(
-            generate_ctr_serv, "get_ctr_benchmark_endpoint",
-            return_value=("127.0.0.1", 9010),
-        ), mock.patch("time.sleep"):
+        ), mock.patch(
+            "time.sleep"
+        ):
             scheduler._start_ctr_allinone_services(context)
 
         # 启动命令按顺序执行
@@ -2834,8 +2831,14 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         ]
         self.assertEqual(len(probe_between), 1)
         self.assertIn("127.0.0.1:9013", probe_between[0][1])
-        # 全部门控通过 → 调用统一等待
-        mock_wait.assert_called_once()
+        # 全部门控通过 → 统一等待对两个服务均在容器内探测 brpc_metrics
+        probe_cmds = [c[1] for c in exec_calls if "curl" in c[1]]
+        self.assertTrue(
+            any("9013" in c and "brpc_metrics" in c for c in probe_cmds)
+        )
+        self.assertTrue(
+            any("9010" in c and "brpc_metrics" in c for c in probe_cmds)
+        )
         # 健康检查执行
         self.assertIn("health_result", context.state)
 
@@ -2876,15 +2879,18 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             generate_ctr_serv, "prepare_jimdb_version_pointer",
             return_value=True,
         ), mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
-        ) as mock_wait, mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"):
             scheduler._start_ctr_allinone_services(context)
 
-        # 门控失败 → 统一等待被跳过
-        mock_wait.assert_not_called()
+        # 门控失败 → 统一等待被跳过：容器内 curl 探测只发生在门控阶段
+        curl_cnt = sum(
+            1 for call in manager.exec_in_container.call_args_list
+            if "curl" in (call.args[1] if len(call.args) > 1 else "")
+        )
+        # 每个服务组门控失败即返回，无统一等待的重复探测
+        self.assertLessEqual(curl_cnt, 2)
         # 两个服务均被启动（gate_failed 不阻断后续服务）
         exec_cmds = [
             call.args[1] if len(call.args) > 1 else ""
@@ -2937,15 +2943,19 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             generate_ctr_serv, "prepare_jimdb_version_pointer",
             return_value=True,
         ), mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
-        ) as mock_wait, mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"):
             scheduler._start_ctr_allinone_services(context)
 
-        # 启动失败 → 统一等待被跳过
-        mock_wait.assert_not_called()
+        # 启动失败 → gate_failed 短路统一等待：探测仅来自门控与最终健康检查
+        curl_cnt = sum(
+            1 for call in manager.exec_in_container.call_args_list
+            if "curl" in (call.args[1] if len(call.args) > 1 else "")
+        )
+        # remoteps 启动失败即跳过其门控；剩余探测只可能来自
+        # predictor 组门控与最终健康检查（各一次）
+        self.assertLessEqual(curl_cnt, 2)
         # 错误信息记录到 result
         self.assertIn("9n_remoteps startup failed", context.result["message"])
         # predictor 仍被启动
@@ -3009,11 +3019,6 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         with mock.patch.object(
             generate_ctr_serv, "prepare_jimdb_version_pointer",
             return_value=True,
-        ), mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
-        ) as mock_wait, mock.patch.object(
-            generate_ctr_serv, "get_ctr_benchmark_endpoint",
-            return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"):
             scheduler._start_ctr_allinone_services(context)
 
@@ -3034,8 +3039,11 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         probe_cmds = [c[1] for c in before_pred if "curl" in c[1]]
         self.assertTrue(any("8110" in p for p in probe_cmds))
         self.assertTrue(any("8111" in p for p in probe_cmds))
-        # 全部门控通过 → 统一等待
-        mock_wait.assert_called_once()
+        # 全部门控通过 → 统一等待对全部端口容器内探测 brpc_metrics
+        all_probe_cmds = [c[1] for c in exec_calls if "curl" in c[1]]
+        self.assertTrue(any("8110" in p and "brpc_metrics" in p for p in all_probe_cmds))
+        self.assertTrue(any("8111" in p and "brpc_metrics" in p for p in all_probe_cmds))
+        self.assertTrue(any("9010" in p and "brpc_metrics" in p for p in all_probe_cmds))
         self.assertIn("health_result", context.state)
 
     def test_start_ctr_allinone_shard_startup_failure_skips_unified_wait(self):
@@ -3100,8 +3108,6 @@ class CtrEngineSchedulerTests(unittest.TestCase):
             generate_ctr_serv, "prepare_jimdb_version_pointer",
             return_value=True,
         ), mock.patch.object(
-            generate_ctr_serv, "wait_ctr_serv_start", return_value=True,
-        ) as mock_wait, mock.patch.object(
             generate_ctr_serv, "get_ctr_benchmark_endpoint",
             return_value=("127.0.0.1", 9010),
         ), mock.patch("time.sleep"):
@@ -3111,8 +3117,9 @@ class CtrEngineSchedulerTests(unittest.TestCase):
         self.assertNotIn("9n_remoteps-0", waited_names)
         self.assertIn("9n_remoteps-1", waited_names)
         self.assertIn("9n_predictor", waited_names)
-        # gate_failed → 统一等待被跳过
-        mock_wait.assert_not_called()
+        # gate_failed → 统一等待被跳过：等待调用仅发生在门控阶段（各一次）
+        self.assertEqual(waited_names.count("9n_remoteps-1"), 1)
+        self.assertEqual(waited_names.count("9n_predictor"), 1)
         # 错误信息记录到 result
         self.assertIn(
             "9n_remoteps-0 startup failed", context.result["message"]

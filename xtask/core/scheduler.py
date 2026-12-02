@@ -3983,12 +3983,12 @@ def _start_ctr_allinone_services(context):
         )
         time.sleep(serving_wait_time)
 
-        from xtask.serv_fmk.ctr_serv.generate_ctr_serv import (
-            wait_ctr_serv_start,
-        )
-
-        serv_started = wait_ctr_serv_start(
-            task_config, serving_wait_time, context.output_file_path
+        # 统一等待：与门控同策略，逐服务在其自身容器内探测就绪端点。
+        # 此前由控制机跨机 requests.get 探测 host:port（wait_ctr_serv_start），
+        # 多机部署且容器端口未发布到宿主机时必然不通，服务已就绪
+        # 也会一直误报 launching——故弃用。
+        serv_started = all(
+            _wait_one_ready(sc)[1] for sc in service_commands
         )
         if not serv_started:
             logging.error("CTR allinone services startup failed.")
