@@ -144,15 +144,14 @@ cat > "${GFLAG_FILE}" << 'GFLAGS_EOF'
 # 但 SDK 后台拓扑同步线程仍会连接 cfs.jim.jd.local，属正常行为。
 # 启用 remoteps(enable_vvm=true) 时，predictor 从 jimdb 读取模型版本指针，
 # 需连生产 space 时通过 9n_predictor_extensiable_param 覆盖。
-# jimdb_unix_socket_root_path 必须显式指向发布包 bin/ 目录：
-# SDK 在该 gflags 为空时按 CWD 相对路径 ./bin/jimdb_unix_socket 查找 socket，
-# 对照实例（base/stage）RUNTIME_DIR=./9n_predictor-{role} 与发布包解压目录
-# 分离，CWD 相对路径失效；显式指定后所有运行模式统一从 {BIN_PATH}/bin 查找
-# （发布包解压目录 bin/，socket 运行时生成于此）。
+# jimdb SDK 在 jimdb_unix_socket_root_path 为空时按 CWD 相对路径
+# ./bin/ 查找 socket（生成 jimdb_unix_socket 文件），路径需满足
+# sun_path 108 字节限制。对照实例 RUNTIME_DIR=./9n_predictor-{role} 与
+# 发布包解压目录分离，故在 RUNTIME_DIR 内复制一份 bin/（见 6.1 节），
+# SDK 默认相对路径即可命中，无需显式指定 gflag。
 --jimdb_space_id=28531
 --jimdb_token=3451446873081173308
 --jimdb_cfs_url=cfs.jim.jd.local
---jimdb_unix_socket_root_path={BIN_PATH}/bin
 --ps_multi_model=true
 # enable_vvm 生产多机 PS+VM 架构开启；单机测试场景关闭。
 # allinone 部署 remoteps 时可通过 9n_predictor_extensiable_param 覆盖为 true
@@ -342,6 +341,14 @@ elif [ "{HARDWARE_TYPE}" = "npu" ]; then
             || echo "WARNING: TBE dependency install failed; GEInitialize may fail (4294967295)"
     fi
 fi
+
+# 6.1 复制发布包 bin/ 到 RUNTIME_DIR（jimdb SDK socket 前置条件）
+# jimdb C SDK 在 jimdb_unix_socket_root_path 为空时按 CWD 相对路径
+# ./bin/ 查找并生成 jimdb_unix_socket 文件。对照实例 RUNTIME_DIR 与
+# 发布包解压目录分离，且绝对路径可能超出 sun_path 108 字节限制，
+# 故每个实例复制一份 bin/，SDK 默认相对路径即可命中。
+rm -rf ./bin
+cp -a "{BIN_PATH}/bin" ./bin
 
 # 7. 启动 9n_predictor_server（后台运行，对齐 xllm 模板启动模式）
 # scheduler 的 exec_in_container 同步执行本脚本，若二进制前台运行，
