@@ -309,6 +309,29 @@ class LoadOpenMeConfigTest(unittest.TestCase):
         self.assertEqual(config["AppSecret"], "secret-from-env")
         self.assertEqual(config["AppKey"], "key-from-env")
 
+    def test_local_config_overrides_default_config(self):
+        default_path = Path(self._tmpdir.name) / "openme_config.json"
+        local_path = Path(self._tmpdir.name) / "openme_config.local.json"
+        default_path.write_text(
+            json.dumps(
+                {"TemplateCardId": "default-card", "GroupId": "group-1"}
+            ),
+            encoding="utf-8",
+        )
+        local_path.write_text(
+            json.dumps({"TemplateCardId": "local-card"}), encoding="utf-8"
+        )
+        with mock.patch(
+            "xtask.utils.openme.DEFAULT_CONFIG_PATH", default_path
+        ), mock.patch(
+            "xtask.utils.openme.LOCAL_CONFIG_PATH", local_path
+        ):
+            config = load_openme_config()
+        # local wins on overlap ...
+        self.assertEqual(config["TemplateCardId"], "local-card")
+        # ... and default still fills the non-overridden keys.
+        self.assertEqual(config["GroupId"], "group-1")
+
     def test_missing_config_path_falls_back_to_defaults(self):
         config = load_openme_config(
             config_path=Path(self._tmpdir.name) / "missing.json"

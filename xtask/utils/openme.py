@@ -63,8 +63,10 @@ def load_openme_config(config_path=None):
     if config_path is not None:
         paths.append(Path(config_path))
     else:
-        paths.append(LOCAL_CONFIG_PATH)
+        # Load default first, then local override so that
+        # openme_config.local.json wins over openme_config.json.
         paths.append(DEFAULT_CONFIG_PATH)
+        paths.append(LOCAL_CONFIG_PATH)
 
     for path in paths:
         if path.is_file():
