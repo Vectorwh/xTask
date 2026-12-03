@@ -5,6 +5,7 @@ import faulthandler
 import traceback
 
 from xtask.utils.logger import init_logger
+from xtask.utils import get_host_ip
 from xtask.utils.arg_parser import ArgumentChecker
 from xtask.utils.config_parser import get_xtask_config_data
 from xtask.utils.openme import OpenMeClient
@@ -102,7 +103,7 @@ def run_validated_workflow(args, xtask_config):
     openme_client = OpenMeClient(
         getattr(args, "jdme_version", None) or "main",
         getattr(args, "jdme_device", None) or "A3-ARM",
-        getattr(args, "host_addr", "0.0.0.0"),
+        getattr(args, "host_addr", None) or get_host_ip(),
     )
     # CLI 覆盖发送群/机器人（换群/换机器人无需改配置文件）
     group_id = getattr(args, "jdme_group_id", None)

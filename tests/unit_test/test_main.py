@@ -119,10 +119,11 @@ class RunValidatedWorkflowTest(unittest.TestCase):
     def test_default_host_addr_when_missing(self):
         args = _make_args()
 
-        main.run_validated_workflow(args, {"cfg": 1})
+        with mock.patch.object(main, "get_host_ip", return_value="11.4.5.6"):
+            main.run_validated_workflow(args, {"cfg": 1})
 
         self.mock_client_cls.assert_called_once_with(
-            "main", "A3-ARM", "0.0.0.0"
+            "main", "A3-ARM", "11.4.5.6"
         )
 
     def test_custom_host_addr_is_used(self):
