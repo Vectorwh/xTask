@@ -105,7 +105,7 @@ xTask/
     │   ├── arg_parser.py            #   CLI 参数解析与校验
     │   ├── resource_sync.py         #   远程资源同步
     │   ├── workspace_sync.py        #   工作空间同步
-    │   └── openme.py                #   京ME 消息通知
+    │   └── openme.py                #   京ME 消息通知（见 openme_user_guide.md）
     └── datasets/                    # 数据集管理
         ├── dataset_manger.py        #   数据集下载/校验
         └── gsm8k/ custom/           #   内置数据集
@@ -121,7 +121,7 @@ main()
   ├── parse_and_validate_arguments()        # arg_parser.ArgumentChecker
   │     校验 --case_name / --case_group / --template / --model_name 四种输入源
   ├── run_validated_workflow()
-  │     ├── OpenMeClient                    # 京ME 通知（可选）
+  │     ├── OpenMeClient                    # 京ME 通知（可选，--jdme_notify 开启，见 openme_user_guide.md）
   │     ├── para_set + tpe → run_tpe_parameter_search()   # Optuna TPE 搜索
   │     └── run_task_workflow()
   │           └── TaskExecutionWorkflow.run()
