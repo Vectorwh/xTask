@@ -96,6 +96,14 @@ class OpenMeClient:
     CASE_GROUP_WORKBOOK_PATH_ATTR = "_xtask_case_group_result_path"
     OUTPUTS_ROOT = _REPO_ROOT / "outputs"
 
+    # 匿名化占位符：命中时视为未配置群组，退化为发个人单聊
+    GROUP_ID_PLACEHOLDERS = frozenset({"", "0", "00000000"})
+
+    @classmethod
+    def is_valid_group_id(cls, group_id):
+        value = str(group_id or "").strip()
+        return bool(value) and value not in cls.GROUP_ID_PLACEHOLDERS
+
     def __init__(
         self, version, device, host, model_owners_path=None, config=None
     ):
@@ -124,7 +132,6 @@ class OpenMeClient:
             "tenantId": cfg["TenantId"],
             "requestId": "",
             "dateTime": "",
-            "groupId": cfg["GroupId"],
             "params": {
                 "robotId": cfg["RobotId"],
                 "data": {
@@ -152,6 +159,27 @@ class OpenMeClient:
                 },
             },
         }
+        # groupId 为空/占位符时退化为发给自己（ERP）的个人单聊
+        self.set_group_id(cfg["GroupId"])
+
+    def set_group_id(self, group_id):
+        """Set the target group; fall back to a direct message when invalid.
+
+        groupId 与 targetErp 互斥（openme 语义）：有效群号走群聊并移除
+        targetErp；群号为空/占位符时退化为发给自己（cfg["ERP"]）的单聊。
+        """
+        if self.is_valid_group_id(group_id):
+            self.dataMap["groupId"] = str(group_id).strip()
+            self.dataMap.pop("targetErp", None)
+        else:
+            logging.warning(
+                "OpenMe GroupId is empty or a placeholder (%r); "
+                "falling back to a direct message to %s",
+                group_id,
+                self.config.get("ERP"),
+            )
+            self.dataMap.pop("groupId", None)
+            self.dataMap["targetErp"] = self.config["ERP"]
 
     @staticmethod
     def _default_model_owners_path():

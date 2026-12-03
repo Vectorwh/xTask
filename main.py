@@ -108,7 +108,7 @@ def run_validated_workflow(args, xtask_config):
     group_id = getattr(args, "jdme_group_id", None)
     robot_id = getattr(args, "jdme_robot_id", None)
     if group_id:
-        openme_client.dataMap["groupId"] = group_id
+        openme_client.set_group_id(group_id)
     if robot_id:
         openme_client.dataMap["params"]["robotId"] = robot_id
     assess_test_type = getattr(args, "assess_test_type", None)

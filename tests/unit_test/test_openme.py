@@ -205,6 +205,23 @@ class OpenMeClientStatsTest(unittest.TestCase):
         self.assertEqual(variables["fail_case_num"], "0")
         self.assertEqual(variables["model_summary"], "")
 
+    def test_send_payload_uses_direct_message_without_group(self):
+        """占位符群号下实际发送的 payload 不含 groupId。"""
+        self.client.set_group_id("00000000")
+        self.client.teamAccessToken = "token"
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
+
+        with mock.patch.object(
+            OpenMeClient, "_validate_token"
+        ), mock.patch("xtask.utils.openme.requests.post") as post:
+            post.return_value.json.return_value = {"code": 0}
+            self.client.SendJUEMsgCard()
+
+        payload = json.loads(post.call_args.kwargs["data"])
+        self.assertNotIn("groupId", payload)
+        self.assertEqual(payload["targetErp"], self.client.config["ERP"])
+
     def test_send_sets_model_summary_for_case_group_workbook(self):
         workbook = (
             Path.cwd()
@@ -315,6 +332,33 @@ class LoadOpenMeConfigTest(unittest.TestCase):
             client.dataMap["params"]["data"]["cardData"]["templateCardId"],
             "card-42",
         )
+
+    def test_placeholder_group_id_falls_back_to_direct_message(self):
+        """GroupId 为空/占位符时退化为发给自己（ERP）的单聊。"""
+        for placeholder in ("", "0", "00000000", None):
+            with self.subTest(group_id=placeholder):
+                config = dict(load_openme_config())
+                config["GroupId"] = placeholder
+                client = OpenMeClient(
+                    "main", "A3-ARM", "10.0.0.1", config=config
+                )
+                self.assertNotIn("groupId", client.dataMap)
+                self.assertEqual(client.dataMap["targetErp"], config["ERP"])
+
+    def test_set_group_id_switches_between_group_and_direct(self):
+        config = dict(load_openme_config())
+        config["GroupId"] = "00000000"
+        client = OpenMeClient("main", "A3-ARM", "10.0.0.1", config=config)
+
+        # 切回有效群号：恢复群聊并移除 targetErp
+        client.set_group_id("g-42")
+        self.assertEqual(client.dataMap["groupId"], "g-42")
+        self.assertNotIn("targetErp", client.dataMap)
+
+        # 再切回占位符：退化单聊并移除 groupId
+        client.set_group_id("00000000")
+        self.assertNotIn("groupId", client.dataMap)
+        self.assertEqual(client.dataMap["targetErp"], config["ERP"])
 
     def test_validate_token_uses_config_credentials_and_absolute_expiry(self):
         config = dict(load_openme_config())

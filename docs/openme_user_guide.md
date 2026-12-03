@@ -55,7 +55,7 @@ python main.py --case_group nightly \
 | `AppKey` / `AppSecret` | 获取 app access token 的凭证 |
 | `ERP` | 消息发送人 ERP |
 | `TenantId` | 租户，国内为 `CN.JD.GROUP` |
-| `GroupId` | 发送目标京ME群 ID |
+| `GroupId` | 发送目标京ME群 ID；为空或占位符（如 `00000000`）时自动退化为发给自己（`ERP` 字段）的个人单聊，不再报 `群组不存在` 错误 |
 | `RobotId` | 群机器人 ID |
 | `TemplateCardId` / `TemplateCardVersion` | 卡片模板 ID 与版本 |
 | `OpenTeamId` | 获取 team access token 的团队 ID |
@@ -131,6 +131,9 @@ token 过期时间按绝对时间戳（当前时间 + 接口返回的 `expireIn`
 **Q: 想换群/换机器人？**
 - 临时：`--jdme_group_id` / `--jdme_robot_id`；
 - 持久：改 `config/openme_config.json`（或写 `openme_config.local.json` 本地覆盖）。
+
+**Q: 没有可用的群，只想发给自己？**
+- 把 `GroupId` 留空或写占位符（如 `00000000`）即可，推送会自动退化为发给自己（`ERP` 字段对应的个人单聊），无需额外配置。
 
 **Q: 单测怎么跑？**
 
