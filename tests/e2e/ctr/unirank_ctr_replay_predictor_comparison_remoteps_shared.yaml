@@ -55,7 +55,7 @@ comparison:
     # 部署结构
     host: 11.87.191.121             # base 实例部署主机（与 stage 可同机不同卡或异机）
     port: 8010                      # base predictor 端口
-    device_ids: [0]                 # base 实例可见 NPU 设备
+    device_ids: [0]                 # base 实例可见 NPU 设备（Atlas 300I Duo：device 0/1 同属 NPU 卡 0 的两个 chip）
     # 模型配置
     model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online
     model_version: "20261025123225299"   # CFS 版本子目录（不配置时自动探测 model_path 下纯数字子目录取最大值）
@@ -69,7 +69,7 @@ comparison:
   stage:                            # stage = 开发态版本（回放 B 环境 / balias）
     host: 11.87.191.121             # stage 实例部署主机（支持 base/stage 异机对照）
     port: 8011                      # stage predictor 端口
-    device_ids: [1]                 # stage 实例可见 NPU 设备（同机不同卡：base=卡0 stage=卡1）
+    device_ids: [2]                 # stage 实例可见 NPU 设备（卡级隔离：Atlas 300I Duo 每 NPU 卡 2 chip，device 0/1=NPU0、2/3=NPU1，base=0 stage=2 分属不同物理卡）
     model_path: /mnt/cfs/ctr-regression-test/ctr-unit-test/models/unirank-v2-8layer-combo-v6-online
     model_version: "20261025123225299"
     jsf_alias: pred-fundscale-unirank-ht-8layer-v6-2-stage-test  # stage 别名（自动填充 benchmark.replay.balias）
