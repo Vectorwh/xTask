@@ -1,4 +1,4 @@
-# tests/e2e/ctr/unirank_ctr_replay_predictor_comparison_remoteps_shared.yaml
+# tests/e2e/ctr/unirank-v2-8layer-combo-v6-online/unirank_ctr_replay_predictor_comparison_remoteps_shared.yaml
 # 命名格式：{模型类别}_{引擎}_{评测方式}_{部署模式}.yaml（见 docs/ctr_user_guide.md 3.0 节）
 # base/stage 对照部署：同一任务内并行拉起生产 release（base）与开发态版本（stage）
 # 两个 predictor 实例，Sharingan 流量回放同时打两环境，DiffRate 直接对照。
