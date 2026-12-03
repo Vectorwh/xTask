@@ -100,8 +100,17 @@ def run_task_workflow(args, xtask_config, openme_client, para_strategy=None):
 def run_validated_workflow(args, xtask_config):
     """Dispatch validated CLI arguments to TPE or the task queue workflow."""
     openme_client = OpenMeClient(
-        "main", "A3-ARM", getattr(args, "host_addr", "0.0.0.0")
+        getattr(args, "jdme_version", None) or "main",
+        getattr(args, "jdme_device", None) or "A3-ARM",
+        getattr(args, "host_addr", "0.0.0.0"),
     )
+    # CLI 覆盖发送群/机器人（换群/换机器人无需改配置文件）
+    group_id = getattr(args, "jdme_group_id", None)
+    robot_id = getattr(args, "jdme_robot_id", None)
+    if group_id:
+        openme_client.dataMap["groupId"] = group_id
+    if robot_id:
+        openme_client.dataMap["params"]["robotId"] = robot_id
     assess_test_type = getattr(args, "assess_test_type", None)
     para_strategy = None
     if assess_test_type == "para_set":
@@ -122,8 +131,9 @@ def run_validated_workflow(args, xtask_config):
         para_strategy=para_strategy,
     )
 
-    # 发送京me通报
-    #openme_client.SendJUEMsgCard(args=args)
+    # 发送京me通报（--jdme_notify 显式开启）
+    if getattr(args, "jdme_notify", False):
+        openme_client.SendJUEMsgCard(args=args)
     return workflow_success
 
 

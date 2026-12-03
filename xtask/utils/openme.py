@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import sys
 import time
 import uuid
@@ -15,6 +16,79 @@ if str(_REPO_ROOT) not in sys.path:
 from xtask.core.model_identity import resolve_model_name
 
 
+DEFAULT_CONFIG_PATH = _REPO_ROOT / "config" / "openme_config.json"
+LOCAL_CONFIG_PATH = _REPO_ROOT / "config" / "openme_config.local.json"
+
+# Environment variables that override the config file (secrets first).
+_ENV_OVERRIDES = {
+    "AppId": "OPENME_APP_ID",
+    "AppKey": "OPENME_APP_KEY",
+    "AppSecret": "OPENME_APP_SECRET",
+    "OpenTeamId": "OPENME_OPEN_TEAM_ID",
+}
+
+# Fallback defaults used when config/openme_config.json is missing.
+_DEFAULT_OPENME_CONFIG = {
+    "AppId": "lw5xdL5HsIHbXdssEMaV",
+    "AppKey": "lw5xdL5HsIHbXdssEMaV",
+    "AppSecret": "fIE2YfLqIUCaDB3fIGYz",
+    "ERP": "kongshuaikang1",
+    "TenantId": "CN.JD.GROUP",
+    "GroupId": "00000000",
+    "RobotId": "00_df87bfb3cfd340ec",
+    "TemplateCardId": "sFJl6O7bjk2DYO4a863nk",
+    "TemplateCardVersion": "0.0.6",
+    "OpenTeamId": "ce9f90ee26807da7661a6743ff20f426",
+    "AppAccessTokenUrl": (
+        "http://openme.jd.local/open-api/auth/v1/app_access_token"
+    ),
+    "TeamAccessTokenUrl": (
+        "http://openme.jd.local/open-api/auth/v1/team_access_token"
+    ),
+    "JUEMsgUrl": (
+        "http://openme.jd.local/open-api/suite/v1/timline/sendJUEMsg"
+    ),
+}
+
+
+def load_openme_config(config_path=None):
+    """Load OpenMe config from json files + environment overrides.
+
+    Priority: environment variable > config_path (or
+    config/openme_config.local.json) > config/openme_config.json >
+    built-in defaults.
+    """
+    config = dict(_DEFAULT_OPENME_CONFIG)
+    paths = []
+    if config_path is not None:
+        paths.append(Path(config_path))
+    else:
+        paths.append(LOCAL_CONFIG_PATH)
+        paths.append(DEFAULT_CONFIG_PATH)
+
+    for path in paths:
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    config.update(payload)
+                else:
+                    logging.warning(
+                        "OpenMe config %s is not a JSON object, ignored", path
+                    )
+            except Exception:
+                logging.exception("Failed to load OpenMe config %s", path)
+        elif path is not LOCAL_CONFIG_PATH:
+            # The .local.json override file is optional; stay quiet.
+            logging.warning("OpenMe config file not found: %s", path)
+
+    for key, env_name in _ENV_OVERRIDES.items():
+        value = os.environ.get(env_name)
+        if value:
+            config[key] = value
+    return config
+
+
 class OpenMeClient:
     """OpenMe Message Sender"""
 
@@ -22,27 +96,14 @@ class OpenMeClient:
     CASE_GROUP_WORKBOOK_PATH_ATTR = "_xtask_case_group_result_path"
     OUTPUTS_ROOT = _REPO_ROOT / "outputs"
 
-    OPENME_CONFIG = {
-        "AppId": "lw5xdL5HsIHbXdssEMaV",  # 算法CICD应用ID
-        "ERP": "kongshuaikang1",  # 消息发送人
-        "TenantId": "CN.JD.GROUP",  # 租户，国内
-        "GroupId": "00000000",  # 发送京me群ID
-        "RobotId": "00_df87bfb3cfd340ec",  # 机器人ID
-        "TemplateCardId": "sFJl6O7bjk2DYO4a863nk",  # 卡片ID
-        "TemplateCardVersion": "0.0.6",  # 卡片版本
-    }
-
-    URL_CONFIG = {
-        "AppAccessTokenUrl": "http://openme.jd.local/open-api/auth/v1/app_access_token",
-        "TeamAccessTokenUrl": "http://openme.jd.local/open-api/auth/v1/team_access_token",
-        "JUEMsgUrl": "http://openme.jd.local/open-api/suite/v1/timline/sendJUEMsg",  # 互动卡片URL
-    }
-
-    def __init__(self, version, device, host, model_owners_path=None):
+    def __init__(
+        self, version, device, host, model_owners_path=None, config=None
+    ):
+        self.config = config if config is not None else load_openme_config()
         self.appAccessToken = ""  # app token
-        self.appExpireIn = 0  # 有效期
+        self.appTokenExpireAt = 0  # absolute expiry timestamp (seconds)
         self.teamAccessToken = ""  # team token
-        self.teamExpireIn = 0  # 有效期
+        self.teamTokenExpireAt = 0  # absolute expiry timestamp (seconds)
 
         self.host = host
         self.all_case_num = 0
@@ -56,23 +117,20 @@ class OpenMeClient:
         local_time = time.localtime(timestamp)
         formatted_time = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
 
+        cfg = self.config
         self.dataMap = {
-            "appId": OpenMeClient.OPENME_CONFIG["AppId"],
-            "erp": OpenMeClient.OPENME_CONFIG["ERP"],
-            "tenantId": OpenMeClient.OPENME_CONFIG["TenantId"],
+            "appId": cfg["AppId"],
+            "erp": cfg["ERP"],
+            "tenantId": cfg["TenantId"],
             "requestId": "",
             "dateTime": "",
-            "groupId": OpenMeClient.OPENME_CONFIG["GroupId"],
+            "groupId": cfg["GroupId"],
             "params": {
-                "robotId": OpenMeClient.OPENME_CONFIG["RobotId"],
+                "robotId": cfg["RobotId"],
                 "data": {
                     "cardData": {
-                        "templateCardId": OpenMeClient.OPENME_CONFIG[
-                            "TemplateCardId"
-                        ],
-                        "templateCardVersion": OpenMeClient.OPENME_CONFIG[
-                            "TemplateCardVersion"
-                        ],
+                        "templateCardId": cfg["TemplateCardId"],
+                        "templateCardVersion": cfg["TemplateCardVersion"],
                         "templateCardVariable": {
                             "version": version,
                             "device": device,
@@ -291,7 +349,7 @@ class OpenMeClient:
         }
 
         response = requests.post(
-            OpenMeClient.URL_CONFIG["JUEMsgUrl"],
+            self.config["JUEMsgUrl"],
             headers=headers,
             data=json.dumps(self.dataMap),
         )
@@ -320,44 +378,50 @@ class OpenMeClient:
             self.fail_case_num += 1
 
     def _validate_token(self):
-        # 获取当前时间戳（秒）
         timestamp = int(time.time())
 
-        # 过期时间30天
-        if timestamp - self.appExpireIn >= 30 * 24 * 3600:
+        # app token 有效期 30 天（按绝对过期时间判断，提前 5 分钟刷新）
+        if timestamp >= self.appTokenExpireAt - 300:
             dataMap = {
-                "appKey": "lw5xdL5HsIHbXdssEMaV",
-                "appSecret": "fIE2YfLqIUCaDB3fIGYz",
+                "appKey": self.config["AppKey"],
+                "appSecret": self.config["AppSecret"],
             }
             headers = {"Content-Type": "application/json"}
             response = requests.post(
-                OpenMeClient.URL_CONFIG["AppAccessTokenUrl"],
+                self.config["AppAccessTokenUrl"],
                 headers=headers,
                 data=json.dumps(dataMap),
             )
 
             logging.info(response.json())
 
-            self.appAccessToken = response.json()["data"]["appAccessToken"]
-            self.appExpireIn = response.json()["data"]["expireIn"]
+            data = response.json()["data"]
+            self.appAccessToken = data["appAccessToken"]
+            # expireIn 为相对秒数，换算成绝对过期时间戳
+            self.appTokenExpireAt = int(
+                time.time() + int(data.get("expireIn", 0))
+            )
 
-        # 过期时间2小时
-        if timestamp - self.teamExpireIn >= 2 * 3600:
+        # team token 有效期 2 小时（按绝对过期时间判断，提前 5 分钟刷新）
+        if timestamp >= self.teamTokenExpireAt - 300:
             dataMap = {
                 "appAccessToken": self.appAccessToken,
-                "openTeamId": "ce9f90ee26807da7661a6743ff20f426",
+                "openTeamId": self.config["OpenTeamId"],
             }
             headers = {"Content-Type": "application/json"}
             response = requests.post(
-                OpenMeClient.URL_CONFIG["TeamAccessTokenUrl"],
+                self.config["TeamAccessTokenUrl"],
                 headers=headers,
                 data=json.dumps(dataMap),
             )
 
             logging.info(response.json())
 
-            self.teamAccessToken = response.json()["data"]["teamAccessToken"]
-            self.teamExpireIn = response.json()["data"]["expireIn"]
+            data = response.json()["data"]
+            self.teamAccessToken = data["teamAccessToken"]
+            self.teamTokenExpireAt = int(
+                time.time() + int(data.get("expireIn", 0))
+            )
 
 
 if __name__ == "__main__":

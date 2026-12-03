@@ -5,6 +5,7 @@ cmake-build-debug
 venv
 .VSCodeCounter
 config/ssh_hosts.json
+config/openme_config.local.json
 .env
 .xtask.env
 

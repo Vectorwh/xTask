@@ -1,0 +1,15 @@
+{
+  "AppId": "lw5xdL5HsIHbXdssEMaV",
+  "AppKey": "lw5xdL5HsIHbXdssEMaV",
+  "AppSecret": "fIE2YfLqIUCaDB3fIGYz",
+  "ERP": "kongshuaikang1",
+  "TenantId": "CN.JD.GROUP",
+  "GroupId": "00000000",
+  "RobotId": "00_df87bfb3cfd340ec",
+  "TemplateCardId": "sFJl6O7bjk2DYO4a863nk",
+  "TemplateCardVersion": "0.0.6",
+  "OpenTeamId": "ce9f90ee26807da7661a6743ff20f426",
+  "AppAccessTokenUrl": "http://openme.jd.local/open-api/auth/v1/app_access_token",
+  "TeamAccessTokenUrl": "http://openme.jd.local/open-api/auth/v1/team_access_token",
+  "JUEMsgUrl": "http://openme.jd.local/open-api/suite/v1/timline/sendJUEMsg"
+}

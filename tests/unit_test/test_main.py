@@ -5,12 +5,14 @@ from unittest import mock
 import main
 
 
-def _make_args(assess_test_type=None, host_addr=None):
+def _make_args(assess_test_type=None, host_addr=None, jdme_notify=None):
     kwargs = {}
     if assess_test_type is not None:
         kwargs["assess_test_type"] = assess_test_type
     if host_addr is not None:
         kwargs["host_addr"] = host_addr
+    if jdme_notify is not None:
+        kwargs["jdme_notify"] = jdme_notify
     return SimpleNamespace(**kwargs)
 
 
@@ -133,7 +135,7 @@ class RunValidatedWorkflowTest(unittest.TestCase):
         )
 
     def test_non_para_set_runs_task_workflow_without_strategy(self):
-        args = _make_args(assess_test_type="normal")
+        args = _make_args(assess_test_type="normal", jdme_notify=True)
         self.mock_workflow.return_value = False
 
         result = main.run_validated_workflow(args, {"cfg": 1})
@@ -145,6 +147,13 @@ class RunValidatedWorkflowTest(unittest.TestCase):
             args, {"cfg": 1}, self.client, para_strategy=None
         )
         self.client.SendJUEMsgCard.assert_called_once_with(args=args)
+
+    def test_notify_disabled_skips_jdme_card(self):
+        args = _make_args(assess_test_type="normal", jdme_notify=False)
+
+        main.run_validated_workflow(args, {"cfg": 1})
+
+        self.client.SendJUEMsgCard.assert_not_called()
 
     def test_para_set_tpe_dispatches_to_tpe_search(self):
         self.mock_resolve.return_value = "tpe"
@@ -163,7 +172,7 @@ class RunValidatedWorkflowTest(unittest.TestCase):
 
     def test_para_set_non_tpe_runs_task_workflow_with_strategy(self):
         self.mock_resolve.return_value = "grid"
-        args = _make_args(assess_test_type="para_set")
+        args = _make_args(assess_test_type="para_set", jdme_notify=True)
 
         main.run_validated_workflow(args, {"cfg": 1})
 

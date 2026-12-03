@@ -244,6 +244,34 @@ Usage Examples:
             type=str,
             help="Host IP address to override host_addr in yaml config (e.g., 192.168.1.100)"
         )
+        # JingME notification parameters
+        parser.add_argument(
+            "--jdme_notify",
+            action="store_true",
+            help="Send JingME message card report after the run"
+        )
+        parser.add_argument(
+            "--jdme_version",
+            type=str,
+            default="main",
+            help="Version label shown on the JingME report card (e.g., v0.8.0)"
+        )
+        parser.add_argument(
+            "--jdme_device",
+            type=str,
+            default="A3-ARM",
+            help="Device label shown on the JingME report card (e.g., A2)"
+        )
+        parser.add_argument(
+            "--jdme_group_id",
+            type=str,
+            help="Override JingME group ID from config/openme_config.json"
+        )
+        parser.add_argument(
+            "--jdme_robot_id",
+            type=str,
+            help="Override JingME robot ID from config/openme_config.json"
+        )
         parser.add_argument(
             "--world_size",
             type=int,

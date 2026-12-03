@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from xtask.utils.openme import OpenMeClient
+from xtask.utils.openme import OpenMeClient, load_openme_config
 
 
 class OpenMeClientStatsTest(unittest.TestCase):
@@ -77,8 +77,8 @@ class OpenMeClientStatsTest(unittest.TestCase):
         self.client.all_case_num = 6
         self.client.fail_case_num = 1
         self.client.teamAccessToken = "token"
-        self.client.appExpireIn = int(1e12)
-        self.client.teamExpireIn = int(1e12)
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
 
         with mock.patch.object(
             OpenMeClient, "_validate_token"
@@ -131,8 +131,8 @@ class OpenMeClientStatsTest(unittest.TestCase):
             Path("log") / timestamped_log.name
         )
         self.client.teamAccessToken = "token"
-        self.client.appExpireIn = int(1e12)
-        self.client.teamExpireIn = int(1e12)
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
 
         with mock.patch.object(
             OpenMeClient, "OUTPUTS_ROOT", outputs_root
@@ -190,8 +190,8 @@ class OpenMeClientStatsTest(unittest.TestCase):
         self.client.all_case_num = 2
         self.client.fail_case_num = 0
         self.client.teamAccessToken = "token"
-        self.client.appExpireIn = int(1e12)
-        self.client.teamExpireIn = int(1e12)
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
 
         with mock.patch.object(
             OpenMeClient, "_validate_token"
@@ -219,8 +219,8 @@ class OpenMeClientStatsTest(unittest.TestCase):
             },
         )
         self.client.teamAccessToken = "token"
-        self.client.appExpireIn = int(1e12)
-        self.client.teamExpireIn = int(1e12)
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
 
         with mock.patch.object(
             OpenMeClient, "_validate_token"
@@ -242,8 +242,8 @@ class OpenMeClientStatsTest(unittest.TestCase):
     def test_send_skips_model_summary_without_case_group(self):
         args = SimpleNamespace(case_group=None)
         self.client.teamAccessToken = "token"
-        self.client.appExpireIn = int(1e12)
-        self.client.teamExpireIn = int(1e12)
+        self.client.appTokenExpireAt = int(1e12)
+        self.client.teamTokenExpireAt = int(1e12)
 
         with mock.patch.object(
             OpenMeClient, "_validate_token"
@@ -258,6 +258,133 @@ class OpenMeClientStatsTest(unittest.TestCase):
             ],
             "",
         )
+
+
+class LoadOpenMeConfigTest(unittest.TestCase):
+    """Tests for config file loading and env-var secret overrides."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.config_path = Path(self._tmpdir.name) / "openme_config.json"
+
+    def test_loads_values_from_config_file(self):
+        self.config_path.write_text(
+            json.dumps({"GroupId": "group-1", "ERP": "erp1"}),
+            encoding="utf-8",
+        )
+        config = load_openme_config(config_path=self.config_path)
+        self.assertEqual(config["GroupId"], "group-1")
+        self.assertEqual(config["ERP"], "erp1")
+        # Non-overridden keys fall back to defaults.
+        self.assertTrue(config["AppId"])
+
+    def test_env_vars_override_secret_fields(self):
+        self.config_path.write_text(
+            json.dumps({"AppSecret": "secret-from-file"}), encoding="utf-8"
+        )
+        env = {
+            "OPENME_APP_SECRET": "secret-from-env",
+            "OPENME_APP_KEY": "key-from-env",
+        }
+        with mock.patch.dict("os.environ", env, clear=False):
+            config = load_openme_config(config_path=self.config_path)
+        self.assertEqual(config["AppSecret"], "secret-from-env")
+        self.assertEqual(config["AppKey"], "key-from-env")
+
+    def test_missing_config_path_falls_back_to_defaults(self):
+        config = load_openme_config(
+            config_path=Path(self._tmpdir.name) / "missing.json"
+        )
+        self.assertTrue(config["AppId"])
+        self.assertTrue(config["JUEMsgUrl"])
+
+    def test_client_uses_custom_config_for_payload(self):
+        config = dict(load_openme_config())
+        config.update(
+            {
+                "GroupId": "g-42",
+                "RobotId": "robot-42",
+                "TemplateCardId": "card-42",
+            }
+        )
+        client = OpenMeClient("main", "A3-ARM", "10.0.0.1", config=config)
+        self.assertEqual(client.dataMap["groupId"], "g-42")
+        self.assertEqual(client.dataMap["params"]["robotId"], "robot-42")
+        self.assertEqual(
+            client.dataMap["params"]["data"]["cardData"]["templateCardId"],
+            "card-42",
+        )
+
+    def test_validate_token_uses_config_credentials_and_absolute_expiry(self):
+        config = dict(load_openme_config())
+        config.update(
+            {
+                "AppKey": "key-1",
+                "AppSecret": "secret-1",
+                "OpenTeamId": "team-1",
+                "AppAccessTokenUrl": "http://app-token-url",
+                "TeamAccessTokenUrl": "http://team-token-url",
+            }
+        )
+        client = OpenMeClient("main", "A3-ARM", "10.0.0.1", config=config)
+
+        with mock.patch(
+            "xtask.utils.openme.requests.post"
+        ) as post, mock.patch(
+            "xtask.utils.openme.time.time", return_value=1000
+        ):
+            # First call returns expireIn=600 for both tokens.
+            post.side_effect = [
+                mock.Mock(
+                    json=lambda: {
+                        "data": {
+                            "appAccessToken": "app-token",
+                            "expireIn": 600,
+                        }
+                    }
+                ),
+                mock.Mock(
+                    json=lambda: {
+                        "data": {
+                            "teamAccessToken": "team-token",
+                            "expireIn": 600,
+                        }
+                    }
+                ),
+            ]
+            client._validate_token()
+
+        # app token request payload uses config credentials
+        app_call = post.call_args_list[0]
+        self.assertEqual(
+            json.loads(app_call.kwargs["data"]),
+            {"appKey": "key-1", "appSecret": "secret-1"},
+        )
+        self.assertEqual(app_call.args[0], "http://app-token-url")
+        # team token request payload uses config openTeamId
+        team_call = post.call_args_list[1]
+        self.assertEqual(
+            json.loads(team_call.kwargs["data"]),
+            {
+                "appAccessToken": "app-token",
+                "openTeamId": "team-1",
+            },
+        )
+        self.assertEqual(client.appAccessToken, "app-token")
+        self.assertEqual(client.teamAccessToken, "team-token")
+        # expireIn converted to absolute expiry timestamp
+        self.assertEqual(client.appTokenExpireAt, 1600)
+        self.assertEqual(client.teamTokenExpireAt, 1600)
+
+        # Second call with now=1299 (< expiry - 300) must not refresh.
+        with mock.patch(
+            "xtask.utils.openme.requests.post"
+        ) as post2, mock.patch(
+            "xtask.utils.openme.time.time", return_value=1299
+        ):
+            client._validate_token()
+        post2.assert_not_called()
 
 
 if __name__ == "__main__":
